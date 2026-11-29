@@ -15,6 +15,7 @@
 //! - **Text**: Exports scores as human-readable text files for debugging and inspection
 
 pub mod lilypond;
+pub mod midi;
 pub mod text;
 
 use crate::core::Score;
@@ -72,6 +73,8 @@ pub enum ExportFormat {
     Text,
     /// LilyPond format for professional music typesetting
     LilyPond,
+    /// Standard MIDI File with named part tracks
+    Midi,
 }
 
 /// Output destinations for exported scores.
@@ -197,6 +200,7 @@ impl ExportManager {
         match format {
             ExportFormat::Text => Box::new(text::TextExporter::new()),
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
+            ExportFormat::Midi => Box::new(midi::MidiExporter),
         }
     }
 

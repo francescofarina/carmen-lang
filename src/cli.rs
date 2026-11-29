@@ -111,6 +111,7 @@ fn print_usage(program_name: &str) {
     eprintln!("Export formats:");
     eprintln!("  text                        Plain text format");
     eprintln!("  lilypond, ly                LilyPond notation format");
+    eprintln!("  midi, mid                   Standard MIDI with named part tracks");
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {program_name} script.carmen             Run carmen script");
@@ -249,6 +250,7 @@ fn export_file(
     let format = match format_str.to_lowercase().as_str() {
         "text" => ExportFormat::Text,
         "lilypond" | "ly" => ExportFormat::LilyPond,
+        "midi" | "mid" => ExportFormat::Midi,
         _ => {
             return Err(ErrorSource::Cli(format!(
                 "Unsupported export format '{format_str}'"
