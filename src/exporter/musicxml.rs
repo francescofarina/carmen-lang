@@ -1,0 +1,686 @@
+use super::{lilypond::flatten_events, Exporter};
+use crate::common::{
+    fraction::{Fraction, TupletInfo},
+    utils::gcd,
+};
+use crate::core::{
+    context::timeline_settings, Attribute, Clef, ContextChange, Dynamic, EventContent,
+    KeySignature, MetadataKey, MetadataValue, MusicalEvent, Part, Score,
+};
+use crate::errors::{Position, Result, Span};
+use crate::performance::invalid;
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::Write;
+
+pub struct MusicXmlExporter;
+
+const ZERO: Fraction = Fraction {
+    numerator: 0,
+    denominator: 1,
+};
+const TYPES: [&str; 11] = [
+    "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th", "512th",
+    "1024th",
+];
+
+type MeterMap = BTreeMap<Fraction, (u32, u32)>;
+
+fn checked(value: Fraction) -> Result<Fraction> {
+    value.checked(Span::single(Position::start()))
+}
+
+fn escape(text: &str) -> String {
+    text.chars().fold(String::new(), |mut escaped, ch| {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            c if c.is_control() && !matches!(c, '\r' | '\n' | '\t') => escaped.push('�'),
+            c => escaped.push(c),
+        }
+        escaped
+    })
+}
+
+fn include_denominator(grid: &mut u32, value: Fraction) -> Result<()> {
+    let den = checked(value)?.denominator;
+    // Keep MusicXML divisions within the recommended range for MIDI-compatible readers.
+    *grid = (*grid / gcd(*grid, den))
+        .checked_mul(den)
+        .filter(|grid| *grid <= 4 * 16_383)
+        .ok_or_else(|| invalid(format!("MusicXML cannot represent exact timing at {value}")))?;
+    Ok(())
+}
+
+fn ticks(grid: u32, value: Fraction) -> u64 {
+    u64::from(grid / value.denominator) * u64::from(value.numerator)
+}
+
+struct Measure {
+    start: Fraction,
+    end: Fraction,
+    meter: Option<(u32, u32)>,
+    partial: bool,
+}
+
+fn measures(length: Fraction, meter: &MeterMap) -> Result<Vec<Measure>> {
+    let mut result = Vec::new();
+    let mut start = ZERO;
+    while start < length {
+        // shortcut: bound the number of generated measures, stream exceptionally large scores if needed.
+        if result.len() >= 10_000 {
+            return Err(invalid("MusicXML export is limited to 10,000 measures"));
+        }
+        let (&_, &(n, d)) = meter.range(..=start).next_back().expect("initial meter");
+        let nominal = checked(start + Fraction::new(n, d))?;
+        let change = meter
+            .range((std::ops::Bound::Excluded(start), std::ops::Bound::Unbounded))
+            .next()
+            .map_or(nominal, |(&at, _)| at);
+        let end = nominal.min(change).min(length);
+        result.push(Measure {
+            start,
+            end,
+            meter: meter.get(&start).copied(),
+            partial: end < nominal,
+        });
+        start = end;
+    }
+    Ok(result)
+}
+
+struct Staff {
+    voices: Vec<Vec<MusicalEvent>>,
+    clefs: BTreeMap<Fraction, Clef>,
+    keys: BTreeMap<Fraction, (i16, &'static str)>,
+}
+
+impl Staff {
+    fn new<'a>(
+        events: impl Iterator<Item = &'a [MusicalEvent]>,
+        context: impl Iterator<Item = (&'a ContextChange, Fraction)>,
+        offset: Fraction,
+        name: &str,
+        grid: &mut u32,
+    ) -> Result<Self> {
+        let mut clefs = BTreeMap::from([(ZERO, Clef::Treble)]);
+        let mut keys = BTreeMap::new();
+        for (change, shift) in context {
+            let at = checked(change.time_offset + shift)?;
+            match (&change.key, &change.value) {
+                (MetadataKey::Clef, MetadataValue::Clef(clef)) => {
+                    clefs.insert(at, *clef);
+                }
+                (MetadataKey::KeySignature, MetadataValue::KeySignature(key)) => {
+                    let (index, mode) = match key {
+                        KeySignature::Major(n) => (*n, "major"),
+                        KeySignature::Minor(n) => (*n, "minor"),
+                        KeySignature::Custom(_) => return Err(invalid(format!("MusicXML does not support the custom key in {name} at {at} whole notes"))),
+                    };
+                    let fifths = if index < 8 {
+                        i16::from(index)
+                    } else {
+                        7 - i16::from(index)
+                    };
+                    keys.insert(at, (fifths, mode));
+                }
+                _ => {}
+            }
+        }
+        for &at in clefs.keys().chain(keys.keys()) {
+            include_denominator(grid, at)?;
+        }
+        let mut voices = Vec::new();
+        for events in events {
+            let mut events = flatten_events(events);
+            events.sort_by_key(|event| event.offset);
+            let mut end = ZERO;
+            for event in &mut events {
+                event.offset = checked(event.offset + offset)?;
+                if event.offset < end || event.duration.fraction.numerator == 0 {
+                    return Err(invalid(format!(
+                        "Overlapping or empty event in {name} at {} whole notes",
+                        event.offset
+                    )));
+                }
+                end = checked(event.offset + event.duration.fraction)?;
+                include_denominator(grid, event.offset)?;
+                include_denominator(grid, end)?;
+                if matches!(&event.content, EventContent::Chord(chord) if chord.pitches.is_empty())
+                {
+                    return Err(invalid(format!(
+                        "Empty chord in {name} at {} whole notes",
+                        event.offset
+                    )));
+                }
+            }
+            voices.push(events);
+        }
+        if voices.is_empty() {
+            voices.push(Vec::new());
+        }
+        Ok(Self {
+            voices,
+            clefs,
+            keys,
+        })
+    }
+}
+
+fn staves(part: &Part, global: &[ContextChange], name: &str, grid: &mut u32) -> Result<Vec<Staff>> {
+    let parent = global.iter().map(|change| (change, ZERO)).chain(
+        part.context_changes
+            .iter()
+            .map(|change| (change, part.offset)),
+    );
+    let mut staves = Vec::new();
+    if !part.events.is_empty() || part.staves.is_empty() {
+        staves.push(Staff::new(
+            std::iter::once(part.events.as_slice()),
+            parent.clone(),
+            part.offset,
+            name,
+            grid,
+        )?);
+    }
+    for staff in &part.staves {
+        let context = parent.clone().chain(
+            staff
+                .context_changes
+                .iter()
+                .map(|change| (change, part.offset)),
+        );
+        staves.push(Staff::new(
+            staff.voices.iter().map(|voice| voice.events.as_slice()),
+            context,
+            part.offset,
+            name,
+            grid,
+        )?);
+    }
+    Ok(staves)
+}
+
+#[derive(Clone, Copy)]
+struct Piece<'a> {
+    at: Fraction,
+    duration: Fraction,
+    kind: &'static str,
+    dots: u32,
+    tuplet: Option<TupletInfo>,
+    event: Option<&'a MusicalEvent>,
+    tie_in: bool,
+    tie_out: bool,
+}
+
+fn pieces<'a>(
+    out: &mut Vec<Piece<'a>>,
+    start: Fraction,
+    end: Fraction,
+    event: Option<&'a MusicalEvent>,
+) -> Result<()> {
+    let mut at = start;
+    while at < end {
+        let available = checked(end - at)?;
+        let mut spelled = None;
+        if available.denominator.is_power_of_two() {
+            for (index, kind) in TYPES.iter().enumerate() {
+                let base = Fraction::new(1, 1 << index);
+                if let Some((dots, duration)) = (0..=3)
+                    .rev()
+                    .map(|dots| (dots, base.with_dots(dots)))
+                    .find(|(_, duration)| duration.denominator != 0 && *duration <= available)
+                {
+                    spelled = Some((*kind, dots, duration, None));
+                    break;
+                }
+            }
+        } else if let Some(info) = available.to_tuplet_info() {
+            spelled = TYPES
+                .get(info.base_duration.trailing_zeros() as usize)
+                .map(|kind| (*kind, 0, available, Some(info)));
+        }
+        let (kind, dots, duration, tuplet) = spelled.ok_or_else(|| {
+            invalid(format!(
+                "Unsupported MusicXML note length {available} at {at} whole notes"
+            ))
+        })?;
+        let next = checked(at + duration)?;
+        let sounding = event.is_some_and(|event| !matches!(event.content, EventContent::Rest));
+        out.push(Piece {
+            at,
+            duration,
+            kind,
+            dots,
+            tuplet,
+            event,
+            tie_in: sounding && event.is_some_and(|event| at > event.offset),
+            tie_out: sounding
+                && event.is_some_and(|event| next < event.offset + event.duration.fraction),
+        });
+        at = next;
+    }
+    Ok(())
+}
+
+fn move_cursor(out: &mut String, tag: &str, duration: u64) {
+    if duration > 0 {
+        writeln!(out, "<{tag}><duration>{duration}</duration></{tag}>").unwrap();
+    }
+}
+
+fn spell<'a>(
+    line: &mut Vec<Piece<'a>>,
+    start: Fraction,
+    end: Fraction,
+    event: Option<&'a MusicalEvent>,
+    marks: Option<&BTreeMap<Fraction, String>>,
+) -> Result<()> {
+    use std::ops::Bound::Excluded;
+
+    if start >= end {
+        return Ok(());
+    }
+    let mut cursor = start;
+    for (&at, _) in marks
+        .into_iter()
+        .flat_map(|marks| marks.range((Excluded(start), Excluded(end))))
+    {
+        pieces(line, cursor, at, event)?;
+        cursor = at;
+    }
+    pieces(line, cursor, end, event)
+}
+
+fn write_voice(
+    out: &mut String,
+    voice: &[MusicalEvent],
+    measure: &Measure,
+    (staff, voice_number): (usize, usize),
+    grid: u32,
+    marks: Option<&BTreeMap<Fraction, String>>,
+) -> Result<()> {
+    let first =
+        voice.partition_point(|event| event.offset + event.duration.fraction <= measure.start);
+    let mut cursor = measure.start;
+    let mut line = Vec::new();
+    for event in voice[first..]
+        .iter()
+        .take_while(|event| event.offset < measure.end)
+    {
+        let start = event.offset.max(measure.start);
+        if marks.is_some() {
+            spell(&mut line, cursor, start, None, marks)?;
+        }
+        cursor = (event.offset + event.duration.fraction).min(measure.end);
+        spell(&mut line, start, cursor, Some(event), marks)?;
+    }
+    if marks.is_some() {
+        spell(&mut line, cursor, measure.end, None, marks)?;
+    }
+    let mut remaining = 0;
+    cursor = measure.start;
+    for (index, piece) in line.iter().enumerate() {
+        move_cursor(out, "forward", ticks(grid, piece.at - cursor));
+        if let Some(marking) = marks.and_then(|marks| marks.get(&piece.at)) {
+            out.push_str(marking);
+        }
+        cursor = checked(piece.at + piece.duration)?;
+        let mut bracket = (false, false);
+        if let Some(info) = piece.tuplet {
+            bracket.0 = remaining == 0;
+            if bracket.0 {
+                remaining = info.tuplet_number;
+            }
+            remaining -= 1;
+            bracket.1 = remaining == 0
+                || line
+                    .get(index + 1)
+                    .is_none_or(|next| next.tuplet != Some(info) || next.at != cursor);
+            if bracket.1 {
+                remaining = 0;
+            }
+        }
+        write_piece(out, piece, staff, voice_number, grid, bracket)?;
+    }
+    move_cursor(out, "forward", ticks(grid, measure.end - cursor));
+    Ok(())
+}
+
+fn write_piece(
+    out: &mut String,
+    piece: &Piece<'_>,
+    staff: usize,
+    voice: usize,
+    grid: u32,
+    bracket: (bool, bool),
+) -> Result<()> {
+    let marking = piece.event.filter(|event| event.offset == piece.at);
+    if let Some(dynamic) = marking.and_then(|event| event.dynamic) {
+        let (text, velocity) = match dynamic {
+            Dynamic::Velocity(v) => (String::new(), v),
+            named => (
+                format!("<{}/>", format!("{named:?}").to_ascii_lowercase()),
+                named.to_velocity(),
+            ),
+        };
+        let direction = if text.is_empty() {
+            "<words> </words>".into()
+        } else {
+            format!("<dynamics>{text}</dynamics>")
+        };
+        let velocity = f64::from(velocity) * 100.0 / 90.0;
+        writeln!(out, "<direction><direction-type>{direction}</direction-type><voice>{voice}</voice><staff>{staff}</staff><sound dynamics=\"{velocity}\"/></direction>").unwrap();
+    }
+    let pitches = match piece.event.map(|event| &event.content) {
+        Some(EventContent::Note(pitch)) => std::slice::from_ref(pitch),
+        Some(EventContent::Chord(chord)) => &chord.pitches,
+        _ => &[],
+    };
+    for index in 0..pitches.len().max(1) {
+        out.push_str("<note>");
+        if index > 0 {
+            out.push_str("<chord/>");
+        }
+        if let Some(pitch) = pitches.get(index) {
+            let (step, alter, octave) = pitch.written();
+            if !(0..=9).contains(&octave) {
+                return Err(invalid(format!(
+                    "MusicXML cannot write {} at {} whole notes",
+                    pitch.to_note_name(),
+                    piece.at
+                )));
+            }
+            write!(
+                out,
+                "<pitch><step>{}</step><alter>{alter}</alter><octave>{octave}</octave></pitch>",
+                step.to_ascii_uppercase()
+            )
+            .unwrap();
+        } else {
+            out.push_str("<rest/>");
+        }
+        write!(out, "<duration>{}</duration>", ticks(grid, piece.duration)).unwrap();
+        for (tied, kind) in [(piece.tie_in, "stop"), (piece.tie_out, "start")] {
+            if tied {
+                write!(out, "<tie type=\"{kind}\"/>").unwrap();
+            }
+        }
+        write!(out, "<voice>{voice}</voice><type>{}</type>", piece.kind).unwrap();
+        for _ in 0..piece.dots {
+            out.push_str("<dot/>");
+        }
+        if let Some(info) = piece.tuplet {
+            write!(out, "<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes><normal-type>{}</normal-type></time-modification>", info.tuplet_number, info.normal_number, piece.kind).unwrap();
+        }
+        write!(out, "<staff>{staff}</staff><notations>").unwrap();
+        for (tied, kind) in [(piece.tie_in, "stop"), (piece.tie_out, "start")] {
+            if tied {
+                write!(out, "<tied type=\"{kind}\"/>").unwrap();
+            }
+        }
+        if index == 0 {
+            if bracket.0 {
+                out.push_str("<tuplet type=\"start\" bracket=\"yes\"/>");
+            }
+            if bracket.1 {
+                out.push_str("<tuplet type=\"stop\"/>");
+            }
+            if let Some(event) = marking.filter(|event| !event.attributes.is_empty()) {
+                out.push_str("<articulations>");
+                for attr in &event.attributes {
+                    let tag = match attr {
+                        Attribute::Staccato => "staccato",
+                        Attribute::Accent => "accent",
+                        Attribute::Tenuto => "tenuto",
+                    };
+                    write!(out, "<{tag}/>").unwrap();
+                }
+                out.push_str("</articulations>");
+            }
+        }
+        out.push_str("</notations></note>\n");
+    }
+    Ok(())
+}
+
+fn key_element(staff: usize, (fifths, mode): (i16, &str)) -> String {
+    format!("<key number=\"{staff}\"><fifths>{fifths}</fifths><mode>{mode}</mode></key>")
+}
+
+fn clef_element(staff: usize, clef: Clef) -> String {
+    let (sign, line) = match clef {
+        Clef::Treble => ("G", 2),
+        Clef::Bass => ("F", 4),
+        Clef::Alto => ("C", 3),
+        Clef::Tenor => ("C", 4),
+    };
+    format!("<clef number=\"{staff}\"><sign>{sign}</sign><line>{line}</line></clef>")
+}
+
+fn write_initial_context(out: &mut String, staves: &[Staff], measure: &Measure, grid: u32) {
+    let mut initial = String::new();
+    if measure.start == ZERO {
+        write!(initial, "<divisions>{}</divisions>", grid / 4).unwrap();
+    }
+    for (index, staff) in staves.iter().enumerate() {
+        if let Some(&key) = staff.keys.get(&measure.start) {
+            initial.push_str(&key_element(index + 1, key));
+        }
+    }
+    if let Some((n, d)) = measure.meter {
+        write!(
+            initial,
+            "<time><beats>{n}</beats><beat-type>{d}</beat-type></time>"
+        )
+        .unwrap();
+    }
+    if measure.start == ZERO {
+        write!(initial, "<staves>{}</staves>", staves.len()).unwrap();
+    }
+    for (index, staff) in staves.iter().enumerate() {
+        if let Some(&clef) = staff.clefs.get(&measure.start) {
+            initial.push_str(&clef_element(index + 1, clef));
+        }
+    }
+    if !initial.is_empty() {
+        writeln!(out, "<attributes>{initial}</attributes>").unwrap();
+    }
+}
+
+fn voice_marks(
+    staff: &Staff,
+    staff_number: usize,
+    measure: &Measure,
+    tempos: Option<&BTreeMap<Fraction, f64>>,
+) -> BTreeMap<Fraction, String> {
+    use std::ops::Bound::Excluded;
+
+    let window = (Excluded(measure.start), Excluded(measure.end));
+    let mut attributes = BTreeMap::<Fraction, String>::new();
+    for (&at, &key) in staff.keys.range(window) {
+        attributes
+            .entry(at)
+            .or_default()
+            .push_str(&key_element(staff_number, key));
+    }
+    for (&at, &clef) in staff.clefs.range(window) {
+        attributes
+            .entry(at)
+            .or_default()
+            .push_str(&clef_element(staff_number, clef));
+    }
+    let mut marks: BTreeMap<_, _> = attributes
+        .into_iter()
+        .map(|(at, text)| (at, format!("<attributes>{text}</attributes>\n")))
+        .collect();
+    for (&at, &bpm) in tempos
+        .into_iter()
+        .flat_map(|map| map.range(measure.start..measure.end))
+    {
+        writeln!(marks.entry(at).or_default(), "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{bpm}</per-minute></metronome></direction-type><sound tempo=\"{bpm}\"/></direction>").unwrap();
+    }
+    marks
+}
+
+impl MusicXmlExporter {
+    fn format(score: &Score) -> Result<String> {
+        let mut timelines = score.timelines();
+        let (timeline, movement) = timelines
+            .next()
+            .ok_or_else(|| invalid("MusicXML needs a score with parts"))?;
+        if timelines.next().is_some() {
+            return Err(invalid(
+                "MusicXML export supports one movement. Export each movement individually.",
+            ));
+        }
+        let global: Vec<_> = score
+            .context_changes
+            .iter()
+            .chain(
+                movement
+                    .into_iter()
+                    .flat_map(|movement| &movement.context_changes),
+            )
+            .chain(&timeline.context_changes)
+            .cloned()
+            .collect();
+        let mut meter =
+            timeline_settings(
+                timeline,
+                &global,
+                "time signatures",
+                |change| match change.value {
+                    MetadataValue::TimeSignature(n, d) => Some((n, d)),
+                    _ => None,
+                },
+            )?;
+        meter.entry(ZERO).or_insert((4, 4));
+        if meter.values().any(|&(n, d)| n == 0 || d == 0) {
+            return Err(invalid("MusicXML needs positive time-signature terms"));
+        }
+        let tempo = timeline_settings(timeline, &global, "tempos", |change| {
+            match (&change.key, &change.value) {
+                (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
+                _ => None,
+            }
+        })?;
+        if let Some((&at, _)) = tempo
+            .iter()
+            .find(|(_, bpm)| !bpm.is_finite() || **bpm <= 0.0)
+        {
+            return Err(invalid(format!("Invalid tempo at {at} whole notes")));
+        }
+        let length = checked(timeline.total_duration())?;
+        if length == ZERO || timeline.parts.is_empty() {
+            return Err(invalid("MusicXML needs a score with timed material"));
+        }
+        let measures = measures(length, &meter)?;
+        let mut grid = 4;
+        for bar in &measures {
+            include_denominator(&mut grid, bar.end)?;
+        }
+        for &at in tempo.keys() {
+            include_denominator(&mut grid, at)?;
+        }
+        let parts: Vec<_> = timeline
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| {
+                let name = part
+                    .name
+                    .clone()
+                    .or_else(|| part.instrument.clone())
+                    .unwrap_or_else(|| format!("Part {}", index + 1));
+                Ok((escape(&name), staves(part, &global, &name, &mut grid)?))
+            })
+            .collect::<Result<_>>()?;
+        let metadata = |key| {
+            global.iter().rev().find_map(|change| match &change.value {
+                MetadataValue::String(value) if change.key == key => Some(value.as_str()),
+                _ => None,
+            })
+        };
+        let mut out = String::from(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<score-partwise version=\"4.0\">\n",
+        );
+        if let Some(title) = metadata(MetadataKey::Title).or(score.name.as_deref()) {
+            writeln!(
+                out,
+                "<work><work-title>{}</work-title></work>",
+                escape(title)
+            )
+            .unwrap();
+        }
+        if let Some(composer) = metadata(MetadataKey::Composer) {
+            writeln!(
+                out,
+                "<identification><creator type=\"composer\">{}</creator></identification>",
+                escape(composer)
+            )
+            .unwrap();
+        }
+        out.push_str("<part-list>\n");
+        for (index, (name, _)) in parts.iter().enumerate() {
+            writeln!(
+                out,
+                "<score-part id=\"P{}\"><part-name>{name}</part-name></score-part>",
+                index + 1
+            )
+            .unwrap();
+        }
+        out.push_str("</part-list>\n");
+        for (index, (_, staves)) in parts.iter().enumerate() {
+            writeln!(out, "<part id=\"P{}\">", index + 1).unwrap();
+            for (bar_index, bar) in measures.iter().enumerate() {
+                let implicit = if bar.partial { " implicit=\"yes\"" } else { "" };
+                writeln!(out, "<measure number=\"{}\"{implicit}>", bar_index + 1).unwrap();
+                write_initial_context(&mut out, staves, bar, grid);
+                let mut voice_number = 0;
+                for (staff, staff_data) in staves.iter().enumerate() {
+                    let marks = voice_marks(
+                        staff_data,
+                        staff + 1,
+                        bar,
+                        (index == 0 && staff == 0).then_some(&tempo),
+                    );
+                    for (voice, events) in staff_data.voices.iter().enumerate() {
+                        if voice_number > 0 {
+                            move_cursor(&mut out, "backup", ticks(grid, bar.end - bar.start));
+                        }
+                        voice_number += 1;
+                        write_voice(
+                            &mut out,
+                            events,
+                            bar,
+                            (staff + 1, voice_number),
+                            grid,
+                            (voice == 0).then_some(&marks),
+                        )?;
+                    }
+                }
+                out.push_str("</measure>\n");
+            }
+            out.push_str("</part>\n");
+        }
+        out.push_str("</score-partwise>\n");
+        Ok(out)
+    }
+}
+
+impl Exporter for MusicXmlExporter {
+    fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
+        writer
+            .write_all(Self::format(score)?.as_bytes())
+            .map_err(|err| invalid(format!("Could not write MusicXML: {err}")))
+    }
+
+    fn file_extension(&self) -> &'static str {
+        "musicxml"
+    }
+    fn format_name(&self) -> &'static str {
+        "MusicXML"
+    }
+}

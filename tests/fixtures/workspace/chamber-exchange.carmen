@@ -1,0 +1,30 @@
+score "Chamber & Exchange" {
+    @time_signature 4/4;
+    @composer "Carmen";
+    @tempo 96;
+    timeline {
+        part "Piano" {
+            staff 1 {
+                @clef "treble";
+                3/4 c4;
+                1/2 eb4;
+                @time_signature 3/4;
+                @tempo 72;
+                3/4 b#4;
+            };
+            staff 2 {
+                @clef "bass";
+                1/1 (c3, g3);
+                1/4 ~;
+                3/4 (db3, ab3);
+            };
+        };
+        part "Viola" {
+            @clef "alto";
+            @offset 0.25;
+            1/2 (g3, db4);
+            1/2 ~;
+            3/4 fs4;
+        };
+    };
+};

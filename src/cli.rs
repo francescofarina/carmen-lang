@@ -112,6 +112,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  text                        Plain text format");
     eprintln!("  lilypond, ly                LilyPond notation format");
     eprintln!("  midi, mid                   Standard MIDI with named part tracks");
+    eprintln!("  musicxml, xml               Editable MusicXML notation");
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {program_name} script.carmen             Run carmen script");
@@ -251,6 +252,7 @@ fn export_file(
         "text" => ExportFormat::Text,
         "lilypond" | "ly" => ExportFormat::LilyPond,
         "midi" | "mid" => ExportFormat::Midi,
+        "musicxml" | "xml" => ExportFormat::MusicXml,
         _ => {
             return Err(ErrorSource::Cli(format!(
                 "Unsupported export format '{format_str}'"

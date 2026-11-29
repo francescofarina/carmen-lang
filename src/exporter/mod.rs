@@ -16,6 +16,7 @@
 
 pub mod lilypond;
 pub mod midi;
+pub mod musicxml;
 pub mod text;
 
 use crate::core::Score;
@@ -75,6 +76,8 @@ pub enum ExportFormat {
     LilyPond,
     /// Standard MIDI File with named part tracks
     Midi,
+    /// Editable MusicXML notation
+    MusicXml,
 }
 
 /// Output destinations for exported scores.
@@ -201,6 +204,7 @@ impl ExportManager {
             ExportFormat::Text => Box::new(text::TextExporter::new()),
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
             ExportFormat::Midi => Box::new(midi::MidiExporter),
+            ExportFormat::MusicXml => Box::new(musicxml::MusicXmlExporter),
         }
     }
 
