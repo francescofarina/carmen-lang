@@ -58,6 +58,47 @@ fn run(command: &mut Command) {
 }
 
 #[test]
+fn failed_export_preserves_the_existing_file() {
+    let directory = RenderDirectory::new();
+    let source = directory.0.join("score.carmen");
+    let output = directory.0.join("score.ly");
+    fs::write(&source, "score { timeline { part { 1/4 csss4; }; }; };").unwrap();
+    fs::write(&output, "previous export").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let result = Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "ly"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read_to_string(&output).unwrap(), "previous export");
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+
+    fs::write(&source, "score { timeline { part { 1/4 c4; }; }; };").unwrap();
+    run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "ly"])
+        .arg(source)
+        .arg(&output));
+    assert!(fs::read_to_string(&output)
+        .unwrap()
+        .starts_with("\\version"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(output).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+}
+
+#[test]
 #[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
 fn rendered_corpus_preserves_notes_and_context() {
     let directory = RenderDirectory::new();
