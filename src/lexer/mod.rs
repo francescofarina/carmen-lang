@@ -14,6 +14,10 @@
 use crate::common::pitch_literal::pitch_literal_parts;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 
+mod highlighting;
+
+pub use highlighting::{syntax_spans, SyntaxKind, SyntaxSpan};
+
 /// Represents the different types of tokens that can be produced by the lexer.
 ///
 /// Carmen tokens fall into several categories:
