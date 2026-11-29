@@ -145,7 +145,11 @@ fn test_mixed_tuplets() {
 
 #[test]
 fn test_header_generation() {
-    let mut score = Score::default();
+    let mut score = Score {
+        name: Some("Score Name".into()),
+        ..Score::default()
+    };
+    assert!(get_exporter_output(&score).contains("title = \"Score Name\""));
     score.context_changes.push(ContextChange {
         key: MetadataKey::Title,
         value: MetadataValue::String("Test Title".to_string()),
@@ -158,6 +162,7 @@ fn test_header_generation() {
     });
     let output = get_exporter_output(&score);
     assert!(output.contains("title = \"Test Title\""));
+    assert!(!output.contains("title = \"Score Name\""));
     assert!(output.contains("composer = \"Test Composer\""));
 }
 

@@ -3,7 +3,7 @@
 //! This module provides a robust `Fraction` type for representing musical durations
 //! as rational numbers, along with utilities for working with tuplets and dotted notes.
 
-use super::utils::gcd;
+use crate::errors::{AddSpan, ErrorSource, Result as CarmenResult, Span};
 use std::cmp::Ordering;
 use std::fmt::{Display, Formatter, Result as FmtResult};
 use std::iter::Sum;
@@ -50,7 +50,10 @@ impl TupletInfo {
     /// For a triplet (3 notes in time of 2), each note gets 2/3 of the base duration.
     /// If the base duration is an eighth note (1/8), each triplet note is 2/(8*3) = 1/12.
     pub fn tuplet_duration(&self) -> Fraction {
-        Fraction::new(self.normal_number, self.base_duration * self.tuplet_number)
+        Fraction::from_wide(
+            self.normal_number.into(),
+            u128::from(self.base_duration) * u128::from(self.tuplet_number),
+        )
     }
 }
 
@@ -59,6 +62,8 @@ impl TupletInfo {
 /// This type is specifically designed for musical duration calculations where
 /// precision is critical. All fractions are automatically reduced to their
 /// simplest form upon creation.
+/// Arithmetic outside the representable range carries a zero denominator so callers
+/// can distinguish overflow from a valid duration.
 ///
 /// # Examples
 ///
@@ -103,11 +108,58 @@ impl Fraction {
         if denominator == 0 {
             panic!("Denominator cannot be zero");
         }
-        let common = gcd(numerator, denominator);
-        Self {
-            numerator: numerator / common,
-            denominator: denominator / common,
+        Self::from_wide(numerator.into(), denominator.into())
+    }
+
+    // Preserve the infallible arithmetic traits and let evaluation report overflow at its source.
+    const INVALID: Self = Self {
+        numerator: 1,
+        denominator: 0,
+    };
+
+    fn from_wide(numerator: u128, denominator: u128) -> Self {
+        if denominator == 0 {
+            return Self::INVALID;
         }
+        let (mut divisor, mut remainder) = (numerator, denominator);
+        while remainder != 0 {
+            (divisor, remainder) = (remainder, divisor % remainder);
+        }
+        match (
+            u32::try_from(numerator / divisor),
+            u32::try_from(denominator / divisor),
+        ) {
+            (Ok(numerator), Ok(denominator)) => Self {
+                numerator,
+                denominator,
+            },
+            _ => Self::INVALID,
+        }
+    }
+
+    pub(crate) fn from_decimal(value: f64, span: Span) -> CarmenResult<Self> {
+        if value == 0.0 {
+            return Ok(Self::new(0, 1));
+        }
+        let decimal = value.to_string();
+        let (whole, fractional) = decimal.split_once('.').unwrap_or((&decimal, ""));
+        let numerator = format!("{whole}{fractional}").parse::<u128>();
+        let denominator = 10u128.checked_pow(fractional.len() as u32);
+        match (numerator, denominator) {
+            (Ok(numerator), Some(denominator)) => Self::from_wide(numerator, denominator),
+            _ => Self::INVALID,
+        }
+        .checked(span)
+    }
+
+    pub(crate) fn checked(self, span: Span) -> CarmenResult<Self> {
+        if self.denominator == 0 {
+            return Err(
+                ErrorSource::Music("Rhythmic duration or offset out of range".into())
+                    .with_span(span),
+            );
+        }
+        Ok(self)
     }
 
     /// Converts the fraction to a floating-point number.
@@ -154,7 +206,7 @@ impl Fraction {
         if self.numerator == 0 {
             return false;
         }
-        let n_plus_1 = self.numerator + 1;
+        let n_plus_1 = u64::from(self.numerator) + 1;
         (n_plus_1 & (n_plus_1 - 1)) == 0
     }
 
@@ -183,13 +235,13 @@ impl Fraction {
         if dots == 0 {
             return *self;
         }
-        // For n dots, the duration is multiplied by (2^(n+1) - 1) / 2^n.
-        let dot_factor_num = (1u32 << (dots + 1)) - 1;
-        let dot_factor_denom = 1u32 << dots;
-
-        Self::new(
-            self.numerator * dot_factor_num,
-            self.denominator * dot_factor_denom,
+        if dots >= 63 {
+            return Self::INVALID;
+        }
+        let multiplier = 1u128 << dots;
+        Self::from_wide(
+            u128::from(self.numerator) * (2 * multiplier - 1),
+            u128::from(self.denominator) * multiplier,
         )
     }
 
@@ -219,31 +271,23 @@ impl Fraction {
     /// assert_eq!(tuplet_info.base_duration, 8);
     /// ```
     pub fn to_tuplet_info(&self) -> Option<TupletInfo> {
-        if self.is_standard_binary() {
+        if self.is_standard_binary() || self.numerator == 0 || self.denominator == 0 {
             return None;
         }
 
-        // Find the closest *longer* standard duration to serve as the tuplet's base.
-        let mut base_duration_denom: u32 = 1;
-        while (1.0 / base_duration_denom as f64) > self.to_f64() {
-            base_duration_denom *= 2;
+        let mut base_duration: u64 = 1;
+        while base_duration * u64::from(self.numerator) < u64::from(self.denominator) {
+            base_duration *= 2;
         }
-        base_duration_denom = base_duration_denom.saturating_div(2).max(1);
-
-        // Calculate the scaling factor: (self) / (base_duration)
-        // (num/den) / (1/base_denom) = (num * base_denom) / den
-        let factor_num = self.numerator * base_duration_denom;
-        let factor_den = self.denominator;
-
-        // Simplify the factor to get the tuplet numbers. "3 notes in the time of 2" -> 2/3.
-        let common = gcd(factor_num, factor_den);
-        let normal_number = factor_num / common;
-        let tuplet_number = factor_den / common;
-
+        let base_duration = (base_duration / 2).max(1) as u32;
+        let ratio = Self::from_wide(
+            u128::from(self.numerator) * u128::from(base_duration),
+            self.denominator.into(),
+        );
         Some(TupletInfo {
-            tuplet_number,
-            normal_number,
-            base_duration: base_duration_denom,
+            tuplet_number: ratio.denominator,
+            normal_number: ratio.numerator,
+            base_duration,
         })
     }
 
@@ -263,6 +307,9 @@ impl Fraction {
     /// assert_eq!(reciprocal, Fraction::new(4, 1));
     /// ```
     pub fn reciprocal(&self) -> Self {
+        if self.denominator == 0 {
+            return Self::INVALID;
+        }
         if self.numerator == 0 {
             panic!("Cannot calculate the reciprocal of zero");
         }
@@ -327,13 +374,12 @@ impl Add for Fraction {
 
     /// Adds two fractions using cross-multiplication.
     ///
-    /// Uses u64 arithmetic internally to prevent overflow during intermediate calculations.
     fn add(self, rhs: Self) -> Self::Output {
-        let numerator = (self.numerator as u64 * rhs.denominator as u64)
-            + (rhs.numerator as u64 * self.denominator as u64);
-        let denominator = self.denominator as u64 * rhs.denominator as u64;
-
-        Self::new(numerator as u32, denominator as u32)
+        Self::from_wide(
+            u128::from(self.numerator) * u128::from(rhs.denominator)
+                + u128::from(rhs.numerator) * u128::from(self.denominator),
+            u128::from(self.denominator) * u128::from(rhs.denominator),
+        )
     }
 }
 
@@ -364,15 +410,12 @@ impl Sub for Fraction {
     ///
     /// Returns 0/1 if the result would be negative (underflow protection).
     fn sub(self, rhs: Self) -> Self::Output {
-        let new_num = (self.numerator as u64 * rhs.denominator as u64)
-            .checked_sub(rhs.numerator as u64 * self.denominator as u64);
-
-        if new_num.is_none() {
-            return Self::new(0, 1);
-        }
-
-        let new_den = self.denominator as u64 * rhs.denominator as u64;
-        Self::new(new_num.unwrap() as u32, new_den as u32)
+        let numerator = (u128::from(self.numerator) * u128::from(rhs.denominator))
+            .saturating_sub(u128::from(rhs.numerator) * u128::from(self.denominator));
+        Self::from_wide(
+            numerator,
+            u128::from(self.denominator) * u128::from(rhs.denominator),
+        )
     }
 }
 
@@ -392,9 +435,9 @@ impl Mul for Fraction {
     type Output = Self;
 
     fn mul(self, rhs: Self) -> Self::Output {
-        Self::new(
-            self.numerator * rhs.numerator,
-            self.denominator * rhs.denominator,
+        Self::from_wide(
+            u128::from(self.numerator) * u128::from(rhs.numerator),
+            u128::from(self.denominator) * u128::from(rhs.denominator),
         )
     }
 }
@@ -403,9 +446,12 @@ impl Div for Fraction {
     type Output = Self;
 
     fn div(self, rhs: Self) -> Self::Output {
-        Self::new(
-            self.numerator * rhs.denominator,
-            self.denominator * rhs.numerator,
+        if rhs.denominator == 0 {
+            return Self::INVALID;
+        }
+        Self::from_wide(
+            u128::from(self.numerator) * u128::from(rhs.denominator),
+            u128::from(self.denominator) * u128::from(rhs.numerator),
         )
     }
 }
@@ -414,6 +460,9 @@ impl Mul<u32> for Fraction {
     type Output = Self;
 
     fn mul(self, rhs: u32) -> Self::Output {
-        Self::new(self.numerator * rhs, self.denominator)
+        Self::from_wide(
+            u128::from(self.numerator) * u128::from(rhs),
+            self.denominator.into(),
+        )
     }
 }

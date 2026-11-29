@@ -5,4 +5,5 @@
 //! mathematical utilities for common operations.
 
 pub mod fraction;
+pub(crate) mod pitch_literal;
 pub mod utils;

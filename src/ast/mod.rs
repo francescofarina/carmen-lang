@@ -16,6 +16,7 @@
 pub mod inspector;
 pub mod spanned;
 
+use crate::common::pitch_literal::pitch_literal_parts;
 use crate::errors::Span;
 pub use spanned::Spanned;
 use std::fmt::{Display, Formatter, Result as FmtResult};
@@ -56,44 +57,15 @@ impl Literal {
     /// - `c4`, `f#5`, `bb3` (specific pitches)
     /// - Accidentals can be `#`/`s` for sharps, `b` for flats
     pub fn parse_pitch(text: &str) -> Option<Self> {
-        let chars: Vec<char> = text.chars().collect();
-        if chars.is_empty() {
-            return None;
-        }
-
-        let note = chars[0].to_ascii_lowercase().to_string();
-        if !matches!(note.as_str(), "a" | "b" | "c" | "d" | "e" | "f" | "g") {
-            return None;
-        }
-
-        let mut i = 1;
-        let mut accidentals = 0;
-
-        // Count accidentals
-        while i < chars.len() {
-            match chars[i] {
-                's' | '#' => accidentals += 1,
-                'b' => accidentals -= 1,
-                _ => break,
-            }
-            i += 1;
-        }
-
-        // Parse octave if present
-        let octave = if i < chars.len() {
-            let remaining: String = chars[i..].iter().collect();
-            // Only accept if the entire remaining string is a valid octave number
-            if remaining.chars().all(|c| c.is_ascii_digit()) {
-                remaining.parse().ok()
-            } else {
-                return None; // Invalid characters after note and accidentals
-            }
-        } else {
+        let (note, accidentals, octave) = pitch_literal_parts(text)?;
+        let octave = if octave.is_empty() {
             None
+        } else {
+            Some(octave.parse().ok()?)
         };
 
         Some(Literal::Pitch {
-            note,
+            note: note.to_string(),
             accidentals,
             octave,
         })

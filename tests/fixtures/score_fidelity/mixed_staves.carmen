@@ -1,0 +1,13 @@
+score "Mixed staves" {
+    timeline {
+        part "Piano" {
+            1/4 c5;
+            staff 2 {
+                @clef "bass";
+                1/2 e3;
+                1/4 f3;
+            };
+            1/4 d5;
+        };
+    };
+};

@@ -119,6 +119,9 @@ impl Default for TextExporter {
 
 impl Exporter for TextExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
+        score
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
         let mut buffer = String::new();
         self.format_score(score, &mut buffer).map_err(|e| {
             ErrorSource::Runtime(format!("Failed to format score: {e}"))
@@ -181,15 +184,17 @@ impl TextExporter {
             )?;
         }
 
-        // Handle multi-movement vs single-movement scores
+        if let Some(timeline) = &score.timeline {
+            self.format_timeline(timeline, "", out)?;
+        }
+
+        // Include the named movements after the opening timeline.
         if score.is_multi_movement() {
             writeln!(out, "Movements: {}", score.movements.len())?;
             for (i, movement) in score.movements.iter().enumerate() {
                 writeln!(out)?;
                 self.format_movement(movement, i + 1, out)?;
             }
-        } else if let Some(timeline) = &score.timeline {
-            self.format_timeline(timeline, "", out)?;
         }
 
         Ok(())
@@ -321,13 +326,13 @@ impl TextExporter {
             if !part.events.is_empty() {
                 writeln!(out, "{indent}Events:")?;
                 for event in &part.events {
-                    self.format_event(event, &format!("{indent}  "), out, Fraction::new(0, 1))?;
+                    self.format_event(event, &format!("{indent}  "), out, part.offset)?;
                 }
             }
 
             // Format each staff in the part
             for staff in &part.staves {
-                self.format_staff(staff, &indent, out)?;
+                self.format_staff(staff, part.offset, &indent, out)?;
             }
         }
 
@@ -344,7 +349,13 @@ impl TextExporter {
     /// * `staff` - The staff to format
     /// * `base_indent` - The base indentation level for this staff
     /// * `out` - The output string buffer to write to
-    fn format_staff(&self, staff: &Staff, base_indent: &str, out: &mut String) -> std::fmt::Result {
+    fn format_staff(
+        &self,
+        staff: &Staff,
+        offset: Fraction,
+        base_indent: &str,
+        out: &mut String,
+    ) -> std::fmt::Result {
         let indent = format!("{base_indent}{}", " ".repeat(INDENT_SIZE));
         writeln!(out, "{base_indent}Staff {}:", staff.number)?;
 
@@ -357,7 +368,7 @@ impl TextExporter {
 
         // Format each voice in the staff
         for (i, voice) in staff.voices.iter().enumerate() {
-            self.format_voice(voice, i + 1, &indent, out)?;
+            self.format_voice(voice, i + 1, offset, &indent, out)?;
         }
 
         Ok(())
@@ -378,6 +389,7 @@ impl TextExporter {
         &self,
         voice: &Voice,
         index: usize,
+        offset: Fraction,
         base_indent: &str,
         out: &mut String,
     ) -> std::fmt::Result {
@@ -386,7 +398,7 @@ impl TextExporter {
 
         // Format each event in the voice
         for event in &voice.events {
-            self.format_event(event, &indent, out, Fraction::new(0, 1))?;
+            self.format_event(event, &indent, out, offset)?;
         }
 
         Ok(())

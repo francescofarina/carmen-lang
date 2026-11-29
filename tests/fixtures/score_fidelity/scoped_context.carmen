@@ -1,0 +1,20 @@
+score "Scoped context" {
+    @tempo 100;
+    @key_signature "D";
+    timeline {
+        part "Piano" {
+            1/1 g4;
+        };
+        part "Cello" {
+            @tempo 120;
+            @tempo 115.5;
+            staff 1 {
+                @clef "bass";
+                1/2 c3;
+                @tempo 90;
+                @key_signature "Bb minor";
+                1/2 d3;
+            };
+        };
+    };
+};

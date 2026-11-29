@@ -68,17 +68,8 @@ pub fn print_score(score: &Score) {
 fn collect_notes(score: &Score) -> Vec<Note> {
     let mut notes = Vec::new();
 
-    // Collect notes from the main timeline
-    if let Some(timeline) = &score.timeline {
-        for part in &timeline.parts {
-            recursively_collect_notes_from_part(part, Fraction::new(0, 1), &mut notes);
-        }
-    }
-
-    // Collect notes from movements, positioned sequentially
     let mut current_offset = Fraction::new(0, 1);
-    for movement in &score.movements {
-        let timeline = &movement.timeline;
+    for (timeline, _) in score.timelines() {
         for part in &timeline.parts {
             recursively_collect_notes_from_part(part, current_offset, &mut notes);
         }
@@ -106,6 +97,8 @@ fn recursively_collect_notes_from_part(
     base_offset: Fraction,
     notes: &mut Vec<Note>,
 ) {
+    let base_offset = base_offset + part.offset;
+
     // Collect notes from direct Part events
     for event in &part.events {
         collect_notes_from_event(event, base_offset, notes);
