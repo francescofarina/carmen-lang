@@ -63,6 +63,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lilypond
       - name: Check rendered PDFs and MIDI
         run: cargo test --locked --test mod rendered_score_fidelity -- --ignored
+      - name: Check canon revisions
+        run: cargo test --locked --example canon_lineage
 
   clippy:
     name: Clippy
