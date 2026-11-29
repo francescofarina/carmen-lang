@@ -71,9 +71,9 @@ Metadata are specified as `@` statements. They provide additional information ab
   - Dotted durations: Add one or more dots `.` after the base symbol. Each dot adds half the value of the preceding duration.
   - Non-standard durations: Use a fraction with a non-standard denominator, e.g. `1/7` for a septuplet.
 
-- **Dynamics:** Specified using standard dynamic markings or MIDI velocity numbers.
+- **Dynamics:** Specified using standard dynamic markings.
   - Dynamic symbols: `pppp`, `ppp`, `pp`, `p`, `mp` (default if unspecified), `mf`, `f`, `ff`, `fff`, `ffff`.
-  - Dynamic persist across sequential notes/chords within the same sequence until a new dynamic is explicitly specified.
+  - Dynamics persist across sequential notes and chords within the same sequence until a new dynamic is specified.
 
 - **Attribute:** Symbolic tags that modify how a note or chord is performed or notated.
   - Common attributes: `staccato`, `legato`, `accent`, `tenuto`.
@@ -143,7 +143,7 @@ let theme = [
     1/4 c4 p staccato, // Quarter note C4, piano, staccato
     1/8 (d4, fs) mf, // Eighth note chord (D4 F#4), mezzo-forte
     1/2 e4 fff, // Half note E4, fff
-]; // Total duration is 1 (4 beats)
+]; // Total duration is 7/8 of a whole note (3.5 quarter-note beats)
 ```
 
 
@@ -470,7 +470,7 @@ Carmen provides several built-in functions.
 
 ```carmen
 (c4, e4) |> pi(); // Returns 4 (C4 to E4 is a major third)
-(c4, e5) |> pi(); // Returns 14
+(c4, e5) |> pi(); // Returns 16
 ```
 
 If the sign of the interval is important, one can pass the `ordered` parameter as `true` to get the signed interval:
@@ -495,12 +495,12 @@ If the sign of the interval is important, one can pass the `ordered` parameter a
 
 #### Transformations
 
-- `normal_form`: Returns the normal form of a pitch class set, which is the most compact representation of the set in ascending order.
+- `normal_form`: Finds the most compact ordering of a pitch class set and transposes it to start at 0.
 
 ```carmen
 // F, Ab, A, C#
 let pcs = {5, 8, 9, 1}; // Pitch class set
-pcs |> normal_form(); // Returns {1, 5, 8, 9} (C#, F, Ab, A)
+pcs |> normal_form(); // Returns {0, 3, 4, 8}
 ```
 
 - `transpose` or `T`: transpose a pitch, pitch class, pitch class set, or sequence by a given interval in semitones. Let $T_n$ be the transposition operator by $n$ semitones, then if $y = T_n(x)$ it means that $y-x = n$.
@@ -530,7 +530,7 @@ for single pitches and pitch classes the operators `+` or `-` can be used as a s
 
   ```carmen
   c4 |> invert(c3); // C4 around C3 returns C2
-  e4 |> invert(c4); // E4 around C4 returns Ab3
+  e4 |> invert(c4); // E4 around C4 returns G-sharp 3
   g4 |> invert(c4); // G4 around C4 returns F3
   ```
 
