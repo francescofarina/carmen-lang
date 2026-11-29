@@ -4,26 +4,25 @@ use std::rc::Rc;
 
 use rustyline::completion::{Completer, Pair};
 use rustyline::error::ReadlineError;
-use rustyline::highlight::{Highlighter, MatchingBracketHighlighter};
+use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::{Hinter, HistoryHinter};
 use rustyline::validate::{ValidationContext, ValidationResult, Validator};
 use rustyline::{Context, Helper};
 
 use crate::interpreter::Interpreter;
+use crate::lexer::{syntax_spans, SyntaxKind};
 
 /// Helper struct that provides completion, highlighting, hinting, and validation
 /// for the Carmen REPL using the rustyline library.
 ///
 /// This integrates with rustyline to provide an enhanced interactive experience:
 /// - Auto-completion for REPL commands and variable names
-/// - Syntax highlighting with bracket matching
+/// - Carmen syntax highlighting
 /// - Command history hints
 /// - Input validation
 pub struct ReplHelper {
     /// Shared interpreter instance used to get available variables for completion
     pub interpreter: Rc<RefCell<Interpreter>>,
-    /// Provides bracket matching highlighting (parentheses, braces, etc.)
-    highlighter: MatchingBracketHighlighter,
     /// Provides hints based on command history
     hinter: HistoryHinter,
 }
@@ -36,7 +35,6 @@ impl ReplHelper {
     pub fn new(interpreter: Rc<RefCell<Interpreter>>) -> Self {
         Self {
             interpreter,
-            highlighter: MatchingBracketHighlighter::new(),
             hinter: HistoryHinter {},
         }
     }
@@ -143,9 +141,39 @@ impl Hinter for ReplHelper {
 }
 
 impl Highlighter for ReplHelper {
-    /// Provides syntax highlighting with bracket matching.
-    fn highlight<'l>(&self, line: &'l str, pos: usize) -> Cow<'l, str> {
-        self.highlighter.highlight(line, pos)
+    fn highlight<'l>(&self, line: &'l str, _pos: usize) -> Cow<'l, str> {
+        if line.starts_with('\\') {
+            return Borrowed(line);
+        }
+        let spans = syntax_spans(line);
+        if spans.is_empty() {
+            return Borrowed(line);
+        }
+        let mut styled = String::with_capacity(line.len());
+        let mut end = 0;
+        for span in spans {
+            let color = match span.kind {
+                SyntaxKind::Keyword => "\x1b[35m",
+                SyntaxKind::Number => "\x1b[36m",
+                SyntaxKind::Pitch => "\x1b[33m",
+                SyntaxKind::Marking | SyntaxKind::Metadata => "\x1b[94m",
+                SyntaxKind::String => "\x1b[32m",
+                SyntaxKind::Comment => "\x1b[90m",
+                SyntaxKind::Operator => "\x1b[96m",
+                SyntaxKind::Function => "\x1b[34m",
+            };
+            styled.push_str(&line[end..span.range.start]);
+            end = span.range.end;
+            styled.push_str(color);
+            styled.push_str(&line[span.range]);
+            styled.push_str("\x1b[0m");
+        }
+        styled.push_str(&line[end..]);
+        Owned(styled)
+    }
+
+    fn highlight_char(&self, line: &str, _pos: usize, kind: CmdKind) -> bool {
+        !line.is_empty() && kind != CmdKind::MoveCursor
     }
 
     /// Highlights the prompt (currently no special highlighting).

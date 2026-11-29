@@ -1,5 +1,41 @@
 use carmen_lang::errors::Result;
-use carmen_lang::lexer::{Lexer, Token, TokenType};
+use carmen_lang::lexer::{syntax_spans, Lexer, SyntaxKind, Token, TokenType};
+
+#[test]
+fn highlighting_preserves_utf8_ranges_and_recovers_from_an_incomplete_edit() {
+    let source = concat!(
+        "score \"🎵 // score\" { @tempo 100; ? let phrase = 1/8. b#4 mf staccato;\n",
+        "phrase |> transpose(2); // 🎹\n",
+        "\"unfinished",
+    );
+    let actual = syntax_spans(source)
+        .into_iter()
+        .map(|span| (&source[span.range], span.kind))
+        .collect::<Vec<_>>();
+
+    use SyntaxKind::*;
+    assert_eq!(
+        actual,
+        [
+            ("score", Keyword),
+            ("\"🎵 // score\"", String),
+            ("@tempo", Metadata),
+            ("100", Number),
+            ("let", Keyword),
+            ("=", Operator),
+            ("1/8.", Number),
+            ("b#4", Pitch),
+            ("mf", Marking),
+            ("staccato", Marking),
+            ("|>", Operator),
+            ("transpose", Function),
+            ("2", Number),
+            ("// 🎹", Comment),
+            ("\"unfinished", String),
+        ]
+    );
+    assert!(Lexer::new(source).tokenize().is_err());
+}
 
 // Helper function to tokenize input and return all tokens (excluding EOF)
 fn tokenize_all(input: &str) -> Result<Vec<Token>> {

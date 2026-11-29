@@ -80,7 +80,7 @@ carmen your_script.carmen
 
 ### Interactive REPL
 
-To experiment with the language, you can run `carmen` without any arguments to start the interactive Read-Eval-Print Loop (REPL).
+Run `carmen` without arguments to experiment in the interactive Read-Eval-Print Loop (REPL), with Carmen syntax highlighting in color terminals.
 
 ```bash
 carmen
