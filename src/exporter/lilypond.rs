@@ -999,7 +999,7 @@ impl LilyPondExporter {
             let num = f.denominator as u64 * multiplier as u64;
             let den = f.numerator as u64 * (1 << dots) as u64;
 
-            if num % den == 0 {
+            if num.checked_rem(den) == Some(0) {
                 let d = num / den;
                 // Check if d is a power of 2 (valid LilyPond duration)
                 if d > 0 && (d & (d - 1)) == 0 {
