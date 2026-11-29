@@ -52,14 +52,16 @@ use parser::Parser;
 /// - The source code contains syntax errors (invalid grammar)
 /// - The program encounters runtime errors during execution
 pub fn run(source: &str) -> Result<Value> {
-    let mut lexer = Lexer::new(source);
-    let tokens = lexer.tokenize()?;
+    run_with_interpreter(&mut Interpreter::new(), source)
+}
 
-    let parser = Parser::new(tokens);
-    let program = parser.parse()?;
-
-    let mut interpreter = Interpreter::new();
-    interpreter.interpret(&program)
+/// Evaluate a single source and retain locations for supported note expressions.
+///
+/// # Errors
+///
+/// Returns the same lexical, parsing, or runtime errors as [`run`].
+pub fn run_with_source_trace(source: &str) -> Result<Value> {
+    run_with_interpreter(&mut Interpreter::new().with_source_trace(), source)
 }
 
 /// Executes Carmen source code using an existing interpreter instance.

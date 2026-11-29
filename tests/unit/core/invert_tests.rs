@@ -318,6 +318,7 @@ mod musical_event_inversion_tests {
             dynamic: None,
             attributes: Vec::new(),
             offset: carmen_lang::common::fraction::Fraction::new(0, 1),
+            source: None,
         };
 
         let axis = PitchClass::new(0); // C

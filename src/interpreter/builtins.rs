@@ -114,7 +114,9 @@ impl BuiltinFunction for Transpose {
             Value::PitchClass(pc) => Ok(Value::PitchClass(pc.transpose(semitones))),
             Value::PitchClassSet(pcs) => Ok(Value::PitchClassSet(pcs.transpose(semitones))),
             Value::Chord(chord) => Ok(Value::Chord(chord.transpose(semitones))),
-            Value::MusicalEvent(event) => Ok(Value::MusicalEvent(event.transpose(semitones))),
+            Value::MusicalEvent(event) => Ok(Value::MusicalEvent(
+                event.transposed(semitones, Some(*span)),
+            )),
             Value::Rest => Ok(Value::Rest),
             Value::List(events) => {
                 let transposed: Result<Vec<Value>> = events
