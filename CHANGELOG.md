@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/francescofarina/carmen-lang/compare/v0.1.2...v0.2.0) - 2026-11-29
+
+### Added
+
+- [**breaking**] preserve score fidelity and add MIDI and MusicXML exports
+
 ## [0.1.2](https://github.com/francescofarina/carmen-lang/compare/v0.1.1...v0.1.2) - 2025-07-31
 
 ### Added
