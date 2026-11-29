@@ -1,0 +1,16 @@
+score "Staff voices" {
+    timeline {
+        part "Piano" {
+            staff 1 {
+                let staff_clef = "treble";
+                @clef staff_clef;
+                let opening = 1/4 c4;
+                opening;
+                @key_signature "D";
+                (1/8 d4, 1/4 g3);
+                1/4 e4;
+                (1/4 f4, 1/4 a3);
+            };
+        };
+    };
+};

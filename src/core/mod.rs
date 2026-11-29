@@ -8,167 +8,19 @@
 //! - Key signatures, dynamics, and musical attributes
 //! - Transposition and inversion operations
 
+pub(crate) mod context;
+mod pitch;
 pub mod traits;
 
 use crate::common::fraction::{Fraction, TupletInfo};
-use crate::errors::{CoreResult, ErrorSource};
+use crate::errors::ErrorSource;
+pub use pitch::{Pitch, PitchClass};
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::ops::{Add, Mul};
 use std::str::FromStr;
 pub use traits::{Interval, Invert, Transpose};
-
-/// Represents a pitch class in the chromatic scale (0-11).
-///
-/// A pitch class is an equivalence class of pitches that differ by octaves.
-/// For example, all c notes (c4, c5, c6, etc.) belong to pitch class 0.
-/// The 12 pitch classes correspond to the 12 semitones in an octave:
-/// c=0, c#=1, d=2, d#=3, e=4, f=5, f#=6, g=7, g#=8, a=9, a#=10, b=11.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PitchClass(pub u8);
-
-impl PitchClass {
-    /// Creates a new pitch class, automatically wrapping values to 0-11 range.
-    pub fn new(value: u8) -> Self {
-        Self(value % 12)
-    }
-
-    /// Creates a pitch class from a note name and accidentals.
-    ///
-    /// # Arguments
-    /// * `note` - Base note name (c, d, e, f, g, a, b), case insensitive
-    /// * `accidentals` - Number of semitones to adjust (positive for sharps, negative for flats)
-    pub fn from_note_name(note: &str, accidentals: i32) -> CoreResult<Self> {
-        let base_pitch_class = match note.to_lowercase().as_str() {
-            "c" => 0,
-            "d" => 2,
-            "e" => 4,
-            "f" => 5,
-            "g" => 7,
-            "a" => 9,
-            "b" => 11,
-            _ => return Err(ErrorSource::Music(format!("Invalid note name: {note}"))),
-        };
-
-        let pitch_class = ((base_pitch_class + accidentals) % 12 + 12) % 12;
-        Ok(Self::new(pitch_class as u8))
-    }
-
-    /// Converts the pitch class to its enharmonic note name using sharps.
-    ///
-    /// Returns the simplest sharp-based representation of the pitch class.
-    pub fn to_note_name(&self) -> String {
-        let note_names = [
-            "c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b",
-        ];
-        note_names[self.0 as usize].to_string()
-    }
-
-    /// Calculates the interval class (smallest distance) between two pitch classes.
-    ///
-    /// Interval classes range from 0-6, representing the shortest path between
-    /// pitch classes regardless of direction (up or down).
-    pub fn interval_class_to(&self, other: &PitchClass) -> u8 {
-        let interval = self.interval_to(other);
-        std::cmp::min(interval, 12 - interval)
-    }
-}
-
-impl Transpose for PitchClass {
-    fn transpose(&self, semitones: i32) -> Self {
-        let new_value = ((self.0 as i32 + semitones) % 12 + 12) % 12;
-        Self(new_value as u8)
-    }
-}
-
-impl Invert<PitchClass> for PitchClass {
-    fn invert(&self, axis: &PitchClass) -> Self {
-        let inverted = ((axis.0 as i32 - self.0 as i32) % 12 + 12) % 12;
-        Self(inverted as u8)
-    }
-}
-
-impl Interval for PitchClass {
-    type Output = u8;
-    fn interval_to(&self, other: &PitchClass) -> Self::Output {
-        (((other.0 as i32 - self.0 as i32) % 12 + 12) % 12) as u8
-    }
-}
-
-/// Represents a specific pitch with both pitch class and octave information.
-///
-/// A pitch combines a pitch class (0-11) with an octave number to specify
-/// an exact frequency.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Pitch {
-    pub pitch_class: PitchClass,
-    pub octave: i8,
-}
-
-impl Pitch {
-    /// Creates a pitch from a MIDI note number (0-127).
-    ///
-    /// MIDI note 60 = c4 (middle C), 69 = a4 (440 Hz), etc.
-    pub fn from_midi(midi_note: u8) -> Self {
-        Self {
-            pitch_class: PitchClass::new(midi_note % 12),
-            octave: (midi_note / 12) as i8 - 1,
-        }
-    }
-
-    /// Converts the pitch to a MIDI note number (0-127).
-    ///
-    /// Values are clamped to the valid MIDI range.
-    pub fn to_midi(&self) -> u8 {
-        ((self.octave + 1) as u8 * 12 + self.pitch_class.0).clamp(0, 127)
-    }
-
-    /// Creates a pitch from note name, accidentals, and octave.
-    pub fn from_note_name(note: &str, accidentals: i32, octave: i8) -> CoreResult<Self> {
-        Ok(Self {
-            pitch_class: PitchClass::from_note_name(note, accidentals)?,
-            octave,
-        })
-    }
-
-    pub fn to_note_name(&self) -> String {
-        format!("{}{}", self.pitch_class.to_note_name(), self.octave)
-    }
-}
-
-impl Interval for Pitch {
-    type Output = i32;
-    fn interval_to(&self, other: &Pitch) -> Self::Output {
-        other.to_midi() as i32 - self.to_midi() as i32
-    }
-}
-
-impl Transpose for Pitch {
-    fn transpose(&self, semitones: i32) -> Self {
-        let new_midi = (self.to_midi() as i32 + semitones).clamp(0, 127) as u8;
-        Self::from_midi(new_midi)
-    }
-}
-
-impl Invert<PitchClass> for Pitch {
-    fn invert(&self, axis: &PitchClass) -> Self {
-        let inverted_pc = self.pitch_class.invert(axis);
-        Self {
-            pitch_class: inverted_pc,
-            octave: self.octave,
-        }
-    }
-}
-
-impl Invert<Pitch> for Pitch {
-    fn invert(&self, axis: &Pitch) -> Self {
-        let axis_midi = axis.to_midi() as i32;
-        let self_midi = self.to_midi() as i32;
-        let inverted_midi = (2 * axis_midi - self_midi).clamp(0, 127) as u8;
-        Self::from_midi(inverted_midi)
-    }
-}
 
 /// A collection of unique pitch classes, used in atonal music analysis.
 ///
@@ -759,27 +611,52 @@ pub enum KeySignature {
     Custom(Vec<u8>), // Custom
 }
 
+impl KeySignature {
+    const MAJOR_TONICS: [&str; 15] = [
+        "C", "G", "D", "A", "E", "B", "F#", "C#", "F", "Bb", "Eb", "Ab", "Db", "Gb", "Cb",
+    ];
+    const MINOR_TONICS: [&str; 15] = [
+        "A", "E", "B", "F#", "C#", "G#", "D#", "A#", "D", "G", "C", "F", "Bb", "Eb", "Ab",
+    ];
+
+    pub(crate) fn from_tonic(tonic: &str, minor: bool) -> Option<Self> {
+        let tonics = if minor {
+            Self::MINOR_TONICS
+        } else {
+            Self::MAJOR_TONICS
+        };
+        let index = tonics
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(tonic))? as u8;
+        Some(if minor {
+            Self::Minor(index)
+        } else {
+            Self::Major(index)
+        })
+    }
+
+    pub(crate) fn tonic_and_mode(&self) -> Option<(&'static str, &'static str)> {
+        match *self {
+            Self::Major(index) => Some((*Self::MAJOR_TONICS.get(index as usize)?, "major")),
+            Self::Minor(index) => Some((*Self::MINOR_TONICS.get(index as usize)?, "minor")),
+            Self::Custom(_) => None,
+        }
+    }
+}
+
 impl std::fmt::Display for KeySignature {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             KeySignature::Major(val) => {
-                let keys = [
-                    "C", "G", "D", "A", "E", "B", "F#", "C#", "F", "Bb", "Eb", "Ab", "Db", "Gb",
-                    "Cb",
-                ];
-                if (*val as usize) < keys.len() {
-                    write!(f, "{} Major", keys[*val as usize])
+                if let Some(tonic) = Self::MAJOR_TONICS.get(*val as usize) {
+                    write!(f, "{tonic} Major")
                 } else {
                     write!(f, "Unknown Major Key({val})")
                 }
             }
             KeySignature::Minor(val) => {
-                let keys = [
-                    "A", "E", "B", "F#", "C#", "G#", "D#", "A#", "D", "G", "C", "F", "Bb", "Eb",
-                    "Ab",
-                ];
-                if (*val as usize) < keys.len() {
-                    write!(f, "{} Minor", keys[*val as usize])
+                if let Some(tonic) = Self::MINOR_TONICS.get(*val as usize) {
+                    write!(f, "{tonic} Minor")
                 } else {
                     write!(f, "Unknown Minor Key({val})")
                 }
@@ -1113,7 +990,7 @@ impl Part {
     /// A new `Part` containing the merged musical content.
     pub fn merge(&self, other: &Part) -> Part {
         let mut new_part = self.clone();
-        let base_offset = self.total_duration();
+        let base_offset = self.total_duration() - self.offset + other.offset;
 
         // Merge top-level events from the other part, adjusting their offsets.
         new_part.events.extend(other.events.iter().map(|e| {
@@ -1122,13 +999,15 @@ impl Part {
             new_event
         }));
 
+        let shift_context = |c: &ContextChange| ContextChange {
+            time_offset: c.time_offset + base_offset,
+            ..c.clone()
+        };
+
         // Merge context changes, adjusting their time offsets.
         new_part
             .context_changes
-            .extend(other.context_changes.iter().map(|c| ContextChange {
-                time_offset: c.time_offset + base_offset,
-                ..c.clone()
-            }));
+            .extend(other.context_changes.iter().map(shift_context));
 
         // Merge staves from the other part.
         for other_staff in &other.staves {
@@ -1138,14 +1017,16 @@ impl Part {
                 .find(|s| s.number == other_staff.number)
             {
                 // If a staff with the same number exists, merge the voices.
-                let staff_offset = self_staff.total_duration();
+                self_staff
+                    .context_changes
+                    .extend(other_staff.context_changes.iter().map(shift_context));
                 for (i, other_voice) in other_staff.voices.iter().enumerate() {
                     let new_events: Vec<MusicalEvent> = other_voice
                         .events
                         .iter()
                         .map(|e| {
                             let mut new_event = e.clone();
-                            new_event.offset = e.offset + staff_offset;
+                            new_event.offset = e.offset + base_offset;
                             new_event
                         })
                         .collect();
@@ -1163,6 +1044,11 @@ impl Part {
             } else {
                 // If the staff does not exist in the current part, add it as a new staff.
                 let mut new_staff = other_staff.clone();
+                new_staff.context_changes = other_staff
+                    .context_changes
+                    .iter()
+                    .map(shift_context)
+                    .collect();
                 for voice in &mut new_staff.voices {
                     for event in &mut voice.events {
                         event.offset += base_offset;
@@ -1315,12 +1201,18 @@ impl Score {
         self
     }
 
+    pub(crate) fn timelines(&self) -> impl Iterator<Item = (&Timeline, Option<&Movement>)> + Clone {
+        self.timeline.iter().map(|timeline| (timeline, None)).chain(
+            self.movements
+                .iter()
+                .map(|movement| (&movement.timeline, Some(movement))),
+        )
+    }
+
     pub fn total_duration(&self) -> Fraction {
-        if let Some(timeline) = &self.timeline {
-            timeline.total_duration()
-        } else {
-            self.movements.iter().map(|m| m.total_duration()).sum()
-        }
+        self.timelines()
+            .map(|(timeline, _)| timeline.total_duration())
+            .sum()
     }
 
     /// Returns true if this score contains multiple movements.

@@ -11,6 +11,7 @@
 //! - **Dynamics**: Musical volume markings (e.g., `pp`, `mf`, `ff`)
 //! - **Attributes**: Musical articulations (e.g., `staccato`, `legato`)
 
+use crate::common::pitch_literal::pitch_literal_parts;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 
 /// Represents the different types of tokens that can be produced by the lexer.
@@ -179,7 +180,7 @@ impl Lexer {
 
         while !self.is_at_end() && self.peek() != '"' {
             let c = self.advance();
-            if c == '\\' && self.is_at_end() {
+            if c == '\\' && !self.is_at_end() {
                 match self.advance() {
                     'n' => value.push('\n'),
                     't' => value.push('\t'),
@@ -251,24 +252,10 @@ impl Lexer {
     /// and backtracks if the result is not a valid musical duration.
     ///
     /// Returns `Some(Token)` if a valid duration is parsed, `None` otherwise.
-    fn try_fractional_duration(&mut self, start: Position) -> Option<Token> {
+    fn try_fractional_duration(&mut self, numerator: &str, start: Position) -> Option<Token> {
         // save current position to potentially backtrack
         let saved_pos = self.position;
         let saved_current_pos = self.current_position;
-
-        let first_num = if saved_pos > 0 {
-            self.input[saved_pos - 1] // first number already consumed
-        } else {
-            return None;
-        };
-
-        if !first_num.is_ascii_digit() {
-            return None;
-        }
-
-        if self.peek() != '/' {
-            return None;
-        }
 
         self.advance();
 
@@ -294,7 +281,7 @@ impl Lexer {
         }
 
         // Construct the duration string
-        let mut duration_str = format!("{first_num}/{denominator}");
+        let mut duration_str = format!("{numerator}/{denominator}");
         for _ in 0..dots {
             duration_str.push('.');
         }
@@ -318,9 +305,12 @@ impl Lexer {
         let mut number = String::new();
         number.push(self.previous());
 
-        // First, try to parse as fractional duration if it looks like one
+        while self.peek().is_ascii_digit() {
+            number.push(self.advance());
+        }
+
         if self.peek() == '/' {
-            if let Some(duration_token) = self.try_fractional_duration(start) {
+            if let Some(duration_token) = self.try_fractional_duration(&number, start) {
                 return Ok(duration_token);
             }
         }
@@ -347,8 +337,18 @@ impl Lexer {
         let mut text = String::new();
         text.push(self.previous());
 
-        while !self.is_at_end() && (self.peek().is_ascii_alphanumeric() || self.peek() == '_') {
+        while !self.is_at_end()
+            && (self.peek().is_ascii_alphanumeric()
+                || self.peek() == '_'
+                || (self.peek() == '#'
+                    && pitch_literal_parts(&text).is_some_and(|(_, _, octave)| octave.is_empty())))
+        {
             text.push(self.advance());
+        }
+        let is_pitch = pitch_literal_parts(&text).is_some();
+        if text.contains('#') && !is_pitch {
+            return Err(ErrorSource::Lexical(format!("Invalid pitch '{text}'"))
+                .with_span(Span::new(start, self.current_position)));
         }
 
         let token_type = match text.as_str() {
@@ -372,7 +372,7 @@ impl Lexer {
             "false" => TokenType::False,
             _ => {
                 // Check if it's a musical construct
-                if self.is_pitch(&text) {
+                if is_pitch {
                     TokenType::Pitch(text)
                 } else if self.is_duration(&text) {
                     TokenType::Duration(text)
@@ -387,41 +387,6 @@ impl Lexer {
         };
 
         Ok(self.make_token(token_type, start))
-    }
-
-    /// Determines if a string represents a valid pitch notation.
-    ///
-    /// Accepts pitch names in the format: `[a-g][accidentals][octave]`
-    /// - Note name: a, b, c, d, e, f, or g (case insensitive)
-    /// - Accidentals: Any combination of 's', '#' (sharp) or 'b' (flat)
-    /// - Octave: Optional digit(s) for octave number
-    ///
-    /// Examples: `c`, `F#`, `bb4`, `Css2`
-    fn is_pitch(&self, text: &str) -> bool {
-        if text.is_empty() {
-            return false;
-        }
-
-        let chars: Vec<char> = text.chars().collect();
-        let first = chars[0].to_ascii_lowercase();
-
-        if !matches!(first, 'a'..='g') {
-            return false;
-        }
-
-        let mut i = 1;
-
-        // Check for accidentals
-        while i < chars.len() && (chars[i] == 's' || chars[i] == '#' || chars[i] == 'b') {
-            i += 1;
-        }
-
-        // Check for octave number
-        if i < chars.len() {
-            chars[i..].iter().all(|c| c.is_ascii_digit())
-        } else {
-            true // Pitch class without octave
-        }
     }
 
     /// Determines if a string represents a valid duration notation.

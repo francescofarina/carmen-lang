@@ -33,7 +33,7 @@ pub mod builtins;
 use crate::ast::*;
 use crate::common::fraction::Fraction;
 use crate::core::*;
-use crate::errors::{AddSpan, CarmenError, CoreResult, ErrorSource, Result};
+use crate::errors::{AddSpan, CarmenError, CoreResult, ErrorSource, Result, Span};
 use builtins::BuiltinRegistry;
 use std::collections::HashMap;
 use std::fmt;
@@ -111,7 +111,7 @@ impl fmt::Display for Value {
             Value::String(s) => write!(f, "\"{s}\""),
             Value::Boolean(b) => write!(f, "{b}"),
             Value::Pitch(p) => write!(f, "{}", p.to_note_name()),
-            Value::PitchClass(pc) => write!(f, "{}", pc.to_note_name()),
+            Value::PitchClass(pc) => write!(f, "{}", pc.written_note_name()),
             Value::PitchClassSet(pcs) => {
                 let mut classes: Vec<_> = pcs.classes.iter().collect();
                 classes.sort_by_key(|pc| pc.0); // sort by pitch class number
@@ -344,19 +344,9 @@ impl fmt::Display for Value {
                 };
 
                 if score.is_multi_movement() {
-                    let total_parts: usize =
-                        score.movements.iter().map(|m| m.timeline.parts.len()).sum();
-                    let total_events: usize = score
-                        .movements
-                        .iter()
-                        .map(|m| {
-                            m.timeline
-                                .parts
-                                .iter()
-                                .map(|p| p.total_event_count())
-                                .sum::<usize>()
-                        })
-                        .sum();
+                    let parts = score.timelines().flat_map(|(timeline, _)| &timeline.parts);
+                    let total_parts = parts.clone().count();
+                    let total_events: usize = parts.map(Part::total_event_count).sum();
 
                     result.push_str(&format!(
                         " ({} movements, {} parts total, {} events, {:.1}s)",
@@ -417,6 +407,36 @@ impl fmt::Display for Value {
 }
 
 impl Value {
+    fn clone_work(&self) -> usize {
+        let children = match self {
+            Self::List(values) | Self::Tuple(values) | Self::Set(values) => {
+                values.iter().map(Self::clone_work).sum()
+            }
+            Self::MusicalEvent(event) => event.atomic_event_count(),
+            Self::Staff(staff) => staff
+                .voices
+                .iter()
+                .flat_map(|voice| &voice.events)
+                .map(MusicalEvent::atomic_event_count)
+                .sum(),
+            Self::Part(part) => part.total_event_count(),
+            Self::Timeline(timeline) => timeline.parts.iter().map(Part::total_event_count).sum(),
+            Self::Movement(movement) => movement
+                .timeline
+                .parts
+                .iter()
+                .map(Part::total_event_count)
+                .sum(),
+            Self::Score(score) => score
+                .timelines()
+                .flat_map(|(timeline, _)| &timeline.parts)
+                .map(Part::total_event_count)
+                .sum(),
+            _ => 0,
+        };
+        1 + children
+    }
+
     /// Returns the type name of this value as a string.
     ///
     /// Used for error messages and debugging output.
@@ -535,7 +555,11 @@ impl TryFrom<SpannedLiteral> for Value {
                 octave,
             } => {
                 if let Some(octave) = octave {
-                    Pitch::from_note_name(&note, accidentals, octave as i8)
+                    let octave = i8::try_from(octave).map_err(|_| {
+                        ErrorSource::Music(format!("Written octave out of range: {octave}"))
+                            .with_span(literal.span)
+                    })?;
+                    Pitch::from_note_name(&note, accidentals, octave)
                         .map(Value::Pitch)
                         .map_err(|e| e.with_span(literal.span))
                 } else {
@@ -551,7 +575,7 @@ impl TryFrom<SpannedLiteral> for Value {
                 dots,
             } => {
                 let base_fraction = Fraction::new(numerator, denominator);
-                let final_fraction = base_fraction.with_dots(dots);
+                let final_fraction = base_fraction.with_dots(dots).checked(literal.span)?;
                 Ok(Value::Duration(Duration {
                     fraction: final_fraction,
                 }))
@@ -593,6 +617,12 @@ impl TryFrom<Value> for MetadataKey {
     }
 }
 
+fn valid_meter(numerator: f64, denominator: f64) -> bool {
+    [numerator, denominator]
+        .iter()
+        .all(|n| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(n))
+}
+
 impl TryFrom<Value> for MetadataValue {
     type Error = ErrorSource;
 
@@ -603,7 +633,7 @@ impl TryFrom<Value> for MetadataValue {
             Value::List(l) => {
                 if l.len() == 2 {
                     if let (Value::Number(num), Value::Number(den)) = (&l[0], &l[1]) {
-                        if num.fract() == 0.0 && den.fract() == 0.0 && *den != 0.0 {
+                        if valid_meter(*num, *den) {
                             return Ok(MetadataValue::TimeSignature(*num as u32, *den as u32));
                         }
                     }
@@ -758,11 +788,26 @@ impl ExecutionResult {
     }
 }
 
+enum EvalExit {
+    Error(CarmenError),
+    Return(Box<Value>),
+}
+
+type EvalResult<T> = std::result::Result<T, EvalExit>;
+
+impl From<CarmenError> for EvalExit {
+    fn from(error: CarmenError) -> Self {
+        Self::Error(error)
+    }
+}
+
 /// The main Carmen interpreter.
 ///
 /// Evaluates Carmen AST nodes and executes programs. Maintains program state
 /// including variable bindings and timing information for musical constructs.
 pub struct Interpreter {
+    remaining_work: usize,
+    call_depth: usize,
     /// Variable binding environment
     environment: Environment,
     /// Current time offset for musical event placement
@@ -780,6 +825,8 @@ impl Interpreter {
     pub fn new() -> Self {
         Self {
             environment: Environment::new(),
+            remaining_work: 0,
+            call_depth: 0,
             current_time_offset: Fraction::new(0, 1),
         }
     }
@@ -816,17 +863,62 @@ impl Interpreter {
     /// Executes all statements in sequence and returns the value of the last
     /// expression statement, or the returned value if a return statement is encountered.
     pub fn interpret(&mut self, program: &Program) -> Result<Value> {
-        let mut last_value = Value::Nil;
-
-        for statement in &program.statements {
-            match self.execute_statement(statement)? {
-                ExecutionResult::Value(val) => last_value = val,
-                ExecutionResult::Control(ControlFlow::Return(val)) => return Ok(val),
-                ExecutionResult::Control(ControlFlow::None) => {}
-            }
+        self.remaining_work = 1_000_000;
+        match self.execute_block(&program.statements) {
+            Ok(value) => Ok(value),
+            Err(EvalExit::Return(value)) => Ok(*value),
+            Err(EvalExit::Error(error)) => Err(error),
         }
+    }
 
-        Ok(last_value)
+    fn charge(&mut self, work: usize, span: Span) -> Result<()> {
+        self.remaining_work = self.remaining_work.checked_sub(work).ok_or_else(|| {
+            ErrorSource::Runtime("Evaluation exceeded its work limit".into()).with_span(span)
+        })?;
+        Ok(())
+    }
+
+    fn scoped<T>(&mut self, run: impl FnOnce(&mut Self) -> EvalResult<T>) -> EvalResult<T> {
+        let depth = self.environment.scopes.len();
+        let time = self.current_time_offset;
+        self.environment.push_scope();
+        let result = run(self);
+        self.environment.scopes.truncate(depth);
+        self.current_time_offset = time;
+        result
+    }
+
+    fn execute_block(&mut self, statements: &[SpannedStatement]) -> EvalResult<Value> {
+        let mut value = Value::Nil;
+        for statement in statements {
+            value = self.execute_statement(statement)?;
+        }
+        Ok(value)
+    }
+
+    fn musical_body(
+        &mut self,
+        body: &SpannedExpression,
+        mut collect: impl FnMut(&mut Self, Value, Span) -> Result<()>,
+    ) -> EvalResult<()> {
+        self.scoped(|this| {
+            this.current_time_offset = Fraction::new(0, 1);
+            if let Expression::Block { statements, .. } = &body.node {
+                for statement in statements {
+                    let value = this.execute_statement(statement)?;
+                    if matches!(
+                        statement.node,
+                        Statement::Expression(_) | Statement::Metadata { .. }
+                    ) {
+                        collect(this, value, statement.span)?;
+                    }
+                }
+            } else {
+                let value = this.evaluate_expression(body)?;
+                collect(this, value, body.span)?;
+            }
+            Ok(())
+        })
     }
 
     /// Creates a properly typed metadata value from a generic value.
@@ -850,7 +942,16 @@ impl Interpreter {
                         .with_span(*span),
                 ),
             },
-            MetadataKey::Tempo | MetadataKey::Channel | MetadataKey::Offset => match value {
+            MetadataKey::Channel => match value {
+                Value::Number(n) if n.fract() == 0.0 && (1.0..=16.0).contains(&n) => {
+                    Ok(MetadataValue::Number(n))
+                }
+                _ => Err(
+                    ErrorSource::Music("MIDI channel must be an integer from 1 to 16".into())
+                        .with_span(*span),
+                ),
+            },
+            MetadataKey::Tempo | MetadataKey::Offset => match value {
                 Value::Number(n) => Ok(MetadataValue::Number(n)),
                 _ => Err(
                     ErrorSource::Type(format!("Expected number for metadata key '{key}'"))
@@ -860,7 +961,7 @@ impl Interpreter {
             MetadataKey::TimeSignature => match value {
                 Value::Tuple(l) if l.len() == 2 => {
                     if let (Value::Number(num), Value::Number(den)) = (&l[0], &l[1]) {
-                        if num.fract() == 0.0 && den.fract() == 0.0 && *den > 0.0 {
+                        if valid_meter(*num, *den) {
                             return Ok(MetadataValue::TimeSignature(*num as u32, *den as u32));
                         }
                     }
@@ -876,49 +977,28 @@ impl Interpreter {
             },
             MetadataKey::KeySignature => match value {
                 Value::String(s) => {
-                    let parts: Vec<&str> = s.split_whitespace().collect();
-                    let key_name = parts[0];
-                    let mode = if parts.len() > 1 {
-                        parts[1].to_lowercase()
-                    } else {
-                        "major".to_string()
+                    let mut words = s.split_whitespace();
+                    let tonic = words.next().ok_or_else(|| {
+                        ErrorSource::Argument("Expected a tonic for key signature".to_string())
+                            .with_span(*span)
+                    })?;
+                    let mode = words.next().unwrap_or("major").to_ascii_lowercase();
+                    let minor = match mode.as_str() {
+                        "major" => false,
+                        "minor" => true,
+                        _ => {
+                            return Err(ErrorSource::Argument(format!(
+                                "Unsupported key signature mode '{mode}'"
+                            ))
+                            .with_span(*span))
+                        }
                     };
-
-                    let major_keys = ["C", "G", "D", "A", "E", "B", "F#", "C#"];
-                    let minor_keys = ["A", "E", "B", "F#", "C#", "G#", "D#", "A#"];
-
-                    match mode.as_str() {
-                        "major" => {
-                            if let Some(pos) = major_keys
-                                .iter()
-                                .position(|&k| k.eq_ignore_ascii_case(key_name))
-                            {
-                                Ok(MetadataValue::KeySignature(KeySignature::Major(pos as u8)))
-                            } else {
-                                Err(ErrorSource::Argument(format!(
-                                    "Unsupported major key signature '{s}'"
-                                ))
-                                .with_span(*span))
-                            }
-                        }
-                        "minor" => {
-                            if let Some(pos) = minor_keys
-                                .iter()
-                                .position(|&k| k.eq_ignore_ascii_case(key_name))
-                            {
-                                Ok(MetadataValue::KeySignature(KeySignature::Minor(pos as u8)))
-                            } else {
-                                Err(ErrorSource::Argument(format!(
-                                    "Unsupported minor key signature '{s}'"
-                                ))
-                                .with_span(*span))
-                            }
-                        }
-                        _ => Err(ErrorSource::Argument(format!(
-                            "Unsupported key signature mode '{mode}'"
-                        ))
-                        .with_span(*span)),
-                    }
+                    KeySignature::from_tonic(tonic, minor)
+                        .map(MetadataValue::KeySignature)
+                        .ok_or_else(|| {
+                            ErrorSource::Argument(format!("Unsupported {mode} key signature '{s}'"))
+                                .with_span(*span)
+                        })
                 }
                 _ => Err(
                     ErrorSource::Type("Expected string for key signature".to_string())
@@ -951,18 +1031,19 @@ impl Interpreter {
     ///
     /// Handles variable declarations, function definitions, return statements,
     /// metadata declarations, and expression statements.
-    fn execute_statement(&mut self, statement: &SpannedStatement) -> Result<ExecutionResult> {
+    fn execute_statement(&mut self, statement: &SpannedStatement) -> EvalResult<Value> {
+        self.charge(1, statement.span)?;
         match &statement.node {
             Statement::Expression(expr) => {
                 // For REPL: expression statements should return their value
                 // The distinction between printing/not printing is handled at REPL level
                 let val = self.evaluate_expression(expr)?;
-                Ok(ExecutionResult::Value(val))
+                Ok(val)
             }
             Statement::VariableDeclaration { name, value, .. } => {
                 let val = self.evaluate_expression(value)?;
                 self.environment.define(name, val.clone());
-                Ok(ExecutionResult::Value(val))
+                Ok(val)
             }
             Statement::FunctionDeclaration {
                 name, params, body, ..
@@ -973,7 +1054,7 @@ impl Interpreter {
                     body: body.clone(),
                 };
                 self.environment.define(name, function.clone());
-                Ok(ExecutionResult::Value(function))
+                Ok(function)
             }
             Statement::Return { value, .. } => {
                 let val = if let Some(expr) = value {
@@ -981,7 +1062,7 @@ impl Interpreter {
                 } else {
                     Value::Nil
                 };
-                Ok(ExecutionResult::Control(ControlFlow::Return(val)))
+                Err(EvalExit::Return(Box::new(val)))
             }
             Statement::Metadata { key, value, .. } => {
                 let evaluated_value = self.evaluate_expression(value)?;
@@ -995,7 +1076,7 @@ impl Interpreter {
                     value: metadata_value,
                     time_offset: self.current_time_offset,
                 };
-                Ok(ExecutionResult::Value(Value::ContextChange(change)))
+                Ok(Value::ContextChange(change))
             }
         }
     }
@@ -1003,30 +1084,38 @@ impl Interpreter {
     /// Builds a musical voice from a sequence of musical events.
     ///
     /// Calculates timing offsets for each event based on their durations.
-    fn build_voice(&mut self, events: Vec<Value>) -> Result<Voice> {
+    fn build_voice(events: Vec<Value>) -> Voice {
         let mut voice = Voice::new();
         let mut voice_time_offset = Fraction::new(0, 1);
         for event_val in events {
-            if let Value::MusicalEvent(event) = event_val {
-                let mut event_with_offset = event.clone();
-                event_with_offset.offset = voice_time_offset;
-                voice.add_event(event_with_offset);
+            if let Value::MusicalEvent(mut event) = event_val {
+                event.offset = voice_time_offset;
                 voice_time_offset += event.total_duration();
+                voice.add_event(event);
             }
         }
-        Ok(voice)
+        voice
     }
 
     /// Builds a musical staff from tuple elements representing voices.
     ///
     /// Each element in the tuple becomes a separate voice on the staff.
     fn build_staff_from_tuple(
-        &mut self,
         elements: Vec<Value>,
         num_staves: usize,
         span: &crate::errors::Span,
     ) -> Result<Staff> {
         let mut staff = Staff::new((num_staves + 1) as u32);
+        staff.voices = Self::build_tuple_voices(elements, span, "part")?;
+        Ok(staff)
+    }
+
+    fn build_tuple_voices(
+        elements: Vec<Value>,
+        span: &crate::errors::Span,
+        container: &str,
+    ) -> Result<Vec<Voice>> {
+        let mut voices = Vec::with_capacity(elements.len());
         for voice_val in elements {
             let events_for_voice = match voice_val {
                 Value::List(events) => events,
@@ -1037,16 +1126,63 @@ impl Interpreter {
                     _ => vec![Value::MusicalEvent(event)],
                 },
                 _ => {
-                    return Err(ErrorSource::Runtime(
-                        "Tuples in a part must contain lists or musical events.".to_string(),
-                    )
+                    return Err(ErrorSource::Runtime(format!(
+                        "Tuples in a {container} must contain lists or musical events."
+                    ))
                     .with_span(*span));
                 }
             };
-            let voice = self.build_voice(events_for_voice)?;
-            staff = staff.add_voice(voice);
+            voices.push(Self::build_voice(events_for_voice));
         }
-        Ok(staff)
+        Ok(voices)
+    }
+
+    fn append_part_event(
+        &mut self,
+        part: &mut Part,
+        mut event: MusicalEvent,
+        span: Span,
+    ) -> Result<()> {
+        event.offset = self.current_time_offset;
+        self.current_time_offset = (event.offset + event.total_duration()).checked(span)?;
+        part.add_event(event);
+        Ok(())
+    }
+
+    fn append_staff_value(
+        &mut self,
+        staff: &mut Staff,
+        value: Value,
+        span: &crate::errors::Span,
+    ) -> Result<()> {
+        let voices = match value {
+            event @ Value::MusicalEvent(_) => vec![Self::build_voice(vec![event])],
+            Value::List(events) => vec![Self::build_voice(events)],
+            Value::Tuple(elements) => Self::build_tuple_voices(elements, span, "staff")?,
+            Value::ContextChange(change) => {
+                staff.add_context_change(change);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+
+        let start = self.current_time_offset;
+        // All voices in a statement start together. The longest voice sets the next onset.
+        staff
+            .voices
+            .resize_with(staff.voices.len().max(voices.len()), Voice::new);
+        for (target, passage) in staff.voices.iter_mut().zip(voices) {
+            self.current_time_offset = self
+                .current_time_offset
+                .max((start + passage.total_duration()).checked(*span)?);
+            target
+                .events
+                .extend(passage.events.into_iter().map(|mut event| {
+                    event.offset += start;
+                    event
+                }));
+        }
+        Ok(())
     }
 
     /// Evaluates an expression and returns its value.
@@ -1054,17 +1190,20 @@ impl Interpreter {
     /// This is the core evaluation function that handles all expression types
     /// including literals, variables, function calls, control structures, and
     /// musical constructs.
-    fn evaluate_expression(&mut self, expression: &SpannedExpression) -> Result<Value> {
+    fn evaluate_expression(&mut self, expression: &SpannedExpression) -> EvalResult<Value> {
+        self.charge(1, expression.span)?;
         match &expression.node {
-            Expression::Literal(literal) => SpannedLiteral {
+            Expression::Literal(literal) => Ok(SpannedLiteral {
                 node: literal.clone(),
                 span: expression.span,
             }
-            .try_into(),
-            Expression::Identifier(name) => self.environment.get(name).cloned().ok_or_else(|| {
-                ErrorSource::Runtime(format!("Undefined variable '{name}'"))
-                    .with_span(expression.span)
-            }),
+            .try_into()?),
+            Expression::Identifier(name) => {
+                Ok(self.environment.get(name).cloned().ok_or_else(|| {
+                    ErrorSource::Runtime(format!("Undefined variable '{name}'"))
+                        .with_span(expression.span)
+                })?)
+            }
             Expression::Binary {
                 left,
                 operator,
@@ -1072,11 +1211,11 @@ impl Interpreter {
             } => {
                 let left_val = self.evaluate_expression(left)?;
                 let right_val = self.evaluate_expression(right)?;
-                self.evaluate_binary_op(&left_val, operator, &right_val, &expression.span)
+                Ok(self.evaluate_binary_op(&left_val, operator, &right_val, &expression.span)?)
             }
             Expression::Unary { operator, operand } => {
                 let val = self.evaluate_expression(operand)?;
-                self.evaluate_unary_op(operator, &val, &expression.span)
+                Ok(self.evaluate_unary_op(operator, &val, &expression.span)?)
             }
             Expression::Call {
                 callee,
@@ -1084,13 +1223,13 @@ impl Interpreter {
                 kwargs,
             } => {
                 let function = self.evaluate_expression(callee)?;
-                let arg_values: Result<Vec<Value>> = args
+                let arg_values: EvalResult<Vec<Value>> = args
                     .iter()
                     .map(|arg| self.evaluate_expression(arg))
                     .collect();
                 let arg_values = arg_values?;
 
-                let kwarg_values: Result<Vec<(String, Value)>> = kwargs
+                let kwarg_values: EvalResult<Vec<(String, Value)>> = kwargs
                     .iter()
                     .map(|(name, expr)| Ok((name.clone(), self.evaluate_expression(expr)?)))
                     .collect();
@@ -1116,7 +1255,7 @@ impl Interpreter {
                             arg_values.push(self.evaluate_expression(arg)?);
                         }
 
-                        let kwarg_values: Result<Vec<(String, Value)>> = kwargs
+                        let kwarg_values: EvalResult<Vec<(String, Value)>> = kwargs
                             .iter()
                             .map(|(name, expr)| Ok((name.clone(), self.evaluate_expression(expr)?)))
                             .collect();
@@ -1126,11 +1265,12 @@ impl Interpreter {
                     _ => Err(ErrorSource::Runtime(
                         "Pipe right side must be a function call".to_string(),
                     )
-                    .with_span(expression.span)),
+                    .with_span(expression.span)
+                    .into()),
                 }
             }
             Expression::List { elements, .. } => {
-                let values: Result<Vec<Value>> = elements
+                let values: EvalResult<Vec<Value>> = elements
                     .iter()
                     .map(|elem| self.evaluate_expression(elem))
                     .collect();
@@ -1139,7 +1279,7 @@ impl Interpreter {
                 Ok(Value::List(values))
             }
             Expression::Tuple { elements, .. } => {
-                let values: Result<Vec<Value>> = elements
+                let values: EvalResult<Vec<Value>> = elements
                     .iter()
                     .map(|elem| self.evaluate_expression(elem))
                     .collect();
@@ -1161,28 +1301,14 @@ impl Interpreter {
                 }
             }
             Expression::Set { elements, .. } => {
-                let values: Result<Vec<Value>> = elements
+                let values: EvalResult<Vec<Value>> = elements
                     .iter()
                     .map(|elem| self.evaluate_expression(elem))
                     .collect();
                 Ok(Value::Set(values?))
             }
             Expression::Block { statements, .. } => {
-                self.environment.push_scope();
-                let mut last_value = Value::Nil;
-
-                for stmt in statements {
-                    match self.execute_statement(stmt)? {
-                        ExecutionResult::Value(val) => last_value = val,
-                        ExecutionResult::Control(flow) => {
-                            self.environment.pop_scope();
-                            return Ok(ExecutionResult::Control(flow).into_value());
-                        }
-                    }
-                }
-
-                self.environment.pop_scope();
-                Ok(last_value)
+                self.scoped(|this| this.execute_block(statements))
             }
             Expression::If {
                 condition,
@@ -1208,21 +1334,18 @@ impl Interpreter {
                 let iterable_val = self.evaluate_expression(iterable)?;
 
                 match iterable_val {
-                    Value::List(items) => {
-                        self.environment.push_scope();
-                        let mut results = Vec::new();
-
+                    Value::List(items) => self.scoped(|this| {
+                        let mut results = Vec::with_capacity(items.len());
                         for item in items {
-                            self.environment.define(variable, item);
-                            results.push(self.evaluate_expression(body)?);
+                            this.environment.define(variable, item);
+                            results.push(this.evaluate_expression(body)?);
                         }
-
-                        self.environment.pop_scope();
                         Ok(Value::List(results))
-                    }
+                    }),
                     _ => Err(
                         ErrorSource::Runtime("For loop requires iterable".to_string())
-                            .with_span(expression.span),
+                            .with_span(expression.span)
+                            .into(),
                     ),
                 }
             }
@@ -1245,7 +1368,8 @@ impl Interpreter {
                     return Err(ErrorSource::Runtime(
                         "While loop exceeded maximum iterations".to_string(),
                     )
-                    .with_span(expression.span));
+                    .with_span(expression.span)
+                    .into());
                 }
 
                 Ok(Value::List(results))
@@ -1255,6 +1379,18 @@ impl Interpreter {
                     classes.iter().map(|&n| PitchClass::new(n)).collect();
                 Ok(Value::PitchClassSet(PitchClassSet::new(pitch_classes)))
             }
+
+            Expression::MusicalEvent { .. }
+            | Expression::Part { .. }
+            | Expression::Staff { .. }
+            | Expression::Timeline { .. }
+            | Expression::Movement { .. }
+            | Expression::Score { .. } => self.evaluate_music(expression),
+        }
+    }
+
+    fn evaluate_music(&mut self, expression: &SpannedExpression) -> EvalResult<Value> {
+        match &expression.node {
             Expression::MusicalEvent {
                 duration,
                 pitches,
@@ -1269,7 +1405,8 @@ impl Interpreter {
                     Value::Duration(d) => d,
                     _ => {
                         return Err(ErrorSource::Runtime("Expected duration".to_string())
-                            .with_span(expression.span))
+                            .with_span(expression.span)
+                            .into())
                     }
                 };
 
@@ -1286,46 +1423,52 @@ impl Interpreter {
                                 match element {
                                     Value::MusicalEvent(mut event) => {
                                         event.offset = current_offset;
-                                        current_offset += event.duration.fraction;
+                                        current_offset = (current_offset + event.total_duration())
+                                            .checked(expression.span)?;
                                         events.push(event);
                                     }
                                     Value::Pitch(pitch) => {
                                         let mut event = MusicalEvent::note(pitch, duration);
                                         event.offset = current_offset;
                                         events.push(event);
-                                        current_offset += duration.fraction;
+                                        current_offset = (current_offset + duration.fraction)
+                                            .checked(expression.span)?;
                                     }
                                     Value::Rest => {
                                         let mut rest_event = MusicalEvent::rest(duration);
                                         rest_event.offset = current_offset;
                                         events.push(rest_event);
-                                        current_offset += duration.fraction;
+                                        current_offset = (current_offset + duration.fraction)
+                                            .checked(expression.span)?;
                                     }
                                     Value::Chord(chord) => {
                                         let mut chord_event = MusicalEvent::chord(chord, duration);
                                         chord_event.offset = current_offset;
                                         events.push(chord_event);
-                                        current_offset += duration.fraction;
+                                        current_offset = (current_offset + duration.fraction)
+                                            .checked(expression.span)?;
                                     }
                                     _ => return Err(ErrorSource::Runtime(
                                         "Expected musical event, pitch, chord or rest in sequence"
                                             .to_string(),
                                     )
-                                    .with_span(expression.span)),
+                                    .with_span(expression.span)
+                                    .into()),
                                 }
                             }
 
                             EventContent::Sequence(events)
                         }
                         Value::Tuple(pitches) => {
-                            let pitch_vec: Result<Vec<Pitch>> = pitches
+                            let pitch_vec: EvalResult<Vec<Pitch>> = pitches
                                 .into_iter()
                                 .map(|p| match p {
                                     Value::Pitch(pitch) => Ok(pitch),
                                     _ => Err(ErrorSource::Runtime(
                                         "Expected pitch in tuple chord".to_string(),
                                     )
-                                    .with_span(expression.span)),
+                                    .with_span(expression.span)
+                                    .into()),
                                 })
                                 .collect();
                             EventContent::Chord(Chord {
@@ -1336,7 +1479,8 @@ impl Interpreter {
                             return Err(ErrorSource::Runtime(
                                 "Expected pitch, chord, or list of pitches".to_string(),
                             )
-                            .with_span(expression.span))
+                            .with_span(expression.span)
+                            .into())
                         }
                     };
 
@@ -1376,97 +1520,46 @@ impl Interpreter {
                 };
 
                 let mut part = Part::new(part_name);
-                let initial_time_offset = self.current_time_offset;
-                self.current_time_offset = Fraction::new(0, 1); // Reset time for new part scope
-
-                // Handle block bodies specially to collect all statements
-                match body.node {
-                    Expression::Block { ref statements, .. } => {
-                        self.environment.push_scope();
-                        let mut collected_changes_in_scope = Vec::new();
-
-                        for stmt in statements {
-                            let result = self.execute_statement(stmt)?;
-                            match result {
-                                ExecutionResult::Value(val) => match val {
-                                    Value::MusicalEvent(event) => {
-                                        let mut event_with_offset = event.clone();
-                                        event_with_offset.offset = self.current_time_offset;
-                                        part.add_event(event_with_offset);
-                                        self.current_time_offset += event.total_duration();
-                                    }
-                                    Value::Staff(staff) => {
-                                        part.add_staff(staff);
-                                    }
-                                    Value::ContextChange(change) => {
-                                        collected_changes_in_scope.push(change);
-                                    }
-                                    Value::List(items) => {
-                                        for item in items {
-                                            if let Value::MusicalEvent(event) = item {
-                                                let mut event_with_offset = event.clone();
-                                                event_with_offset.offset = self.current_time_offset;
-                                                part.add_event(event_with_offset);
-                                                self.current_time_offset += event.total_duration();
-                                            }
-                                        }
-                                    }
-                                    Value::Tuple(elements) => {
-                                        let staff = self.build_staff_from_tuple(
-                                            elements,
-                                            part.staves.len(),
-                                            &stmt.span,
-                                        )?;
-                                        part.add_staff(staff);
-                                    }
-                                    _ => {}
-                                },
-                                ExecutionResult::Control(_) => break,
-                            }
+                self.musical_body(body, |this, value, span| {
+                    match value {
+                        Value::MusicalEvent(event) => {
+                            this.append_part_event(&mut part, event, span)?
                         }
-
-                        self.environment.pop_scope();
-                        part.context_changes.extend(collected_changes_in_scope);
-                    }
-                    _ => {
-                        // Handle non-block bodies
-                        let body_val = self.evaluate_expression(body)?;
-                        match body_val {
-                            Value::MusicalEvent(event) => {
-                                let mut event_with_offset = event.clone();
-                                event_with_offset.offset = self.current_time_offset;
-                                part.add_event(event_with_offset);
-                                self.current_time_offset += event.total_duration();
+                        Value::Staff(staff) => part.add_staff(staff),
+                        Value::ContextChange(change) => {
+                            match (&change.key, &change.value) {
+                                (MetadataKey::Instrument, MetadataValue::String(name)) => {
+                                    part.set_instrument(name.clone())
+                                }
+                                (MetadataKey::Channel, MetadataValue::Number(channel)) => {
+                                    part.set_channel(*channel as u8)
+                                }
+                                (MetadataKey::Offset, MetadataValue::Number(offset)) => {
+                                    part.set_offset(Fraction::from_decimal(*offset, span)?);
+                                }
+                                _ => {}
                             }
-                            Value::Staff(staff) => {
-                                part.add_staff(staff);
-                            }
-                            Value::ContextChange(change) => {
-                                part.add_context_change(change);
-                            }
-                            Value::List(items) => {
-                                for item in items {
-                                    if let Value::MusicalEvent(event) = item {
-                                        let mut event_with_offset = event.clone();
-                                        event_with_offset.offset = self.current_time_offset;
-                                        part.add_event(event_with_offset);
-                                        self.current_time_offset += event.total_duration();
-                                    }
+                            part.add_context_change(change);
+                        }
+                        Value::List(items) => {
+                            for item in items {
+                                if let Value::MusicalEvent(event) = item {
+                                    this.append_part_event(&mut part, event, span)?;
                                 }
                             }
-                            Value::Tuple(elements) => {
-                                let staff = self.build_staff_from_tuple(
-                                    elements,
-                                    part.staves.len(),
-                                    &expression.span,
-                                )?;
-                                part.add_staff(staff);
-                            }
-                            _ => {}
                         }
+                        Value::Tuple(elements) => {
+                            part.add_staff(Self::build_staff_from_tuple(
+                                elements,
+                                part.staves.len(),
+                                &span,
+                            )?);
+                        }
+                        _ => {}
                     }
-                }
-                self.current_time_offset = initial_time_offset; // Restore time
+                    Ok(())
+                })?;
+                part.total_duration().checked(expression.span)?;
                 Ok(Value::Part(part))
             }
             Expression::Staff { number, body, .. } => {
@@ -1476,136 +1569,35 @@ impl Interpreter {
                     _ => {
                         return Err(
                             ErrorSource::Runtime("Expected number for staff".to_string())
-                                .with_span(expression.span),
+                                .with_span(expression.span)
+                                .into(),
                         )
                     }
                 };
 
                 let mut staff = Staff::new(number);
-                let initial_time_offset = self.current_time_offset;
-                self.current_time_offset = Fraction::new(0, 1); // Reset time for new staff scope
-
-                let body_val = self.evaluate_expression(body)?;
-                match body_val {
-                    Value::MusicalEvent(event) => {
-                        let voice = self.build_voice(vec![Value::MusicalEvent(event)])?;
-                        staff = staff.add_voice(voice);
-                    }
-                    Value::List(events) => {
-                        let voice = self.build_voice(events)?;
-                        staff = staff.add_voice(voice);
-                    }
-                    Value::Tuple(elements) => {
-                        for voice_val in elements {
-                            let events_for_voice = match voice_val {
-                                Value::List(events) => events,
-                                Value::MusicalEvent(event) => match event.content {
-                                    EventContent::Sequence(events) => {
-                                        events.into_iter().map(Value::MusicalEvent).collect()
-                                    }
-                                    _ => vec![Value::MusicalEvent(event)],
-                                },
-                                _ => {
-                                    return Err(ErrorSource::Runtime(
-                                        "Tuples in a staff must contain lists or musical events."
-                                            .to_string(),
-                                    )
-                                    .with_span(expression.span));
-                                }
-                            };
-                            let voice = self.build_voice(events_for_voice)?;
-                            staff = staff.add_voice(voice);
-                        }
-                    }
-                    Value::ContextChange(change) => {
-                        staff.add_context_change(change);
-                    }
-                    _ => {}
-                }
-
-                // After evaluating the main content, check for any context changes within the block
-                if let Expression::Block { statements, .. } = &body.node {
-                    for stmt in statements {
-                        if let Statement::Metadata { key, value, .. } = &stmt.node {
-                            let evaluated_value = self.evaluate_expression(value)?;
-                            let metadata_key = MetadataKey::try_from(Value::String(key.clone()))
-                                .map_err(|e| e.with_span(value.span))?;
-                            let metadata_value = self.create_metadata_value(
-                                &metadata_key,
-                                evaluated_value,
-                                &value.span,
-                            )?;
-                            let change = ContextChange {
-                                key: metadata_key,
-                                value: metadata_value,
-                                time_offset: self.current_time_offset,
-                            };
-                            staff.add_context_change(change);
-                        }
-                    }
-                }
-
-                self.current_time_offset = initial_time_offset; // Restore time
+                self.musical_body(body, |this, value, span| {
+                    this.append_staff_value(&mut staff, value, &span)
+                })?;
                 Ok(Value::Staff(staff))
             }
             Expression::Timeline { body, .. } => {
                 let mut timeline = Timeline::default();
-                let initial_time_offset = self.current_time_offset;
-                self.current_time_offset = Fraction::new(0, 1); // Reset time for new timeline scope
-
-                // Handle block bodies specially to collect all statements
-                match body.node {
-                    Expression::Block { ref statements, .. } => {
-                        self.environment.push_scope();
-                        let mut collected_changes_in_scope = Vec::new();
-
-                        for stmt in statements {
-                            let result = self.execute_statement(stmt)?;
-                            match result {
-                                ExecutionResult::Value(val) => match val {
-                                    Value::Part(part) => {
-                                        timeline.add_part(part);
-                                    }
-                                    Value::List(parts) => {
-                                        for part_val in parts {
-                                            if let Value::Part(part) = part_val {
-                                                timeline.add_part(part);
-                                            }
-                                        }
-                                    }
-                                    Value::ContextChange(change) => {
-                                        collected_changes_in_scope.push(change);
-                                    }
-                                    _ => {}
-                                },
-                                ExecutionResult::Control(_) => break,
-                            }
-                        }
-
-                        self.environment.pop_scope();
-                        timeline.context_changes.extend(collected_changes_in_scope);
-                    }
-                    _ => {
-                        let body_val = self.evaluate_expression(body)?;
-                        match body_val {
-                            Value::Part(part) => {
-                                timeline.add_part(part);
-                            }
-                            Value::List(parts) => {
-                                for part_val in parts {
-                                    if let Value::Part(part) = part_val {
-                                        timeline.add_part(part);
-                                    }
+                self.musical_body(body, |_, value, _| {
+                    match value {
+                        Value::Part(part) => timeline.add_part(part),
+                        Value::List(parts) => {
+                            for value in parts {
+                                if let Value::Part(part) = value {
+                                    timeline.add_part(part);
                                 }
                             }
-                            Value::ContextChange(change) => {
-                                timeline.add_context_change(change);
-                            }
-                            _ => {}
                         }
+                        Value::ContextChange(change) => timeline.add_context_change(change),
+                        _ => {}
                     }
-                }
-                self.current_time_offset = initial_time_offset; // Restore time
+                    Ok(())
+                })?;
                 Ok(Value::Timeline(timeline))
             }
             Expression::Movement { name, body, .. } => {
@@ -1620,54 +1612,21 @@ impl Interpreter {
                 };
 
                 let mut movement = Movement::new(movement_name);
-                let initial_time_offset = self.current_time_offset;
-                self.current_time_offset = Fraction::new(0, 1); // Reset time for new movement scope
-
-                // Handle block bodies specially to collect all statements
-                match body.node {
-                    Expression::Block { ref statements, .. } => {
-                        self.environment.push_scope();
-                        let mut collected_changes_in_scope = Vec::new();
-
-                        for stmt in statements {
-                            let result = self.execute_statement(stmt)?;
-                            match result {
-                                ExecutionResult::Value(val) => match val {
-                                    Value::Timeline(timeline) => {
-                                        movement = movement.with_timeline(timeline);
-                                    }
-                                    Value::ContextChange(change) => {
-                                        collected_changes_in_scope.push(change);
-                                    }
-                                    _ => {}
-                                },
-                                ExecutionResult::Control(_) => break,
-                            }
-                        }
-
-                        self.environment.pop_scope();
-                        movement.context_changes.extend(collected_changes_in_scope);
-                    }
-                    _ => {
-                        let body_val = self.evaluate_expression(body)?;
-                        match body_val {
-                            Value::Timeline(timeline) => {
-                                movement = movement.with_timeline(timeline);
-                            }
-                            Value::ContextChange(change) => {
-                                movement.add_context_change(change);
-                            }
-                            _ => {
-                                return Err(ErrorSource::Runtime(
-                                    "Movement body must contain a timeline or context changes"
-                                        .to_string(),
-                                )
-                                .with_span(expression.span))
-                            }
+                let block = matches!(body.node, Expression::Block { .. });
+                self.musical_body(body, |_, value, span| {
+                    match value {
+                        Value::Timeline(timeline) => movement.set_timeline(timeline),
+                        Value::ContextChange(change) => movement.add_context_change(change),
+                        _ if block => {}
+                        _ => {
+                            return Err(ErrorSource::Runtime(
+                                "Movement body must contain a timeline or context changes".into(),
+                            )
+                            .with_span(span))
                         }
                     }
-                }
-                self.current_time_offset = initial_time_offset; // Restore time
+                    Ok(())
+                })?;
                 Ok(Value::Movement(movement))
             }
             Expression::Score { name, body, .. } => {
@@ -1681,92 +1640,29 @@ impl Interpreter {
                     None
                 };
 
-                let mut score = Score::default();
-                if let Some(name) = score_name {
-                    score = score.with_name(name);
-                }
-                let initial_time_offset = self.current_time_offset;
-                self.current_time_offset = Fraction::new(0, 1); // Reset time for new score scope
-
-                // Handle block bodies specially to collect all statements
-                match body.node {
-                    Expression::Block { ref statements, .. } => {
-                        self.environment.push_scope();
-                        let mut collected_changes_in_scope = Vec::new();
-
-                        for stmt in statements {
-                            let result = self.execute_statement(stmt)?;
-                            match result {
-                                ExecutionResult::Value(val) => match val {
-                                    Value::Timeline(timeline) => {
-                                        score.set_timeline(timeline);
-                                    }
-                                    Value::Movement(movement) => {
-                                        score.add_movement(movement);
-                                    }
-                                    Value::ContextChange(change) => {
-                                        collected_changes_in_scope.push(change);
-                                    }
-                                    Value::List(items) => {
-                                        for item in items {
-                                            match item {
-                                                Value::Movement(movement) => {
-                                                    score.add_movement(movement);
-                                                }
-                                                Value::Timeline(timeline) => {
-                                                    score.set_timeline(timeline);
-                                                }
-                                                Value::ContextChange(change) => {
-                                                    collected_changes_in_scope.push(change);
-                                                }
-                                                _ => {}
-                                            }
-                                        }
-                                    }
-                                    _ => {}
-                                },
-                                ExecutionResult::Control(_) => break,
-                            }
-                        }
-
-                        self.environment.pop_scope();
-                        score.context_changes.extend(collected_changes_in_scope);
-                    }
-                    _ => {
-                        let body_val = self.evaluate_expression(body)?;
-                        match body_val {
-                            Value::Timeline(timeline) => {
-                                score.set_timeline(timeline);
-                            }
-                            Value::Movement(movement) => {
-                                score.add_movement(movement);
-                            }
-                            Value::ContextChange(change) => {
-                                score.add_context_change(change);
-                            }
-                            Value::List(items) => {
-                                for item in items {
-                                    match item {
-                                        Value::Movement(movement) => {
-                                            score.add_movement(movement);
-                                        }
-                                        Value::Timeline(timeline) => {
-                                            score.set_timeline(timeline);
-                                        }
-                                        Value::ContextChange(change) => {
-                                            score.add_context_change(change);
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
+                let mut score = Score {
+                    name: score_name,
+                    ..Score::default()
+                };
+                self.musical_body(body, |_, value, _| {
+                    let values = match value {
+                        Value::List(values) => values,
+                        value => vec![value],
+                    };
+                    for value in values {
+                        match value {
+                            Value::Timeline(timeline) => score.set_timeline(timeline),
+                            Value::Movement(movement) => score.add_movement(movement),
+                            Value::ContextChange(change) => score.add_context_change(change),
                             _ => {}
                         }
                     }
-                }
-                self.current_time_offset = initial_time_offset; // Restore time
+                    Ok(())
+                })?;
+                score.total_duration().checked(expression.span)?;
                 Ok(Value::Score(score))
             }
+            _ => unreachable!("Only musical expressions are dispatched here"),
         }
     }
 
@@ -1775,7 +1671,7 @@ impl Interpreter {
     /// Handles arithmetic, comparison, logical, and musical operations
     /// like transposition and duration arithmetic.
     fn evaluate_binary_op(
-        &self,
+        &mut self,
         left: &Value,
         operator: &BinaryOp,
         right: &Value,
@@ -1802,23 +1698,42 @@ impl Interpreter {
 
             // List operations
             (Value::List(a), BinaryOp::Add, Value::List(b)) => {
+                self.charge(a.iter().chain(b).map(Value::clone_work).sum(), *span)?;
                 let mut result = a.clone();
                 result.extend(b.iter().cloned());
                 Ok(Value::List(result))
             }
             (Value::List(a), BinaryOp::Multiply, Value::Number(n)) => {
                 let n = *n as usize;
-                let mut result = Vec::new();
+                if a.is_empty() {
+                    return Ok(Value::List(Vec::new()));
+                }
+                let work: usize = a.iter().map(Value::clone_work).sum();
+                self.charge(work.saturating_mul(n), *span)?;
+                let count = a.len() * n;
+                let mut result = Vec::with_capacity(count);
                 for _ in 0..n {
-                    result.extend(a.clone());
+                    result.extend(a.iter().cloned());
                 }
                 Ok(Value::List(result))
             }
 
             // Duration operations
-            (Value::Duration(a), BinaryOp::Add, Value::Duration(b)) => Ok(Value::Duration(a + b)),
+            (Value::Duration(a), BinaryOp::Add, Value::Duration(b)) => {
+                Ok(Value::Duration(Duration {
+                    fraction: (a + b).fraction.checked(*span)?,
+                }))
+            }
             (Value::Duration(a), BinaryOp::Multiply, Value::Number(b)) => {
-                Ok(Value::Duration(a * (*b as u32)))
+                if b.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(b) {
+                    return Err(ErrorSource::Music(
+                        "Duration multiplier must be a non-negative integer in range".into(),
+                    )
+                    .with_span(*span));
+                }
+                Ok(Value::Duration(Duration {
+                    fraction: (a * (*b as u32)).fraction.checked(*span)?,
+                }))
             }
 
             // Pitch transposition
@@ -1839,7 +1754,11 @@ impl Interpreter {
 
             // Pitch class set transposition
             // Part concatenation
-            (Value::Part(a), BinaryOp::Add, Value::Part(b)) => Ok(Value::Part(a.merge(b))),
+            (Value::Part(a), BinaryOp::Add, Value::Part(b)) => {
+                let part = a.merge(b);
+                part.total_duration().checked(*span)?;
+                Ok(Value::Part(part))
+            }
 
             // Pitch class set transposition
             (Value::PitchClassSet(pcs), BinaryOp::Add, Value::Number(n)) => {
@@ -1913,8 +1832,8 @@ impl Interpreter {
         function: &Value,
         args: &[Value],
         kwargs: &[(String, Value)],
-        span: &crate::errors::Span,
-    ) -> Result<Value> {
+        span: &Span,
+    ) -> EvalResult<Value> {
         match function {
             Value::Function { params, body, .. } => {
                 if args.len() != params.len() {
@@ -1923,42 +1842,37 @@ impl Interpreter {
                         params.len(),
                         args.len()
                     ))
-                    .with_span(*span));
+                    .with_span(*span)
+                    .into());
                 }
-
-                self.environment.push_scope();
-
-                // Bind parameters
-                for (param, arg) in params.iter().zip(args.iter()) {
-                    self.environment.define(param, arg.clone());
+                if self.call_depth >= 24 {
+                    return Err(ErrorSource::Runtime("Function call depth exceeded".into())
+                        .with_span(*span)
+                        .into());
                 }
-
-                // Execute function body
-                let mut result = Value::Nil;
-                for (i, stmt) in body.iter().enumerate() {
-                    let is_last = i == body.len() - 1;
-
-                    match self.execute_statement(stmt)? {
-                        ExecutionResult::Value(val) => {
-                            if is_last {
-                                result = val;
-                            }
-                        }
-                        ExecutionResult::Control(ControlFlow::Return(val)) => {
-                            self.environment.pop_scope();
-                            return Ok(val);
-                        }
-                        ExecutionResult::Control(ControlFlow::None) => {}
+                self.call_depth += 1;
+                let result = self.scoped(|this| {
+                    for (param, arg) in params.iter().zip(args) {
+                        this.environment.define(param, arg.clone());
                     }
+                    this.execute_block(body)
+                });
+                self.call_depth -= 1;
+                match result {
+                    Err(EvalExit::Return(value)) => Ok(*value),
+                    result => result,
                 }
-
-                self.environment.pop_scope();
-                Ok(result)
             }
-            Value::BuiltinFunction(name) => {
-                call_builtin_function(name, args, kwargs, span, &self.environment.builtins)
-            }
-            _ => Err(ErrorSource::Runtime("Not a function".to_string()).with_span(*span)),
+            Value::BuiltinFunction(name) => Ok(call_builtin_function(
+                name,
+                args,
+                kwargs,
+                span,
+                &self.environment.builtins,
+            )?),
+            _ => Err(ErrorSource::Runtime("Not a function".into())
+                .with_span(*span)
+                .into()),
         }
     }
 }

@@ -1,0 +1,23 @@
+score "Two movements" {
+    @title "Two movements";
+    @tempo 120;
+
+    movement "Opening" {
+        timeline {
+            part "Piano" {
+                1/4 c4;
+                1/4 d4;
+            };
+        };
+    };
+
+    movement "Answer" {
+        @tempo 90;
+        timeline {
+            part "Piano" {
+                1/4 e4;
+                1/4 f4;
+            };
+        };
+    };
+};

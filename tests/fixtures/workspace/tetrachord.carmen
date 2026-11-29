@@ -1,0 +1,4 @@
+// Select and evaluate the last expression on its own.
+let cell = {0, 1, 4, 6};
+let reflection = cell |> invert(7);
+reflection |> ic_vector();

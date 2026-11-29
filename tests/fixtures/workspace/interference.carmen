@@ -1,0 +1,23 @@
+// Enlarge or shrink either subdivision to hear how the voices cross.
+let upper = 1/20 [c5, cs, e, fs, c6];
+let lower = 1/16 [g3, eb, b, fs];
+let burst = 1/28 [c4, db, e, fs, g, bb, c5];
+
+score "Interference" {
+    @tempo 108;
+    @time_signature 4/4;
+    timeline {
+        part "Glass" {
+            staff 0 {
+                (upper, lower);
+                burst;
+                @tempo 84;
+                (upper, lower);
+            };
+        };
+        part "Reeds" {
+            @offset 0.25;
+            [1/4 (c4, fs4), 1/8 (db4, g4), 1/8 ~];
+        };
+    };
+};

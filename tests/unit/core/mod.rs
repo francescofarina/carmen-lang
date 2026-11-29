@@ -1,5 +1,5 @@
 use carmen_lang::common::fraction::Fraction;
-use carmen_lang::core::traits::{Interval, Transpose};
+use carmen_lang::core::traits::{Interval, Invert, Transpose};
 use carmen_lang::core::{
     Attribute, Chord, Clef, ContextChange, Duration, Dynamic, EventContent, KeySignature,
     MetadataKey, MetadataValue, Movement, MusicalEvent, Part, Pitch, PitchClass, PitchClassSet,
@@ -92,6 +92,16 @@ mod pitch_class_tests {
         assert_eq!(c.interval_to(&g), 7);
         assert_eq!(g.interval_to(&c), 5);
         assert_eq!(c.interval_to(&c), 0);
+    }
+
+    #[test]
+    fn authored_spelling_preserves_chromatic_pitch_class_identity() {
+        let e_flat = PitchClass::from_note_name("e", -1).unwrap();
+        let d_sharp = PitchClass::from_note_name("d", 1).unwrap();
+        assert_eq!(e_flat.written_note_name(), "eb");
+        assert_eq!(e_flat.to_note_name(), "d#");
+        assert_eq!(e_flat.transpose(12).written_note_name(), "eb");
+        assert_eq!(HashSet::from([e_flat, d_sharp]).len(), 1);
     }
 
     #[test]
@@ -239,6 +249,23 @@ mod pitch_tests {
         let b3 = c4.transpose(-1);
         assert_eq!(b3.pitch_class.0, 11);
         assert_eq!(b3.octave, 3);
+    }
+
+    #[test]
+    fn written_octave_crossings_use_sounding_pitch_for_math() {
+        let b_sharp = Pitch::from_note_name("b", 1, 4).unwrap();
+        let c_five = Pitch::from_midi(72);
+        let c_flat = Pitch::from_note_name("c", -1, 4).unwrap();
+        assert_eq!(b_sharp.written(), ('b', 1, 4));
+        assert_eq!(c_flat.to_midi(), 59);
+        assert_eq!(HashSet::from([b_sharp, c_five]).len(), 1);
+        assert_eq!(b_sharp.interval_to(&c_five), 0);
+        assert_eq!(b_sharp.transpose(0).written(), ('b', 1, 4));
+        assert_eq!(b_sharp.transpose(2).written(), ('d', 0, 5));
+        assert_eq!(b_sharp.invert(&Pitch::from_midi(69)).written(), ('f', 1, 4));
+        assert_eq!(b_sharp.invert(&PitchClass::new(7)).written(), ('g', 0, 5));
+        assert_eq!(Pitch::from_note_name("c", -1, -1).unwrap().to_midi(), 0);
+        assert_eq!(Pitch::from_note_name("b", 1, 127).unwrap().to_midi(), 127);
     }
 }
 

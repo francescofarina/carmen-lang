@@ -15,11 +15,14 @@
 //! - **Text**: Exports scores as human-readable text files for debugging and inspection
 
 pub mod lilypond;
+pub mod midi;
+pub mod musicxml;
 pub mod text;
 
 use crate::core::Score;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Core trait for score exporters that convert musical scores to specific output formats.
 ///
@@ -71,6 +74,10 @@ pub enum ExportFormat {
     Text,
     /// LilyPond format for professional music typesetting
     LilyPond,
+    /// Standard MIDI File with named part tracks
+    Midi,
+    /// Editable MusicXML notation
+    MusicXml,
 }
 
 /// Output destinations for exported scores.
@@ -113,11 +120,77 @@ impl ExportManager {
                 exporter.export(score, &mut stdout)
             }
             ExportOutput::File(path) => {
-                let mut file = std::fs::File::create(path).map_err(|e| {
-                    ErrorSource::Runtime(format!("Failed to create output file '{path}': {e}"))
+                static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+                let io_error = |e| {
+                    ErrorSource::Runtime(format!("Failed to save output file '{path}': {e}"))
                         .with_span(Span::single(Position::start()))
-                })?;
-                exporter.export(score, &mut file)
+                };
+                let destination = std::path::Path::new(path);
+                let link_target;
+                let destination = match std::fs::symlink_metadata(destination) {
+                    Ok(metadata) if metadata.is_symlink() => {
+                        link_target = destination.canonicalize().map_err(io_error)?;
+                        &link_target
+                    }
+                    _ => destination,
+                };
+                let permissions = match destination.metadata() {
+                    Ok(metadata) if metadata.permissions().readonly() => {
+                        return Err(io_error(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "Output file is read-only",
+                        )));
+                    }
+                    Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+                    Ok(_) => {
+                        return Err(io_error(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            "Expected a regular output file",
+                        )));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(io_error(e)),
+                };
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                if let Some(permissions) = &permissions {
+                    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                    options.mode(permissions.mode() & 0o777);
+                }
+                let (temporary, mut file) = loop {
+                    let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+                    let temporary = destination.with_file_name(format!(
+                        ".carmen-export-{}-{sequence}.tmp",
+                        std::process::id(),
+                    ));
+                    if temporary == destination {
+                        continue;
+                    }
+                    match options.open(&temporary) {
+                        Ok(file) => break (temporary, file),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(e) => return Err(io_error(e)),
+                    }
+                };
+                let result = exporter.export(score, &mut file).and_then(|()| {
+                    if let Some(permissions) = permissions {
+                        #[cfg(unix)]
+                        let permissions = {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::Permissions::from_mode(permissions.mode() & 0o777)
+                        };
+                        file.set_permissions(permissions).map_err(io_error)?;
+                    }
+                    file.sync_all().map_err(io_error)
+                });
+                drop(file);
+                let result = result
+                    .and_then(|()| std::fs::rename(&temporary, destination).map_err(io_error));
+                if result.is_err() {
+                    let _ = std::fs::remove_file(&temporary);
+                }
+                result
             }
         }
     }
@@ -130,6 +203,8 @@ impl ExportManager {
         match format {
             ExportFormat::Text => Box::new(text::TextExporter::new()),
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
+            ExportFormat::Midi => Box::new(midi::MidiExporter),
+            ExportFormat::MusicXml => Box::new(musicxml::MusicXmlExporter),
         }
     }
 

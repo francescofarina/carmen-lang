@@ -1,0 +1,11 @@
+score "Staff statements" {
+    timeline {
+        part "Cello" {
+            staff 1 {
+                @clef "bass";
+                1/4 c3;
+                [1/8 d3, 1/8 e3];
+            };
+        };
+    };
+};

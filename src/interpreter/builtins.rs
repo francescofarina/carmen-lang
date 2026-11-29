@@ -169,14 +169,7 @@ impl BuiltinFunction for Invert {
                 }
                 Value::PitchClass(pc) => Ok(Value::PitchClass(pc.invert(&axis_pc))),
                 Value::PitchClassSet(pcs) => Ok(Value::PitchClassSet(pcs.invert(&axis_pc))),
-                Value::Pitch(p) => {
-                    let inverted_pc = p.pitch_class.invert(&axis_pc);
-                    let inverted_pitch = Pitch {
-                        pitch_class: inverted_pc,
-                        octave: p.octave,
-                    };
-                    Ok(Value::Pitch(inverted_pitch))
-                }
+                Value::Pitch(p) => Ok(Value::Pitch(p.invert(&axis_pc))),
                 _ => Err(ErrorSource::Type("Cannot invert this type".to_string()).with_span(*span)),
             }
         } else if let Some(axis_pitch) = <Value as ValueExtractor<Pitch>>::extract(&values[1]) {

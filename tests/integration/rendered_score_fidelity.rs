@@ -1,0 +1,209 @@
+use super::midi::Midi;
+use carmen_lang::common::fraction::Fraction;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+struct RenderDirectory(PathBuf);
+
+impl RenderDirectory {
+    fn new() -> Self {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("carmen-render-{}-{now}", std::process::id()));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn render(&self, source: &Path, name: &str) -> Midi {
+        let lilypond = self.0.join(name).with_extension("ly");
+        run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+            .args(["--export", "lilypond"])
+            .arg(source)
+            .arg(&lilypond));
+        run(Command::new("lilypond")
+            .arg("-o")
+            .arg(self.0.join(name))
+            .arg(&lilypond));
+        let pdf = fs::read(self.0.join(name).with_extension("pdf")).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"), "Invalid PDF from {name}");
+        self.midi(name)
+    }
+
+    fn midi(&self, name: &str) -> Midi {
+        let path = self.0.join(name).with_extension("midi");
+        Midi::parse(&fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())))
+    }
+}
+
+impl Drop for RenderDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(command: &mut Command) {
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("{command:?}: {error}"));
+    assert!(
+        output.status.success(),
+        "{command:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn failed_export_preserves_the_existing_file() {
+    let directory = RenderDirectory::new();
+    let source = directory.0.join("score.carmen");
+    let output = directory.0.join("score.ly");
+    fs::write(&source, "score { timeline { part { 1/4 csss4; }; }; };").unwrap();
+    fs::write(&output, "previous export").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let result = Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "ly"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(fs::read_to_string(&output).unwrap(), "previous export");
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+
+    fs::write(&source, "score { timeline { part { 1/4 c4; }; }; };").unwrap();
+    run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "ly"])
+        .arg(source)
+        .arg(&output));
+    assert!(fs::read_to_string(&output)
+        .unwrap()
+        .starts_with("\\version"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(output).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
+}
+
+#[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn rendered_corpus_preserves_notes_and_context() {
+    let directory = RenderDirectory::new();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let render = |name: &str| {
+        directory.render(
+            &root
+                .join("tests/fixtures/score_fidelity")
+                .join(name)
+                .with_extension("carmen"),
+            name,
+        )
+    };
+    let zero = Fraction::new(0, 1);
+    let eighth = Fraction::new(1, 8);
+    let quarter = Fraction::new(1, 4);
+    let half = Fraction::new(1, 2);
+    let whole = Fraction::new(1, 1);
+
+    let opening = render("two_movements");
+    let answer = directory.midi("two_movements-1");
+    assert_eq!(opening.notes, [(60, zero, quarter), (62, quarter, quarter)]);
+    assert_eq!(opening.tempos, [(zero, 500_000)]);
+    assert_eq!(answer.notes, [(64, zero, quarter), (65, quarter, quarter)]);
+    assert_eq!(answer.tempos, [(zero, 666_666)]);
+
+    assert_eq!(
+        render("staff_statements").notes,
+        [
+            (48, zero, quarter),
+            (50, quarter, eighth),
+            (52, quarter + eighth, eighth)
+        ]
+    );
+    assert_eq!(
+        render("mixed_staves").notes,
+        [
+            (52, zero, half),
+            (72, zero, quarter),
+            (74, quarter, quarter),
+            (53, half, quarter)
+        ]
+    );
+
+    let voices = render("staff_voices");
+    assert_eq!(
+        voices.notes,
+        [
+            (60, zero, quarter),
+            (55, quarter, quarter),
+            (62, quarter, eighth),
+            (64, half, quarter),
+            (57, half + quarter, quarter),
+            (65, half + quarter, quarter)
+        ]
+    );
+    assert_eq!(voices.keys, [(quarter, 2, false)]);
+
+    let timed = render("timed_context");
+    assert_eq!(timed.notes, [(62, zero, whole), (67, whole, whole)]);
+    assert_eq!(timed.tempos, [(zero, 500_000), (whole, 666_666)]);
+    assert_eq!(timed.keys, [(zero, 2, false), (whole, 1, false)]);
+
+    let scoped = render("scoped_context");
+    assert_eq!(
+        scoped.notes,
+        [(48, zero, half), (67, zero, whole), (50, half, half)]
+    );
+    assert_eq!(scoped.tempos, [(zero, 521_739), (half, 666_666)]);
+    assert_eq!(
+        scoped.keys,
+        [(zero, 2, false), (zero, 2, false), (half, -5, true)]
+    );
+
+    assert_eq!(
+        render("written_pitch").notes,
+        [
+            (63, zero, quarter),
+            (72, quarter, quarter),
+            (62, half, quarter),
+            (67, half + quarter, quarter)
+        ]
+    );
+    let bach = directory.render(&root.join("examples/example.carmen"), "bach");
+    assert_eq!(bach.notes.len(), 79);
+
+    let opening = render("export_regressions");
+    assert_eq!(
+        opening.notes,
+        [
+            (67, quarter, Fraction::new(5, 8)),
+            (69, Fraction::new(7, 8), Fraction::new(2, 1)),
+        ]
+    );
+    let answer = directory.midi("export_regressions-1");
+    let three_quarters = Fraction::new(3, 4);
+    assert_eq!(
+        answer.notes,
+        [
+            (60, zero, whole),
+            (64, zero, quarter),
+            (62, whole, three_quarters),
+            (65, whole, three_quarters),
+        ]
+    );
+    assert_eq!(answer.meters, [(zero, 4, 4), (whole, 3, 4)]);
+    assert!(answer.tempos.contains(&(whole, 666_666)));
+}

@@ -1,0 +1,11 @@
+// Each pair has a persistent source note ID and one note. IDs stay with the notes when edited.
+[
+    (10, 1/2 c4),
+    (20, 1/2 d4),
+    (30, 1/1 e4),
+    (40, 1/1 g4),
+    (50, 1/1 a4),
+    (60, 1/1 g4),
+    (70, 1/1 e4),
+    (80, 1/1 d4)
+];

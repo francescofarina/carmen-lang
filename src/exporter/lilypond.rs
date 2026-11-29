@@ -32,14 +32,59 @@
 //! }
 //! ```
 
+mod context;
+
 use super::Exporter;
 use crate::common::fraction::Fraction;
+use crate::core::context::timeline_settings;
 use crate::core::{
-    Attribute, Chord, Clef, ContextChange, Duration, EventContent, MetadataKey, MetadataValue,
-    MusicalEvent, Part, Pitch, Score, Staff, Timeline,
+    Attribute, Chord, ContextChange, Duration, EventContent, MetadataKey, MetadataValue,
+    MusicalEvent, Part, Pitch, Score, Staff, Timeline, Voice,
 };
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
+use context::{staff_commands, MeterMap, TempoMap};
 use std::io::Write;
+
+fn quoted_text(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\r', "\\r")
+        .replace('\n', "\\n")
+}
+
+fn note_name(letter: char, accidentals: i8) -> String {
+    let sign = if accidentals < 0 { "es" } else { "is" };
+    format!(
+        "{letter}{}",
+        sign.repeat(accidentals.unsigned_abs() as usize)
+    )
+}
+
+fn measure_boundary(meters: &MeterMap, time: Fraction) -> Result<Fraction> {
+    use std::ops::Bound::{Excluded, Unbounded};
+
+    let span = Span::single(Position::start());
+    let next_change = meters
+        .range((Excluded(time), Unbounded))
+        .next()
+        .map(|(&time, _)| time);
+    let (start, (num, den)) = meters
+        .range(..=time)
+        .next_back()
+        .map_or((Fraction::new(0, 1), (4, 4)), |(&start, &meter)| {
+            (start, meter)
+        });
+    let measure = Fraction::new(num, den);
+    let elapsed = (time - start).checked(span)?;
+    let index = (elapsed / measure).checked(span)?;
+    let completed_measures = Fraction::new(index.numerator / index.denominator, 1);
+    let next_bar = (start + measure * (completed_measures + 1)).checked(span)?;
+    Ok(next_change.map_or(next_bar, |change| change.min(next_bar)))
+}
+
+fn skip_duration(duration: Fraction) -> String {
+    format!("s1*{}/{}", duration.numerator, duration.denominator)
+}
 
 /// Recursively flatten nested musical event sequences into a linear sequence.
 ///
@@ -61,7 +106,7 @@ use std::io::Write;
 /// - Calculates cumulative offsets for nested events
 /// - Preserves dynamics and attributes from parent sequence events
 /// - Merges attributes without duplication
-fn flatten_events(events: &[MusicalEvent]) -> Vec<MusicalEvent> {
+pub(super) fn flatten_events(events: &[MusicalEvent]) -> Vec<MusicalEvent> {
     events
         .iter()
         .flat_map(|event| {
@@ -111,6 +156,9 @@ pub struct LilyPondExporter {}
 
 impl Exporter for LilyPondExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
+        score
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
         let formatted_score = self.format_score(score)?;
         writer.write_all(formatted_score.as_bytes()).map_err(|e| {
             ErrorSource::Runtime(format!("Failed to write to output: {e}"))
@@ -149,14 +197,18 @@ impl LilyPondExporter {
 
         // Header section with metadata
         output.push_str("\\header {\n");
-        if let Some(title) = score
+        let title = score
             .context_changes
             .iter()
-            .find(|c| c.key == crate::core::MetadataKey::Title)
-        {
-            if let crate::core::MetadataValue::String(s) = &title.value {
-                output.push_str(&format!("  title = \"{s}\"\n"));
-            }
+            .find_map(|change| match (&change.key, &change.value) {
+                (crate::core::MetadataKey::Title, crate::core::MetadataValue::String(value)) => {
+                    Some(value.as_str())
+                }
+                _ => None,
+            })
+            .or(score.name.as_deref());
+        if let Some(title) = title {
+            output.push_str(&format!("  title = \"{}\"\n", quoted_text(title)));
         }
         if let Some(composer) = score
             .context_changes
@@ -164,36 +216,42 @@ impl LilyPondExporter {
             .find(|c| c.key == crate::core::MetadataKey::Composer)
         {
             if let crate::core::MetadataValue::String(s) = &composer.value {
-                output.push_str(&format!("  composer = \"{s}\"\n"));
+                output.push_str(&format!("  composer = \"{}\"\n", quoted_text(s)));
             }
         }
         output.push_str("}\n\n");
 
-        output.push_str("\\score {\n");
-
-        let mut is_first_staff = true;
-        if let Some(timeline) = &score.timeline {
-            output.push_str(&self.format_timeline(
-                timeline,
-                &score.context_changes,
-                &mut is_first_staff,
-                1,
-            )?);
-        } else if !score.movements.is_empty() {
-            if let Some(first_movement) = score.movements.first() {
-                let context: Vec<_> = score
-                    .context_changes
-                    .iter()
-                    .chain(&first_movement.context_changes)
-                    .cloned()
-                    .collect();
-                output.push_str(&self.format_timeline(
-                    &first_movement.timeline,
-                    &context,
-                    &mut is_first_staff,
-                    1,
-                )?);
+        if score.timelines().next().is_none() {
+            output.push_str(&self.format_score_block(None, &score.context_changes, None)?);
+        }
+        for (timeline, movement) in score.timelines() {
+            let mut context = score.context_changes.clone();
+            if let Some(movement) = movement {
+                context.extend(movement.context_changes.iter().cloned());
             }
+            output.push_str(&self.format_score_block(
+                Some(timeline),
+                &context,
+                movement.and_then(|m| m.name.as_deref()),
+            )?);
+        }
+
+        Ok(output)
+    }
+
+    fn format_score_block(
+        &self,
+        timeline: Option<&Timeline>,
+        context: &[ContextChange],
+        name: Option<&str>,
+    ) -> Result<String> {
+        let mut output = String::from("\\score {\n");
+        if let Some(timeline) = timeline {
+            output.push_str(&self.format_timeline(timeline, context, 1)?);
+        }
+        if let Some(name) = name {
+            let name = quoted_text(name);
+            output.push_str(&format!("  \\header {{ piece = \"{name}\" }}\n"));
         }
 
         output.push_str("  \\layout { }\n");
@@ -212,7 +270,6 @@ impl LilyPondExporter {
     ///
     /// * `timeline` - The timeline containing musical parts
     /// * `parent_context` - Context changes from parent scope
-    /// * `is_first_staff` - Mutable reference tracking if this is the first staff (for tempo)
     /// * `indent_level` - Current indentation level for formatting
     ///
     /// # Returns
@@ -222,7 +279,6 @@ impl LilyPondExporter {
         &self,
         timeline: &Timeline,
         parent_context: &[ContextChange],
-        is_first_staff: &mut bool,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
@@ -243,8 +299,35 @@ impl LilyPondExporter {
             .chain(&timeline.context_changes)
             .cloned()
             .collect();
+        let mut tempos = Some(timeline_settings(
+            timeline,
+            &context,
+            "tempos",
+            |change| match (&change.key, &change.value) {
+                (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
+                _ => None,
+            },
+        )?);
+        let meters = timeline_settings(timeline, &context, "time signatures", |change| {
+            match (&change.key, &change.value) {
+                (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => Some((*n, *d)),
+                _ => None,
+            }
+        })?;
+        if meters.values().any(|&(n, d)| n == 0 || d == 0) {
+            return Err(
+                ErrorSource::Music("Time signature must have positive terms".into())
+                    .with_span(Span::single(Position::start())),
+            );
+        }
         for part in &timeline.parts {
-            output.push_str(&self.format_part(part, &context, is_first_staff, indent_level + 1)?);
+            output.push_str(&self.format_part(
+                part,
+                &context,
+                &mut tempos,
+                &meters,
+                indent_level + 1,
+            )?);
         }
 
         if use_double_angle {
@@ -264,7 +347,7 @@ impl LilyPondExporter {
     ///
     /// * `part` - The musical part to format
     /// * `parent_context` - Context changes from parent scope
-    /// * `is_first_staff` - Mutable reference tracking if this is the first staff
+    /// * `tempos` - Shared tempo map consumed by the first staff
     /// * `indent_level` - Current indentation level for formatting
     ///
     /// # Returns
@@ -274,7 +357,8 @@ impl LilyPondExporter {
         &self,
         part: &Part,
         parent_context: &[ContextChange],
-        is_first_staff: &mut bool,
+        tempos: &mut Option<TempoMap>,
+        meters: &MeterMap,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
@@ -284,11 +368,21 @@ impl LilyPondExporter {
         output.push_str(&format!(
             "{}% Part: {}\n",
             indent,
-            part.name.as_deref().unwrap_or("Unnamed")
+            part.name
+                .as_deref()
+                .unwrap_or("Unnamed")
+                .replace(['\n', '\r'], " ")
         ));
 
         // Choose appropriate staff container based on number of staves
-        let staff_container = if part.staves.len() > 1 {
+        let direct_staff = (!part.events.is_empty()).then(|| {
+            Staff::new(1).add_voice(Voice {
+                events: part.events.clone(),
+            })
+        });
+        let mut staves = direct_staff.iter().chain(&part.staves);
+        let multiple_staves = part.staves.len() + usize::from(direct_staff.is_some()) > 1;
+        let staff_container = if multiple_staves {
             "GrandStaff" // For multi-staff instruments like piano
         } else {
             "Staff" // For single-staff instruments
@@ -296,13 +390,6 @@ impl LilyPondExporter {
         let mut staff_line = format!("{indent} \\new {staff_container} ");
 
         let name_to_use = part.instrument.as_deref().or(part.name.as_deref());
-
-        // Check if time signature is defined in context
-        // If not, we'll remove time signature and bar engravers
-        let time_signature_from_context = parent_context
-            .iter()
-            .chain(&part.context_changes)
-            .any(|c| matches!(c.key, MetadataKey::TimeSignature));
 
         // Build the 'with' block content for staff customization
         let mut with_block_content = String::new();
@@ -312,12 +399,14 @@ impl LilyPondExporter {
                 .next()
                 .unwrap_or(instrument_name);
             with_block_content.push_str(&format!(
-                "instrumentName = #\"{instrument_name}\" shortInstrumentName = #\"{short_name}\" "
+                "instrumentName = #\"{}\" shortInstrumentName = #\"{}\" ",
+                quoted_text(instrument_name),
+                quoted_text(short_name)
             ));
         }
 
         // Remove time signature and bar engravers if no time signature is defined
-        if !time_signature_from_context {
+        if meters.is_empty() {
             with_block_content
                 .push_str("\\remove \"Time_signature_engraver\" \\remove \"Bar_engraver\" ");
         }
@@ -331,13 +420,16 @@ impl LilyPondExporter {
 
         let context: Vec<_> = parent_context
             .iter()
-            .chain(&part.context_changes)
             .cloned()
+            .chain(part.context_changes.iter().map(|change| ContextChange {
+                time_offset: part.offset + change.time_offset,
+                ..change.clone()
+            }))
             .collect();
 
-        if part.staves.len() > 1 {
+        if multiple_staves {
             output.push_str(&format!("{indent}  <<\n"));
-            for staff in &part.staves {
+            for staff in staves {
                 output.push_str(&format!(
                     "{} \\new Staff {{\n",
                     "  ".repeat(indent_level + 2)
@@ -345,28 +437,21 @@ impl LilyPondExporter {
                 output.push_str(&self.format_staff_internals(
                     staff,
                     &context,
-                    is_first_staff,
+                    tempos.take(),
+                    meters,
+                    part.offset,
                     indent_level + 3,
                 )?);
                 output.push_str(&format!("{} }}\n", "  ".repeat(indent_level + 2)));
             }
             output.push_str(&format!("{indent}  >>\n"));
-        } else if let Some(staff) = part.staves.first() {
+        } else if let Some(staff) = staves.next() {
             output.push_str(&self.format_staff_internals(
                 staff,
                 &context,
-                is_first_staff,
-                indent_level + 1,
-            )?);
-        } else if !part.events.is_empty() {
-            let mut staff = Staff::new(1);
-            let mut voice = crate::core::Voice::new();
-            voice.events = part.events.clone();
-            staff = staff.add_voice(voice);
-            output.push_str(&self.format_staff_internals(
-                &staff,
-                &context,
-                is_first_staff,
+                tempos.take(),
+                meters,
+                part.offset,
                 indent_level + 1,
             )?);
         }
@@ -385,7 +470,7 @@ impl LilyPondExporter {
     ///
     /// * `staff` - The staff to format
     /// * `parent_context` - Context changes from parent scope
-    /// * `is_first_staff` - Mutable reference tracking if this is the first staff
+    /// * `tempos` - Shared tempo map when this is the first staff
     /// * `indent_level` - Current indentation level for formatting
     ///
     /// # Returns
@@ -395,66 +480,52 @@ impl LilyPondExporter {
         &self,
         staff: &Staff,
         parent_context: &[ContextChange],
-        is_first_staff: &mut bool,
+        tempos: Option<TempoMap>,
+        meters: &MeterMap,
+        offset: Fraction,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
         let mut output = String::new();
         let context: Vec<_> = parent_context
             .iter()
-            .chain(&staff.context_changes)
             .cloned()
+            .chain(staff.context_changes.iter().map(|change| ContextChange {
+                time_offset: offset + change.time_offset,
+                ..change.clone()
+            }))
             .collect();
-
-        // Set clef based on context (defaults to treble clef)
-        let clef = context
-            .iter()
-            .rev()
-            .find_map(|c| match (&c.key, &c.value) {
-                (MetadataKey::Clef, MetadataValue::Clef(clef_val)) => Some(clef_val),
-                _ => None,
-            })
-            .copied()
-            .unwrap_or_default();
-        output.push_str(&format!("{}  \\clef {}\n", indent, self.format_clef(clef)));
-
-        // Add tempo marking only to the first staff to avoid duplication
-        if *is_first_staff {
-            let tempo = context.iter().rev().find_map(|c| {
-                if let (MetadataKey::Tempo, MetadataValue::Number(val)) = (&c.key, &c.value) {
-                    Some(val)
-                } else {
-                    None
-                }
-            });
-
-            if let Some(t) = tempo {
-                output.push_str(&format!("{}  \\tempo 4 = {}\n", indent, *t as u32));
+        let emit_meter = tempos.is_some().then_some(meters);
+        let mut commands = staff_commands(&context, tempos.unwrap_or_default(), emit_meter)?;
+        let zero = Fraction::new(0, 1);
+        if let Some(initial) = commands.remove(&zero) {
+            for command in initial {
+                output.push_str(&format!("{indent}  {command}\n"));
             }
-            *is_first_staff = false;
+        }
+        let timed = !commands.is_empty();
+        if timed {
+            // A parallel stream can change context while a voice is resting or holding a note.
+            output.push_str(&format!("{indent}  <<\n{indent}    {{"));
+            let mut cursor = zero;
+            for (time, commands) in commands {
+                let skip = skip_duration((time - cursor).checked(Span::single(Position::start()))?);
+                output.push_str(&format!(" {skip} {}", commands.join(" ")));
+                cursor = time;
+            }
+            output.push_str(" }\n");
         }
 
-        let time_signature = context.iter().rev().find_map(|c| match (&c.key, &c.value) {
-            (MetadataKey::TimeSignature, MetadataValue::TimeSignature(num, den)) => {
-                Some((*num, *den))
-            }
-            _ => None,
-        });
-
-        // Add time signature if defined
-        if let Some((num, den)) = time_signature {
-            output.push_str(&format!("{indent}  \\time {num}/{den}\n"));
-        }
-
+        let music_indent = "  ".repeat(indent_level + 1 + usize::from(timed));
         // Begin absolute pitch notation block
-        output.push_str(&format!("{indent}  \\absolute {{\n"));
-        let inner_indent = "  ".repeat(indent_level + 1);
+        output.push_str(&format!("{music_indent}\\absolute {{\n"));
+        let inner_indent = format!("{music_indent}  ");
 
         // Handle multiple voices with proper voice separation
         if staff.voices.len() > 1 {
             output.push_str(&format!("{inner_indent}<<\n"));
             for (i, voice) in staff.voices.iter().enumerate() {
-                let music = self.format_musical_sequence(&voice.events, time_signature)?;
+                let music = self.format_musical_sequence(&voice.events, meters, offset)?;
                 output.push_str(&format!("{inner_indent}  {{ {music} }}\n"));
                 // Add voice separator except after the last voice
                 if i < staff.voices.len() - 1 {
@@ -463,11 +534,14 @@ impl LilyPondExporter {
             }
             output.push_str(&format!("{inner_indent}>>\n"));
         } else if let Some(voice) = staff.voices.first() {
-            let music_string = self.format_musical_sequence(&voice.events, time_signature)?;
+            let music_string = self.format_musical_sequence(&voice.events, meters, offset)?;
             output.push_str(&format!("{}{}\n", inner_indent, music_string.trim()));
         }
 
-        output.push_str(&format!("{indent}  }}\n"));
+        output.push_str(&format!("{music_indent}}}\n"));
+        if timed {
+            output.push_str(&format!("{indent}  >>\n"));
+        }
         Ok(output)
     }
 
@@ -480,7 +554,6 @@ impl LilyPondExporter {
     /// # Arguments
     ///
     /// * `events` - Events with tie information to segment
-    /// * `_time_signature` - Time signature context (currently unused)
     ///
     /// # Returns
     ///
@@ -489,7 +562,6 @@ impl LilyPondExporter {
     fn segment_events<'a>(
         &self,
         events: &'a [(MusicalEvent, bool)],
-        _time_signature: Option<(u32, u32)>,
     ) -> Vec<Vec<&'a (MusicalEvent, bool)>> {
         let mut groups: Vec<Vec<&'a (MusicalEvent, bool)>> = Vec::new();
         if events.is_empty() {
@@ -519,7 +591,10 @@ impl LilyPondExporter {
                     .as_ref()
                     .map(|i| (i.tuplet_number, i.normal_number));
 
-                if current_ratio != last_ratio {
+                if current_ratio != last_ratio
+                    || event.offset
+                        > last_event_in_group.offset + last_event_in_group.duration.fraction
+                {
                     split = true;
                 } else if let Some(total_dur) = tuplet_total_duration {
                     // Split if we've exceeded the tuplet duration
@@ -579,94 +654,50 @@ impl LilyPondExporter {
     fn tie_events(
         &self,
         events: &[MusicalEvent],
-        time_signature: Option<(u32, u32)>,
-    ) -> Vec<(MusicalEvent, bool)> {
-        let mut processed_events: Vec<(MusicalEvent, bool)> = flatten_events(events)
-            .into_iter()
-            .map(|e| (e, false))
-            .collect();
-
-        // Phase 1: Handle measure boundary ties
-        if let Some((num, den)) = time_signature {
-            let measure_duration = Fraction::new(num, den);
-            let mut i = 0;
-            while i < processed_events.len() {
-                let (event, _) = processed_events[i].clone();
-                // Skip rests - they don't need to be tied
-                if matches!(event.content, EventContent::Rest) {
-                    i += 1;
-                    continue;
-                }
-
-                let event_offset = event.offset;
-                let event_end = event_offset + event.duration.fraction;
-
-                // Calculate which measure this event starts in
-                let measure_index = (event_offset / measure_duration).to_f64().floor() as u32;
-                let measure_start_offset = measure_duration * measure_index;
-                let measure_end_offset = measure_start_offset + measure_duration;
-
-                // If the event crosses a measure boundary, split it
-                if event_end > measure_end_offset {
-                    let duration_in_measure = measure_end_offset - event_offset;
-                    if duration_in_measure.numerator > 0 {
-                        // Create first part (in current measure)
-                        let mut event1 = event.clone();
-                        event1.duration = Duration::from_fraction(
-                            duration_in_measure.numerator,
-                            duration_in_measure.denominator,
-                        );
-
-                        // Create second part (in next measure)
-                        let remaining_duration = event.duration.fraction - duration_in_measure;
-                        let mut event2 = event.clone();
-                        event2.duration = Duration::from_fraction(
-                            remaining_duration.numerator,
-                            remaining_duration.denominator,
-                        );
-                        event2.offset = event.offset + duration_in_measure;
-
-                        // Mark first event as tied
-                        processed_events[i] = (event1, true);
-                        processed_events.insert(i + 1, (event2, false));
+        meters: &MeterMap,
+        offset: Fraction,
+    ) -> Result<Vec<(MusicalEvent, bool)>> {
+        let span = Span::single(Position::start());
+        let mut processed_events = Vec::new();
+        let mut splits = 0;
+        for mut event in flatten_events(events) {
+            event.offset = (event.offset + offset).checked(span)?;
+            event.duration.fraction.checked(span)?;
+            let end = (event.offset + event.duration.fraction).checked(span)?;
+            if !meters.is_empty() && !matches!(event.content, EventContent::Rest) {
+                loop {
+                    let boundary = measure_boundary(meters, event.offset)?;
+                    if end <= boundary {
+                        break;
                     }
+                    splits += 1;
+                    if splits > 1_000_000 {
+                        return Err(ErrorSource::Music(
+                            "Too many note splits at barlines in one voice".into(),
+                        )
+                        .with_span(span));
+                    }
+                    let mut fragment = event.clone();
+                    fragment.duration.fraction = (boundary - event.offset).checked(span)?;
+                    processed_events.push((fragment, true));
+                    event.duration.fraction = (end - boundary).checked(span)?;
+                    event.offset = boundary;
+                    event.attributes.clear();
+                    event.dynamic = None;
                 }
-                i += 1;
             }
+            processed_events.push((event, false));
         }
 
         // Phase 2: Handle tuplet boundary ties
         let mut i = 0;
-        let mut tuplet_debt = Fraction::new(0, 1);
 
         while i < processed_events.len() {
             let (event, _) = processed_events[i].clone();
-
-            if tuplet_debt.numerator > 0 {
-                if event.duration.fraction > tuplet_debt {
-                    let mut event1 = event.clone();
-                    event1.duration =
-                        Duration::from_fraction(tuplet_debt.numerator, tuplet_debt.denominator);
-
-                    let mut event2 = event.clone();
-                    event2.duration = Duration::from_fraction(
-                        (event.duration.fraction - tuplet_debt).numerator,
-                        (event.duration.fraction - tuplet_debt).denominator,
-                    );
-                    event2.offset = event.offset + tuplet_debt;
-
-                    processed_events[i] = (event1, true);
-                    processed_events.insert(i + 1, (event2, false));
-
-                    tuplet_debt = Fraction::new(0, 1);
-                } else {
-                    tuplet_debt -= event.duration.fraction;
-                }
-            }
-
             if let Some(tuplet_info) = event.duration.to_tuplet_info() {
                 let tuplet_unit_duration = tuplet_info.tuplet_duration();
-                let tuplet_total_duration = tuplet_unit_duration * tuplet_info.tuplet_number;
+                let tuplet_total_duration =
+                    (tuplet_unit_duration * tuplet_info.tuplet_number).checked(span)?;
 
                 let mut current_tuplet_duration = Fraction::new(0, 1);
                 let mut k = i;
@@ -688,8 +719,9 @@ impl LilyPondExporter {
                     if current_tuplet_duration.numerator == 0 {
                         tuplet_start_offset = current_event.offset;
                     } else {
-                        let expected_offset = tuplet_start_offset + current_tuplet_duration;
-                        if (current_event.offset - expected_offset).to_f64().abs() > 1e-9 {
+                        let expected_offset =
+                            (tuplet_start_offset + current_tuplet_duration).checked(span)?;
+                        if current_event.offset != expected_offset {
                             break;
                         }
                     }
@@ -702,12 +734,15 @@ impl LilyPondExporter {
                     }
 
                     if current_event.duration.fraction <= remaining_duration_in_tuplet {
-                        current_tuplet_duration += current_event.duration.fraction;
+                        current_tuplet_duration = (current_tuplet_duration
+                            + current_event.duration.fraction)
+                            .checked(span)?;
                         k += 1;
                     } else {
                         let duration_for_tuplet = remaining_duration_in_tuplet;
-                        let leftover_duration =
-                            current_event.duration.fraction - duration_for_tuplet;
+                        let leftover_duration = (current_event.duration.fraction
+                            - duration_for_tuplet)
+                            .checked(span)?;
 
                         let mut event1 = current_event.clone();
                         event1.duration = Duration::from_fraction(
@@ -720,10 +755,15 @@ impl LilyPondExporter {
                             leftover_duration.numerator,
                             leftover_duration.denominator,
                         );
-                        event2.offset = current_event.offset + duration_for_tuplet;
+                        event2.offset =
+                            (current_event.offset + duration_for_tuplet).checked(span)?;
+                        event2.attributes.clear();
+                        event2.dynamic = None;
 
-                        processed_events[k] = (event1, true);
-                        processed_events.insert(k + 1, (event2, false));
+                        let tied_to_next = processed_events[k].1;
+                        let tie = !matches!(event1.content, EventContent::Rest);
+                        processed_events[k] = (event1, tie);
+                        processed_events.insert(k + 1, (event2, tied_to_next));
                         k += 1;
                         break;
                     }
@@ -738,7 +778,7 @@ impl LilyPondExporter {
             }
         }
 
-        processed_events
+        Ok(processed_events)
     }
 
     /// Format a sequence of musical events into LilyPond notation.
@@ -765,15 +805,24 @@ impl LilyPondExporter {
     fn format_musical_sequence(
         &self,
         events: &[MusicalEvent],
-        time_signature: Option<(u32, u32)>,
+        meters: &MeterMap,
+        offset: Fraction,
     ) -> Result<String> {
-        let tied_events = self.tie_events(events, time_signature);
-        let segments = self.segment_events(&tied_events, time_signature);
+        let tied_events = self.tie_events(events, meters, offset)?;
+        let segments = self.segment_events(&tied_events);
         let mut music_parts = Vec::new();
+        let mut cursor = Fraction::new(0, 1);
 
         for segment in segments.iter() {
             if segment.is_empty() {
                 continue;
+            }
+
+            let start = segment[0].0.offset;
+            if start > cursor {
+                let gap = (start - cursor).checked(Span::single(Position::start()))?;
+                music_parts.push(skip_duration(gap));
+                cursor = start;
             }
 
             // Format each event in the segment
@@ -784,6 +833,8 @@ impl LilyPondExporter {
                     event_str.push('~'); // Add tie symbol
                 }
                 segment_parts.push(event_str);
+                cursor =
+                    (cursor + event.duration.fraction).checked(Span::single(Position::start()))?;
             }
 
             // Handle tuplet formatting if this segment contains tuplets
@@ -800,14 +851,18 @@ impl LilyPondExporter {
                     .to_tuplet_info()
                     .unwrap_or(first_tuplet_info);
 
-                let tuplet_base_duration = representative_tuplet_info.base_duration
-                    / representative_tuplet_info.normal_number;
-
+                let ratio = representative_tuplet_info;
+                let span = ratio.base_duration / ratio.normal_number;
+                let span =
+                    if span.is_power_of_two() && ratio.base_duration % ratio.normal_number == 0 {
+                        format!(" {span}")
+                    } else {
+                        String::new()
+                    };
                 music_parts.push(format!(
-                    "\\tuplet {}/{} {} {{ {} }}",
-                    representative_tuplet_info.tuplet_number,
-                    representative_tuplet_info.normal_number,
-                    tuplet_base_duration,
+                    "\\tuplet {}/{}{span} {{ {} }}",
+                    ratio.tuplet_number,
+                    ratio.normal_number,
                     segment_parts.join(" ")
                 ));
             } else {
@@ -871,10 +926,17 @@ impl LilyPondExporter {
     ///
     /// A LilyPond pitch string (e.g., "c'", "fis,", "bes''")
     fn format_pitch(&self, pitch: &Pitch) -> Result<String> {
-        let note_name = pitch.pitch_class.to_note_name().replace('#', "is");
-
-        let octave_marks = self.get_octave_marks(pitch.octave);
-        Ok(format!("{note_name}{octave_marks}"))
+        let (letter, accidentals, octave) = pitch.written();
+        if !(-2..=2).contains(&accidentals) {
+            return Err(ErrorSource::Music(format!(
+                "Cannot export {} to LilyPond. Written notes support up to two accidentals",
+                pitch.to_note_name()
+            ))
+            .with_span(Span::single(Position::start())));
+        }
+        let note = note_name(letter, accidentals);
+        let octave_marks = self.get_octave_marks(octave);
+        Ok(format!("{note}{octave_marks}"))
     }
 
     /// Generate LilyPond octave marks for the given octave number.
@@ -891,7 +953,7 @@ impl LilyPondExporter {
     /// A string containing the appropriate octave marks
     fn get_octave_marks(&self, octave: i8) -> String {
         let reference_octave = 3;
-        let octave_diff = octave - reference_octave;
+        let octave_diff = i16::from(octave) - reference_octave;
         if octave_diff > 0 {
             "'".repeat(octave_diff as usize)
         } else if octave_diff < 0 {
@@ -919,6 +981,12 @@ impl LilyPondExporter {
     /// Returns an error if the duration cannot be represented in standard
     /// LilyPond notation (e.g., complex fractional durations)
     fn format_duration(&self, duration: &Duration) -> Result<String> {
+        if duration.fraction.numerator == 0 {
+            return Err(
+                ErrorSource::Music("Note and rest durations must be positive".into())
+                    .with_span(Span::single(Position::start())),
+            );
+        }
         // Handle tuplet durations
         if let Some(info) = duration.to_tuplet_info() {
             return Ok(format!("{}", info.base_duration));
@@ -931,7 +999,7 @@ impl LilyPondExporter {
             let num = f.denominator as u64 * multiplier as u64;
             let den = f.numerator as u64 * (1 << dots) as u64;
 
-            if num % den == 0 {
+            if num.checked_rem(den) == Some(0) {
                 let d = num / den;
                 // Check if d is a power of 2 (valid LilyPond duration)
                 if d > 0 && (d & (d - 1)) == 0 {
@@ -961,24 +1029,6 @@ impl LilyPondExporter {
         let pitch_strs: Result<Vec<_>> =
             chord.pitches.iter().map(|p| self.format_pitch(p)).collect();
         Ok(format!("<{}>", pitch_strs?.join(" ")))
-    }
-
-    /// Convert a clef type to its LilyPond representation.
-    ///
-    /// # Arguments
-    ///
-    /// * `clef` - The clef type to convert
-    ///
-    /// # Returns
-    ///
-    /// The LilyPond clef name as a string
-    fn format_clef(&self, clef: Clef) -> &'static str {
-        match clef {
-            Clef::Treble => "treble",
-            Clef::Bass => "bass",
-            Clef::Alto => "alto",
-            Clef::Tenor => "tenor",
-        }
     }
 
     /// Format dynamic markings for a musical event.

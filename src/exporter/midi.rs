@@ -1,0 +1,191 @@
+use super::Exporter;
+use crate::common::fraction::Fraction;
+use crate::core::Score;
+use crate::errors::Result;
+use crate::performance::{invalid, Performance};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+
+pub struct MidiExporter;
+
+// Divisible by 3, 5 and 7 with room for binary subdivisions.
+const PPQ: u16 = 20_160;
+const MAX_DELTA: u64 = 0x0fff_ffff;
+
+fn ticks(time: Fraction) -> u64 {
+    let denominator = u64::from(time.denominator);
+    (u64::from(time.numerator) * u64::from(PPQ) * 4 + denominator / 2) / denominator
+}
+
+fn delta(out: &mut Vec<u8>, mut value: u64) -> Result<()> {
+    if value > MAX_DELTA {
+        return Err(invalid("MIDI delay exceeds the file format limit"));
+    }
+    let mut bytes = [0; 4];
+    let mut index = 3;
+    bytes[index] = (value & 0x7f) as u8;
+    while value > 0x7f {
+        value >>= 7;
+        index -= 1;
+        bytes[index] = (value & 0x7f) as u8 | 0x80;
+    }
+    out.extend_from_slice(&bytes[index..]);
+    Ok(())
+}
+
+fn chunk(out: &mut Vec<u8>, track: &[u8]) -> Result<()> {
+    let len = u32::try_from(track.len()).map_err(|_| invalid("MIDI track too large"))?;
+    out.extend_from_slice(b"MTrk");
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(track);
+    Ok(())
+}
+
+impl MidiExporter {
+    /// Export a passage in whole-note units, rebased to zero at the existing MIDI resolution.
+    pub fn clip(performance: &Performance, start: f64, end: f64) -> Result<Vec<u8>> {
+        if !start.is_finite()
+            || !end.is_finite()
+            || start < 0.0
+            || end > performance.length.to_f64()
+        {
+            return Err(invalid("MIDI passage is outside the score"));
+        }
+        let to_ticks = |time: f64| (time * f64::from(PPQ) * 4.0).round() as u64;
+        let (start, end) = (to_ticks(start), to_ticks(end));
+        if start >= end {
+            return Err(invalid("Select a passage of at least one MIDI tick"));
+        }
+        Self::encode(performance, Some((start, end)))
+    }
+
+    fn encode(performance: &Performance, clip: Option<(u64, u64)>) -> Result<Vec<u8>> {
+        if performance.tracks.len() > 16 {
+            return Err(invalid("MIDI export supports up to 16 part channels"));
+        }
+        let mut used = BTreeSet::new();
+        for channel in performance.tracks.iter().filter_map(|track| track.channel) {
+            if !(1..=16).contains(&channel) || !used.insert(channel - 1) {
+                return Err(invalid("MIDI parts need distinct channels from 1 to 16"));
+            }
+        }
+        let mut available = (0..16).filter(|ch| *ch != 9 && !used.contains(ch));
+        let (origin, limit) = clip.unwrap_or((0, ticks(performance.length)));
+        let end = limit - origin;
+        let mut output = b"MThd\x00\x00\x00\x06\x00\x01".to_vec();
+        output.extend_from_slice(&(performance.tracks.len() as u16 + 1).to_be_bytes());
+        output.extend_from_slice(&PPQ.to_be_bytes());
+
+        let mut events: Vec<_> = settings(&performance.tempos, clip)
+            .map(|(at, micros)| {
+                let [_, high, middle, low] = micros.to_be_bytes();
+                (at, vec![0xff, 0x51, 3, high, middle, low])
+            })
+            .collect();
+        for (at, (num, den)) in settings(&performance.meters, clip) {
+            if !(1..=255).contains(&num) || !den.is_power_of_two() {
+                return Err(invalid(format!(
+                    "MIDI cannot represent the meter {num}/{den}"
+                )));
+            }
+            events.push((
+                at,
+                vec![0xff, 0x58, 4, num as u8, den.trailing_zeros() as u8, 24, 8],
+            ));
+        }
+        events.sort_by_key(|event| event.0);
+        let mut track = Vec::new();
+        let mut cursor = 0;
+        for (time, event) in events {
+            delta(&mut track, time - cursor)?;
+            track.extend_from_slice(&event);
+            cursor = time;
+        }
+        delta(&mut track, end - cursor)?;
+        track.extend_from_slice(&[0xff, 0x2f, 0]);
+        chunk(&mut output, &track)?;
+
+        for part in &performance.tracks {
+            let channel = if let Some(channel) = part.channel {
+                channel - 1
+            } else {
+                available
+                    .next()
+                    .ok_or_else(|| invalid("No MIDI channel is available for another part"))?
+            };
+            let mut by_pitch = [0; 128];
+            let mut events = Vec::with_capacity(part.notes.len() * 2);
+            for note in &part.notes {
+                let start = ticks(note.start);
+                let end = ticks(note.end);
+                if clip.is_some() && (end <= origin || start >= limit) {
+                    continue;
+                }
+                let (start, end) = (start.max(origin) - origin, end.min(limit) - origin);
+                if start >= end {
+                    return Err(invalid(format!(
+                        "Note in {} is too short for MIDI",
+                        part.name
+                    )));
+                }
+                if by_pitch[note.midi as usize] > start {
+                    return Err(invalid(format!(
+                        "Overlapping {} notes in {} need separate MIDI parts",
+                        note.pitch.to_note_name(),
+                        part.name
+                    )));
+                }
+                by_pitch[note.midi as usize] = end;
+                events.push((start, true, note.midi, note.velocity));
+                events.push((end, false, note.midi, 0));
+            }
+            events.sort_unstable();
+            let mut track = vec![0, 0xff, 0x03];
+            delta(&mut track, part.name.len() as u64)?;
+            track.extend_from_slice(part.name.as_bytes());
+            let mut cursor = 0;
+            for (time, on, pitch, velocity) in events {
+                delta(&mut track, time - cursor)?;
+                track.extend_from_slice(&[channel | if on { 0x90 } else { 0x80 }, pitch, velocity]);
+                cursor = time;
+            }
+            delta(&mut track, end - cursor)?;
+            track.extend_from_slice(&[0xff, 0x2f, 0]);
+            chunk(&mut output, &track)?;
+        }
+        Ok(output)
+    }
+}
+
+fn settings<T: Copy>(
+    map: &BTreeMap<Fraction, T>,
+    clip: Option<(u64, u64)>,
+) -> impl Iterator<Item = (u64, T)> + '_ {
+    let (start, end) = clip.unwrap_or((0, u64::MAX));
+    let initial = clip
+        .and_then(|_| map.iter().rev().find(|(at, _)| ticks(**at) <= start))
+        .map(|(_, &value)| (0, value));
+    initial
+        .into_iter()
+        .chain(map.iter().filter_map(move |(&at, &value)| {
+            let at = ticks(at);
+            (at < end && (clip.is_none() || at > start)).then(|| (at - start, value))
+        }))
+}
+
+impl Exporter for MidiExporter {
+    fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
+        let data = Self::encode(&Performance::from_score(score)?, None)?;
+        writer
+            .write_all(&data)
+            .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))
+    }
+
+    fn file_extension(&self) -> &'static str {
+        "mid"
+    }
+
+    fn format_name(&self) -> &'static str {
+        "MIDI"
+    }
+}

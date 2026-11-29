@@ -1,0 +1,10 @@
+let phrase = 1/4 [c4, eb4, g4, fs4];
+
+score "Untitled" {
+    @time_signature 4/4;
+    timeline {
+        part "Piano" {
+            phrase;
+        };
+    };
+};

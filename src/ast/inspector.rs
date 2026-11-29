@@ -581,8 +581,8 @@ impl AstInspector {
                 }
 
                 // Show MIDI equivalent if possible
-                if let Some(oct) = octave {
-                    if let Ok(pitch) = Pitch::from_note_name(note, *accidentals, *oct as i8) {
+                if let Some(oct) = octave.and_then(|oct| i8::try_from(oct).ok()) {
+                    if let Ok(pitch) = Pitch::from_note_name(note, *accidentals, oct) {
                         self.indent();
                         self.writeln(&format!("MIDI Note: {}", pitch.to_midi()));
                         self.indent();
