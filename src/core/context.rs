@@ -2,6 +2,53 @@ use super::{ContextChange, Timeline};
 use crate::common::fraction::Fraction;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use std::collections::BTreeMap;
+use std::ops::Bound;
+
+pub(crate) type MeterMap = BTreeMap<Fraction, (u32, u32)>;
+
+pub(crate) struct Measure {
+    pub start: Fraction,
+    pub end: Fraction,
+    pub meter: Option<(u32, u32)>,
+    pub partial: bool,
+}
+
+pub(crate) fn measures(
+    length: Fraction,
+    meter: &MeterMap,
+    limit_message: &str,
+) -> Result<Vec<Measure>> {
+    let span = Span::single(Position::start());
+    let mut start = Fraction::new(0, 1);
+    let mut result = Vec::new();
+    while start < length {
+        // shortcut: bound retained measures, stream exceptionally large scores if needed.
+        if result.len() >= 10_000 {
+            return Err(ErrorSource::Music(limit_message.into()).with_span(span));
+        }
+        let (n, d) = meter
+            .range(..=start)
+            .next_back()
+            .map_or((4, 4), |(_, &value)| value);
+        if n == 0 || d == 0 {
+            return Err(ErrorSource::Music("Invalid time signature".into()).with_span(span));
+        }
+        let nominal = (start + Fraction::new(n, d)).checked(span)?;
+        let change = meter
+            .range((Bound::Excluded(start), Bound::Unbounded))
+            .next()
+            .map_or(nominal, |(&at, _)| at);
+        let end = nominal.min(change).min(length);
+        result.push(Measure {
+            start,
+            end,
+            meter: meter.get(&start).copied(),
+            partial: end < nominal,
+        });
+        start = end;
+    }
+    Ok(result)
+}
 
 pub(crate) fn timeline_settings<T: Copy + PartialEq + std::fmt::Debug>(
     timeline: &Timeline,

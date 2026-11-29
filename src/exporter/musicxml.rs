@@ -4,8 +4,9 @@ use crate::common::{
     utils::gcd,
 };
 use crate::core::{
-    context::timeline_settings, Attribute, Clef, ContextChange, Dynamic, EventContent,
-    KeySignature, MetadataKey, MetadataValue, MusicalEvent, Part, Score,
+    context::{measures, timeline_settings, Measure},
+    Attribute, Clef, ContextChange, Dynamic, EventContent, KeySignature, MetadataKey,
+    MetadataValue, MusicalEvent, Part, Score,
 };
 use crate::errors::{Position, Result, Span};
 use crate::performance::invalid;
@@ -23,8 +24,6 @@ const TYPES: [&str; 11] = [
     "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th", "512th",
     "1024th",
 ];
-
-type MeterMap = BTreeMap<Fraction, (u32, u32)>;
 
 fn checked(value: Fraction) -> Result<Fraction> {
     value.checked(Span::single(Position::start()))
@@ -55,39 +54,6 @@ fn include_denominator(grid: &mut u32, value: Fraction) -> Result<()> {
 
 fn ticks(grid: u32, value: Fraction) -> u64 {
     u64::from(grid / value.denominator) * u64::from(value.numerator)
-}
-
-struct Measure {
-    start: Fraction,
-    end: Fraction,
-    meter: Option<(u32, u32)>,
-    partial: bool,
-}
-
-fn measures(length: Fraction, meter: &MeterMap) -> Result<Vec<Measure>> {
-    let mut result = Vec::new();
-    let mut start = ZERO;
-    while start < length {
-        // shortcut: bound the number of generated measures, stream exceptionally large scores if needed.
-        if result.len() >= 10_000 {
-            return Err(invalid("MusicXML export is limited to 10,000 measures"));
-        }
-        let (&_, &(n, d)) = meter.range(..=start).next_back().expect("initial meter");
-        let nominal = checked(start + Fraction::new(n, d))?;
-        let change = meter
-            .range((std::ops::Bound::Excluded(start), std::ops::Bound::Unbounded))
-            .next()
-            .map_or(nominal, |(&at, _)| at);
-        let end = nominal.min(change).min(length);
-        result.push(Measure {
-            start,
-            end,
-            meter: meter.get(&start).copied(),
-            partial: end < nominal,
-        });
-        start = end;
-    }
-    Ok(result)
 }
 
 struct Staff {
@@ -576,7 +542,11 @@ impl MusicXmlExporter {
         if length == ZERO || timeline.parts.is_empty() {
             return Err(invalid("MusicXML needs a score with timed material"));
         }
-        let measures = measures(length, &meter)?;
+        let measures = measures(
+            length,
+            &meter,
+            "MusicXML export is limited to 10,000 measures",
+        )?;
         let mut grid = 4;
         for bar in &measures {
             include_denominator(&mut grid, bar.end)?;

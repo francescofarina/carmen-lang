@@ -255,6 +255,8 @@ For more examples, see the [`examples/`](examples/) directory.
 
 ## Development
 
+Rust applications can use [`analysis::ScoreAnalysis`](src/analysis.rs) with an evaluated `Score` to inspect exact attack positions by voice, find shared attacks, and compare written events by bar. The comparison works on two single-movement scores with matching meter and voice structure.
+
 Follow **Don't Repeat Yourself (DRY)**. Keep each musical rule in one place, reuse it across the interpreter and exporters, and keep modules small and readable. Add regression tests through the public interfaces for changed behavior.
 
 If you want to contribute to Carmen or work on the project for development purposes:
