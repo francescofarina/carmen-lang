@@ -808,6 +808,7 @@ impl From<CarmenError> for EvalExit {
 pub struct Interpreter {
     remaining_work: usize,
     call_depth: usize,
+    trace_source: bool,
     /// Variable binding environment
     environment: Environment,
     /// Current time offset for musical event placement
@@ -827,8 +828,14 @@ impl Interpreter {
             environment: Environment::new(),
             remaining_work: 0,
             call_depth: 0,
+            trace_source: false,
             current_time_offset: Fraction::new(0, 1),
         }
+    }
+
+    pub(crate) fn with_source_trace(mut self) -> Self {
+        self.trace_source = true;
+        self
     }
 
     /// Returns all available symbols (variables and functions) in the environment.
@@ -905,7 +912,12 @@ impl Interpreter {
             this.current_time_offset = Fraction::new(0, 1);
             if let Expression::Block { statements, .. } = &body.node {
                 for statement in statements {
-                    let value = this.execute_statement(statement)?;
+                    let mut value = this.execute_statement(statement)?;
+                    if this.trace_source {
+                        if let Statement::Expression(expression) = &statement.node {
+                            mark_note_occurrence(&mut value, expression);
+                        }
+                    }
                     if matches!(
                         statement.node,
                         Statement::Expression(_) | Statement::Metadata { .. }
@@ -914,7 +926,10 @@ impl Interpreter {
                     }
                 }
             } else {
-                let value = this.evaluate_expression(body)?;
+                let mut value = this.evaluate_expression(body)?;
+                if this.trace_source {
+                    mark_note_occurrence(&mut value, body);
+                }
                 collect(this, value, body.span)?;
             }
             Ok(())
@@ -1410,79 +1425,87 @@ impl Interpreter {
                     }
                 };
 
-                let content =
-                    match pitches_val {
-                        Value::Pitch(p) => EventContent::Note(p),
-                        Value::Chord(c) => EventContent::Chord(c),
-                        Value::Rest => EventContent::Rest,
-                        Value::List(elements) => {
-                            let mut events = Vec::new();
-                            let mut current_offset = Fraction::new(0, 1);
+                let source = self.note_source(pitches);
+                let content = match pitches_val {
+                    Value::Pitch(p) => EventContent::Note(p),
+                    Value::Chord(c) => EventContent::Chord(c),
+                    Value::Rest => EventContent::Rest,
+                    Value::List(elements) => {
+                        let mut events = Vec::new();
+                        let mut current_offset = Fraction::new(0, 1);
 
-                            for element in elements {
-                                match element {
-                                    Value::MusicalEvent(mut event) => {
-                                        event.offset = current_offset;
-                                        current_offset = (current_offset + event.total_duration())
-                                            .checked(expression.span)?;
-                                        events.push(event);
-                                    }
-                                    Value::Pitch(pitch) => {
-                                        let mut event = MusicalEvent::note(pitch, duration);
-                                        event.offset = current_offset;
-                                        events.push(event);
-                                        current_offset = (current_offset + duration.fraction)
-                                            .checked(expression.span)?;
-                                    }
-                                    Value::Rest => {
-                                        let mut rest_event = MusicalEvent::rest(duration);
-                                        rest_event.offset = current_offset;
-                                        events.push(rest_event);
-                                        current_offset = (current_offset + duration.fraction)
-                                            .checked(expression.span)?;
-                                    }
-                                    Value::Chord(chord) => {
-                                        let mut chord_event = MusicalEvent::chord(chord, duration);
-                                        chord_event.offset = current_offset;
-                                        events.push(chord_event);
-                                        current_offset = (current_offset + duration.fraction)
-                                            .checked(expression.span)?;
-                                    }
-                                    _ => return Err(ErrorSource::Runtime(
+                        let authored = match &pitches.node {
+                            Expression::List { elements, .. } => elements.as_slice(),
+                            _ => &[],
+                        };
+                        for (index, element) in elements.into_iter().enumerate() {
+                            match element {
+                                Value::MusicalEvent(mut event) => {
+                                    event.offset = current_offset;
+                                    current_offset = (current_offset + event.total_duration())
+                                        .checked(expression.span)?;
+                                    events.push(event);
+                                }
+                                Value::Pitch(pitch) => {
+                                    let mut event = MusicalEvent::note(pitch, duration);
+                                    event.source =
+                                        authored.get(index).and_then(|expr| self.note_source(expr));
+                                    event.offset = current_offset;
+                                    events.push(event);
+                                    current_offset = (current_offset + duration.fraction)
+                                        .checked(expression.span)?;
+                                }
+                                Value::Rest => {
+                                    let mut rest_event = MusicalEvent::rest(duration);
+                                    rest_event.offset = current_offset;
+                                    events.push(rest_event);
+                                    current_offset = (current_offset + duration.fraction)
+                                        .checked(expression.span)?;
+                                }
+                                Value::Chord(chord) => {
+                                    let mut chord_event = MusicalEvent::chord(chord, duration);
+                                    chord_event.offset = current_offset;
+                                    events.push(chord_event);
+                                    current_offset = (current_offset + duration.fraction)
+                                        .checked(expression.span)?;
+                                }
+                                _ => {
+                                    return Err(ErrorSource::Runtime(
                                         "Expected musical event, pitch, chord or rest in sequence"
                                             .to_string(),
                                     )
                                     .with_span(expression.span)
-                                    .into()),
+                                    .into())
                                 }
                             }
+                        }
 
-                            EventContent::Sequence(events)
-                        }
-                        Value::Tuple(pitches) => {
-                            let pitch_vec: EvalResult<Vec<Pitch>> = pitches
-                                .into_iter()
-                                .map(|p| match p {
-                                    Value::Pitch(pitch) => Ok(pitch),
-                                    _ => Err(ErrorSource::Runtime(
-                                        "Expected pitch in tuple chord".to_string(),
-                                    )
-                                    .with_span(expression.span)
-                                    .into()),
-                                })
-                                .collect();
-                            EventContent::Chord(Chord {
-                                pitches: pitch_vec?,
+                        EventContent::Sequence(events)
+                    }
+                    Value::Tuple(pitches) => {
+                        let pitch_vec: EvalResult<Vec<Pitch>> = pitches
+                            .into_iter()
+                            .map(|p| match p {
+                                Value::Pitch(pitch) => Ok(pitch),
+                                _ => Err(ErrorSource::Runtime(
+                                    "Expected pitch in tuple chord".to_string(),
+                                )
+                                .with_span(expression.span)
+                                .into()),
                             })
-                        }
-                        _ => {
-                            return Err(ErrorSource::Runtime(
-                                "Expected pitch, chord, or list of pitches".to_string(),
-                            )
-                            .with_span(expression.span)
-                            .into())
-                        }
-                    };
+                            .collect();
+                        EventContent::Chord(Chord {
+                            pitches: pitch_vec?,
+                        })
+                    }
+                    _ => {
+                        return Err(ErrorSource::Runtime(
+                            "Expected pitch, chord, or list of pitches".to_string(),
+                        )
+                        .with_span(expression.span)
+                        .into())
+                    }
+                };
 
                 let mut event = MusicalEvent {
                     duration,
@@ -1490,6 +1513,7 @@ impl Interpreter {
                     dynamic: None,
                     attributes: Vec::new(),
                     offset: Fraction::new(0, 1),
+                    source,
                 };
 
                 if let Some(dyn_expr) = dynamic {
@@ -1664,6 +1688,18 @@ impl Interpreter {
             }
             _ => unreachable!("Only musical expressions are dispatched here"),
         }
+    }
+
+    fn note_source(&self, expression: &SpannedExpression) -> Option<Box<NoteSource>> {
+        // shortcut: trace written pitch literals, extend when computed pitches need their own origin.
+        (self.trace_source && matches!(expression.node, Expression::Literal(Literal::Pitch { .. })))
+            .then(|| {
+                Box::new(NoteSource {
+                    authored: expression.span,
+                    transformation: None,
+                    occurrence: None,
+                })
+            })
     }
 
     /// Evaluates a binary operation between two values.
@@ -1874,6 +1910,32 @@ impl Interpreter {
                 .with_span(*span)
                 .into()),
         }
+    }
+}
+
+fn mark_note_occurrence(value: &mut Value, expression: &SpannedExpression) {
+    if !matches!(
+        expression.node,
+        Expression::Identifier(_) | Expression::Call { .. } | Expression::Pipe { .. }
+    ) {
+        return;
+    }
+    visit_note_occurrences(value, expression.span);
+}
+
+fn visit_note_occurrences(value: &mut Value, span: Span) {
+    match value {
+        Value::MusicalEvent(event) => event.visit_sources(&mut |source| {
+            if source.transformation.is_some() {
+                source.occurrence = Some(span);
+            }
+        }),
+        Value::List(items) | Value::Tuple(items) => {
+            for item in items {
+                visit_note_occurrences(item, span);
+            }
+        }
+        _ => {}
     }
 }
 

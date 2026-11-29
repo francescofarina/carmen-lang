@@ -13,7 +13,7 @@ mod pitch;
 pub mod traits;
 
 use crate::common::fraction::{Fraction, TupletInfo};
-use crate::errors::ErrorSource;
+use crate::errors::{ErrorSource, Span};
 pub use pitch::{Pitch, PitchClass};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -449,13 +449,33 @@ pub enum EventContent {
 /// This represents any musical occurrence - notes, chords, rests, or sequences
 /// of other events. It includes all the information needed to render the event
 /// in a musical context.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct MusicalEvent {
     pub duration: Duration,         // How long the event lasts
     pub content: EventContent,      // What is played (note, chord, rest, sequence)
     pub dynamic: Option<Dynamic>,   // Volume/intensity
     pub attributes: Vec<Attribute>, // Aattributes
     pub offset: Fraction,           // Timing offset from the expected position
+    /// Editor navigation spans, when evaluated with source tracing enabled.
+    pub source: Option<Box<NoteSource>>,
+}
+
+/// Locations within the source that produced a sounding note.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoteSource {
+    pub authored: Span,
+    pub transformation: Option<Span>,
+    pub occurrence: Option<Span>,
+}
+
+impl PartialEq for MusicalEvent {
+    fn eq(&self, other: &Self) -> bool {
+        self.duration == other.duration
+            && self.content == other.content
+            && self.dynamic == other.dynamic
+            && self.attributes == other.attributes
+            && self.offset == other.offset
+    }
 }
 
 impl MusicalEvent {
@@ -466,6 +486,18 @@ impl MusicalEvent {
             dynamic: None,
             attributes: Vec::new(),
             offset: Fraction::new(0, 1),
+            source: None,
+        }
+    }
+
+    pub(crate) fn visit_sources(&mut self, visit: &mut impl FnMut(&mut NoteSource)) {
+        if let Some(source) = &mut self.source {
+            visit(source);
+        }
+        if let EventContent::Sequence(events) = &mut self.content {
+            for event in events {
+                event.visit_sources(visit);
+            }
         }
     }
 
@@ -542,21 +574,32 @@ impl MusicalEvent {
 
 impl Transpose for MusicalEvent {
     fn transpose(&self, semitones: i32) -> Self {
+        self.transposed(semitones, None)
+    }
+}
+
+impl MusicalEvent {
+    pub(crate) fn transposed(&self, semitones: i32, at: Option<Span>) -> Self {
         let content = match &self.content {
             EventContent::Note(pitch) => EventContent::Note(pitch.transpose(semitones)),
             EventContent::Chord(chord) => EventContent::Chord(chord.transpose(semitones)),
             EventContent::Rest => EventContent::Rest,
             EventContent::Sequence(events) => {
-                EventContent::Sequence(events.iter().map(|e| e.transpose(semitones)).collect())
+                EventContent::Sequence(events.iter().map(|e| e.transposed(semitones, at)).collect())
             }
         };
-
+        let mut source = self.source.clone();
+        if let (Some(source), Some(span)) = (&mut source, at) {
+            source.transformation = Some(span);
+            source.occurrence = None;
+        }
         Self {
             content,
             duration: self.duration,
             dynamic: self.dynamic,
             attributes: self.attributes.clone(),
             offset: self.offset,
+            source,
         }
     }
 }
@@ -578,6 +621,7 @@ impl Invert<PitchClass> for MusicalEvent {
             dynamic: self.dynamic,
             attributes: self.attributes.clone(),
             offset: self.offset,
+            source: self.source.clone(),
         }
     }
 }
@@ -599,6 +643,7 @@ impl Invert<Pitch> for MusicalEvent {
             dynamic: self.dynamic,
             attributes: self.attributes.clone(),
             offset: self.offset,
+            source: self.source.clone(),
         }
     }
 }

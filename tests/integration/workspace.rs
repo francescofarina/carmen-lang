@@ -4,7 +4,7 @@ use carmen_lang::{
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
     interpreter::Value,
     performance::Performance,
-    run,
+    run, run_with_source_trace,
 };
 
 #[test]
@@ -54,6 +54,52 @@ fn audition_and_midi_preserve_polyrhythms_and_shared_tempo() {
 fn selected_atonal_expression_uses_the_existing_analysis_functions() {
     let value = run(include_str!("../fixtures/workspace/tetrachord.carmen")).unwrap();
     assert_eq!(value.to_string(), "[1, 1, 1, 1, 1, 1]");
+}
+
+#[test]
+fn traces_two_uses_of_the_same_transposed_note_after_a_pickup_edit() {
+    let original = include_str!("../fixtures/workspace/motif-trace.carmen");
+    let revised = original.replace("[c4, g4]", "[~, c4, g4]");
+    for (source, pickup) in [(original, 0), (&revised, 1)] {
+        let traced = run_with_source_trace(source).unwrap();
+        assert_eq!(traced, run(source).unwrap());
+        let Value::Score(score) = traced else {
+            panic!("Expected a score")
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        let notes = &performance.tracks[0].notes;
+        let first = notes[0].source.as_deref().unwrap();
+        let later = notes[2].source.as_deref().unwrap();
+        let snippet = |span: carmen_lang::errors::Span| -> String {
+            source
+                .chars()
+                .skip(span.start.offset)
+                .take(span.end.offset - span.start.offset)
+                .collect()
+        };
+        assert_eq!(first.authored, later.authored);
+        assert_eq!(snippet(first.authored), "c4");
+        assert_eq!(first.transformation, later.transformation);
+        assert_eq!(
+            snippet(first.transformation.unwrap()),
+            "motif |> transpose(7)"
+        );
+        assert_ne!(first.occurrence, later.occurrence);
+        assert_eq!(snippet(first.occurrence.unwrap()), "answer");
+        assert_eq!(snippet(later.occurrence.unwrap()), "answer");
+        assert_eq!(notes[0].start, Fraction::new(pickup, 8));
+        assert_eq!(notes[2].start, Fraction::new(8 + pickup * 2, 8));
+        assert_eq!(
+            performance.tracks[1]
+                .notes
+                .iter()
+                .map(|note| note.start)
+                .collect::<Vec<_>>(),
+            (0..4)
+                .map(|beat| Fraction::new(beat, 4))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]

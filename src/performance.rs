@@ -3,7 +3,7 @@
 use crate::common::fraction::Fraction;
 use crate::core::{
     context::timeline_settings, Chord, Duration, Dynamic, EventContent, MetadataKey, MetadataValue,
-    MusicalEvent, Part, Pitch, Score, Timeline,
+    MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
 use crate::interpreter::Value;
@@ -33,6 +33,7 @@ pub struct PerformanceNote {
     pub pitch: Pitch,
     pub midi: u8,
     pub velocity: u8,
+    pub source: Option<Box<NoteSource>>,
 }
 
 fn span() -> Span {
@@ -146,6 +147,7 @@ fn append_notes(
                     pitch,
                     midi: midi as u8,
                     velocity,
+                    source: event.source.clone(),
                 });
             }
             Ok(())

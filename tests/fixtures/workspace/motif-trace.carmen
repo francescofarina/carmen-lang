@@ -1,0 +1,13 @@
+// 🎵 The same material is used in two different places.
+let motif = 1/8 [c4, g4];
+let answer = motif |> transpose(7);
+score "Motif Trace" {
+    timeline {
+        part "Answer" {
+            answer;
+            3/4 ~;
+            answer;
+        };
+        part "Pulse" { 1/4 [c3, c3, c3, c3]; };
+    };
+};
