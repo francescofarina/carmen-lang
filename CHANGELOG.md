@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/francescofarina/carmen-lang/compare/v0.2.0...v0.2.1) - 2026-11-29
+
+### Added
+
+- expose Carmen syntax spans and highlight REPL input ([#18](https://github.com/francescofarina/carmen-lang/pull/18))
+
+### Other
+
+- correct the Carmen 0.2.0 manual examples ([#16](https://github.com/francescofarina/carmen-lang/pull/16))
+
 ## [0.2.0](https://github.com/francescofarina/carmen-lang/compare/v0.1.2...v0.2.0) - 2026-11-29
 
 ### Added
