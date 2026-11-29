@@ -30,7 +30,7 @@
 - **Powerful Transformations:** Leverage built-in functions for music theory operations like transposition (`T`), inversion (`I`), normal/prime form calculation, and more.
 - **Context Management:** Control tempo, time signatures, key signatures, and clefs at any point in the score.
 - **Extensible and Modular:** Define reusable musical patterns with functions and extend musical parts to build complex compositions from simpler blocks.
-- **Multiple Export Formats:** Export your compositions to various formats, including plain text summaries and **LilyPond** for beautiful sheet music engraving.
+- **Score Export:** Write LilyPond for engraving, MusicXML for editable notation, Type 1 MIDI for playback and DAW exchange, or a plain text summary.
 - **Developer Tools:** Includes tools for tokenizing, parsing, and inspecting the Abstract Syntax Tree (AST) of Carmen code for debugging and analysis.
 
 ## Prerequisites
@@ -100,6 +100,10 @@ Use the `--export` flag to convert a `.carmen` file into other formats.
 ```bash
 # Export to LilyPond format
 carmen --export lilypond your_score.carmen score.ly
+
+# Export editable notation or named MIDI tracks
+carmen --export musicxml your_score.carmen score.musicxml
+carmen --export midi your_score.carmen score.mid
 
 # Export to a plain text summary
 carmen --export text your_score.carmen summary.txt
@@ -251,6 +255,8 @@ For more examples, see the [`examples/`](examples/) directory.
 
 ## Development
 
+Follow **Don't Repeat Yourself (DRY)**. Keep each musical rule in one place, reuse it across the interpreter and exporters, and keep modules small and readable. Add regression tests through the public interfaces for changed behavior.
+
 If you want to contribute to Carmen or work on the project for development purposes:
 
 1.  **Clone the repository:**
@@ -270,6 +276,20 @@ If you want to contribute to Carmen or work on the project for development purpo
     ```bash
     cargo run -- your_script.carmen
     ```
+
+With LilyPond 2.24.3 or later installed, run the same PDF and MIDI regression check as CI.
+
+```bash
+cargo test --locked --test mod rendered_score_fidelity -- --ignored
+```
+
+The canon lineage example uses stable source note IDs to keep a cello pitch correction attached across theme edits. It exports an eight-bar piano and cello canon as LilyPond and reports the correction's origin or its unresolved source ID.
+
+```bash
+cargo test --locked --example canon_lineage
+cargo run --example canon_lineage -- --save-correction correction.carmen 30 eb3
+cargo run --example canon_lineage -- examples/canon_lineage/theme.carmen correction.carmen > canon.ly
+```
 
 We welcome contributions! Please see our [contributing guidelines](CONTRIBUTING.md) for more information.
 

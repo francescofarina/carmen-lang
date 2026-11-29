@@ -18,8 +18,8 @@ Variables and functions are defined using `let` and `def` keywords respectively.
 
 ```carmen
 let x = 10; // Variable assignment
-def add(a, b) { // Function definition
-    return a + b;
+def add(left, right) { // Function definition
+    return left + right;
 };
 ```
 
@@ -41,8 +41,8 @@ Logical operations use `and`, `or`, `not`.
 Metadata are specified as `@` statements. They provide additional information about the composition, such as title, composer, copyright, and other relevant details.
 
 ```carmen
-@title "My Composition"
-@composer "John Doe"
+@title "My Composition";
+@composer "John Doe";
 ```
 
 ### Musical concepts
@@ -50,7 +50,8 @@ Metadata are specified as `@` statements. They provide additional information ab
 - **Pitch:** Standard musical notation using lowercase note names (a-g), accidentals (`s` or `#` for sharp, `b` for flat), and an (optional) octave number.
   - Middle C is `c4`. Case is ignored for parsing.
   - Examples: `c4`, `fs5` (F-sharp 5), `eb3` (E-flat 3), `a0`, `b#4` (B-sharp 4).
-  - Multiple accidentals are supported: `css4` (C double-sharp 4), `bbb3` (B double-flat 3).
+  - LilyPond export supports single and double accidentals, including `css4` (C double-sharp 4) and `bbb3` (B double-flat 3).
+  - The octave belongs to the written note. `bs4` is written B-sharp 4 and sounds as C5. `cb4` is written C-flat 4 and sounds as B3. An omitted octave inherits the previous written octave in the phrase. Explicit spellings survive evaluation and export. Chromatic transposition and inversion use sounding pitches and spell newly calculated notes with sharps.
 
 - **Pitch Class:** a group of pitches with the same or enharmonic name, regardless of octave. Can be specified using the note name without octave (e.g., `c`, `d#`, `eb`) or using the integer representation (0-11).
 
@@ -94,8 +95,8 @@ Musical events are defined as `duration pitch/chord/list [dynamic] [attribute]..
 1/8. e5 f; // Dotted eighth E5, forte dynamic
 1/2 gs3 pp staccato; // Half note G#3, pianissimo, staccato
 1/4 (c4, e4, g4) mf; // Quarter note C major chord (C4 E4 G4), mezzo-forte
-1/8 [c4, b3, c4, d4] f; // Sequential quarter notes C4, B3, C4, D4 with forte dynamic
-1/8 [c4, b3, ~, d4] f; // Sequential quarter notes C4, B3, rest, D4 with forte dynamic
+1/8 [c4, b3, c4, d4] f; // Sequential eighth notes C4, B3, C4, D4 with forte dynamic
+1/8 [c4, b3, ~, d4] f; // Sequential eighth notes C4, B3, rest, D4 with forte dynamic
 ```
 
 Lists and chords can be combined
@@ -158,16 +159,18 @@ let violins = (violin_1, violin_2); // Multi-voice sequence with both voices sta
 
 
 #### Parts
-A part is a named collection of musical expressions, typically representing an instrument or section. It allows for multi-track compositions and can include sequences, context changes, and other musical elements. Additional attributes like instrument name, MIDI channel, and offsets can be specified for parts. This is crucial for multi-track export (e.g., to MIDI).
+A part collects musical expressions for an instrument or section. It can include sequences, staves, and context changes.
 
 ```carmen
+let violin_1 = [1/4 c5, 1/4 d5];
+let violin_2 = [1/4 g4, 1/4 a4];
+
 let violins = part "Violins" {
-    (violin_1, violin_2); //starts at measure 0 with both voices
-    violin_1; // Repeats Violin 1 sequence
+    (violin_1, violin_2); // Both voices start together
 };
 ```
 
-Additional attributes like instrument name, MIDI channel, and offsets can be specified for parts. This is crucial for multi-track export (e.g., to MIDI).
+Parts can set the printed instrument name and delay their entry by an offset in whole notes. MIDI channels from 1 to 16 are recorded in the score model. LilyPond assigns its own MIDI channels when it renders the score.
 
 ```carmen
 // Offset by a whole note, instrument name, and MIDI channel
@@ -176,39 +179,40 @@ let violins = part "Violins" {
     @channel 1; // Specify MIDI channel
     @offset 1; // Offset by a whole note
 
-    ...
+    1/4 c5;
 };
 ```
 
-Parts can also include context specifications (like tempo, time signature,...) and their changes. They apply to all subsequent musical expressions until overridden. If none are specified, the outer context is used. The outer context has priority over the inner context if both are specified. If no outer context is available, defaults are used (e.g., 120 BPM, no time signature, no key signature).
+Parts can also include context settings and changes. A tempo or key change takes effect at the current position in the part's direct note sequence. Inside a staff, the position advances after each musical statement. With only simultaneous staves, declare shared starting settings at the part level and later changes inside a staff.
 
 ```carmen
 let violins = part "Violins" {
     @tempo 120; // Set tempo
-    @time_signature 4 4; // Set time signature
+    @time_signature 4/4; // Set time signature
 
-    (violin_1, violin_2);
-
-    @tempo 90; // Change tempo
-    @key_signature D; // Set key signature to D
-
-    violin_1;
+    1/4 c5;
+    @tempo 90;
+    @key_signature "D";
+    1/4 d5;
 };
 ```
 
 ##### Multi-staff parts
 Parts can also be defined with multiple staves, allowing for complex arrangements with different instruments or voices. Each staff can have its own sequences and context changes.
 
+Each staff starts at the beginning of the part. Musical statements inside a staff play in order. A note or list continues the first voice. A tuple starts its voices together, and the next statement starts after the longest voice finishes. Notes written directly in the part form a separate first staff in LilyPond, alongside any explicit staves.
+
 ```carmen
 let piano = part "Piano" {
 
     staff 0 {
-        @cleff "treble"
-        [1/4 c5, 1/8 d5, 1/2 e5]; // Right hand sequence
+        @clef "treble";
+        1/4 c5;
+        [1/8 d5, 1/2 e5]; // Continue the right hand sequence
     }; // Treble clef for right hand
 
     staff 1 {
-        @cleff "bass"
+        @clef "bass";
         [1/4 c3, 1/8 g3, 1/2 e4]; // Left hand sequence
     }; // Bass clef for left hand;
 
@@ -219,22 +223,24 @@ Parts can be extended with additional sequences or context changes after their i
 
 ```carmen
 let violins = part "Violins" {
-    @instrument "Violin";
-    (violin_1, violin_2); // Initial definition with both voices
+    1/4 c5;
 };
 
-// Extend the part with additional sequences
-let extended_violins = violins + {
-    @tempo 100; // Change tempo for the extension
-    (violin_1, violin_2); // Reuse the initial sequences
-    violin_1; // Add Violin 1 sequence again
+let answer = part "Violins" {
+    @tempo 100;
+    1/4 d5;
 };
+
+violins + answer;
 ```
 
 #### Timeline
 A timeline is the top-level container for musical expressions, combining multiple parts and sequences into a single musical flow. It manages the overall time cursor and context changes that apply to all contained parts.
 
 ```carmen
+let violin_1 = [1/4 c5, 1/4 d5];
+let violin_2 = [1/4 g4, 1/4 a4];
+
 let my_timeline = timeline {
     part "Violins" {
         @instrument "Violin";
@@ -249,7 +255,7 @@ let my_timeline = timeline {
 ```
 
 #### Score
-A score is the top-level container for an entire musical composition. It serves as the compilation target for `.carmen` files and provides a structured way to organize metadata, movements, and musical content. Every compiled Carmen file produces a score.
+A score is the top-level container for a composition. The export command expects the file to evaluate to a score.
 
 ```carmen
 score "Symphony No. 1" {
@@ -274,7 +280,7 @@ score "Symphony No. 1" {
 };
 ```
 ##### Multi-movement scores
-Scores can contain multiple movements or sections, each with their own timeline and context settings.
+Scores can contain multiple movements or sections, each with their own timeline and context settings. LilyPond export writes each movement in score order with its name above the music.
 ```carmen
 score "Sonata in D Major" {
     @composer "Jane Composer";
@@ -283,7 +289,7 @@ score "Sonata in D Major" {
 
     movement "Allegro" {
         @tempo 140;
-        @time_signature 4 4;
+        @time_signature 4/4;
 
         timeline {
             part "Piano" {
@@ -317,26 +323,19 @@ score "Sonata in D Major" {
 };
 ```
 
-##### Implicit scores
-For simple compositions, the score can be implicit. If no explicit `score` block is defined, the compiler automatically wraps the file content in a score using the filename as the default title.
-```carmen
-// File: simple_song.carmen
-@title "Simple Song";
-@composer "John Doe";
+##### A minimal score
+Use an explicit score block for export.
 
-timeline {
-    part "Piano" {
-        [1/4 c4, 1/4 d4, 1/2 e4];
+```carmen export
+score "Simple Song" {
+    @title "Simple Song";
+    @composer "John Doe";
+    timeline {
+        part "Piano" {
+            [1/4 c4, 1/4 d4, 1/2 e4];
+        };
     };
 };
-
-// This is automatically wrapped as:
-// score "Simple Song" {
-//     @title "Simple Song";
-//     @composer "John Doe";
-//     timeline { ... };
-// }
-
 ```
 
 ## Controlling the Musical Context
@@ -350,21 +349,22 @@ Sets the tempo in Beats Per Minute (BPM) and adds a `Tempo` event to the timelin
 ```
 
 **2. `time_signature`:**
-Sets the time signature as `@time_signature NUMERATOR DENOMINATOR`. It affects the subsequent rhythmic structure of the music until changed again.
+Sets the time signature as `@time_signature NUMERATOR/DENOMINATOR`. LilyPond export uses it for measure layout.
 
 ```carmen
-@time_signature 4 4; // Common time (4 beats per measure, quarter note gets the beat)
-@time_signature 3 4; // Waltz time (3 beats per measure, quarter note gets the beat)
+@time_signature 4/4; // Common time (4 beats per measure, quarter note gets the beat)
+@time_signature 3/4; // Waltz time (3 beats per measure, quarter note gets the beat)
 ```
 
 > It defaults to `None` if not specified, meaning no time signature is applied. This is useful for free-form music or when the time signature is not relevant.
 
 **3. `key_signature`:**
-Sets the key signature.
+Sets the key signature from a quoted tonic and an optional mode. The mode defaults to major.
 
 ```carmen
-@key_signature C; // No sharps or flats (C major or A minor)
-@key_signature G; // One sharp (F#) - G major or E minor
+@key_signature "C"; // C major, no sharps or flats
+@key_signature "G"; // G major, one sharp (F#)
+@key_signature "Bb minor"; // B-flat minor, five flats
 ```
 
 > It defaults to `None` if not specified, meaning no key signature is applied. This is useful for free-form music or when the key signature is not relevant.
@@ -380,10 +380,10 @@ Sets the clef for the current part or staff. Clefs determine the pitch range and
 > It defaults to `treble` if not specified.
 
 #### Score context hierarchy
-Context settings (tempo, key signature, time signature) follow a hierarchical precedence:
-1. **Movement-level** settings override score-level settings
-2. **Part-level** settings override movement-level settings
-3. **Local** settings override part-level settings
+
+Tempo, meter, key, and clef changes take effect at their recorded positions. At the same position, the most specific setting wins. The order from broadest to most specific is score, movement, timeline, part, then staff. If a scope sets the same property twice at one position, its last declaration wins.
+
+LilyPond uses a shared tempo and meter for all parts in a movement or standalone timeline. If equally specific parts or staves give different tempos or meters at the same position, export reports a conflict. Key signatures and clefs apply separately to each staff. Pitches without an accidental still name natural notes.
 
 ```carmen
 score "Example" {
@@ -394,7 +394,7 @@ score "Example" {
 
         timeline {
             part "Violin" {
-                @tempo 140; // Overrides movement tempo for this part
+                @tempo 140; // Sets a shared tempo for the movement at its start
 
                 [1/4 c5]; // Uses part tempo (140)
                 @tempo 180; // Local tempo change
@@ -423,11 +423,8 @@ Define custom functions to encapsulate reusable logic or musical patterns. Funct
 def major_third(root) {
     return root + 4; // Returns the pitch 4 semitones above the root
 };
-```
 
-The preferred way to call a function is using the pipe operator `|>`:
-
-```carmen
+// The pipe passes c4 as the first argument.
 let x = c4 |> major_third(); // Calls major_third with c4 as the argument, resulting in e4
 ```
 The piped-in value is taken as the first argument of the function. If the function has more than one argument, the remaining arguments can be passed in parentheses after the pipe operator.
@@ -436,10 +433,11 @@ The piped-in value is taken as the first argument of the function. If the functi
 Evaluate expressions based on conditions. The `if` statement checks a condition and executes the corresponding body if true. An optional `else` clause can be provided for the false case.
 
 ```carmen
-if (condition) {
-    // Body executed if condition is true
+let use_answer = true;
+if (use_answer) {
+    1/4 e4;
 } else {
-    // Body executed if condition is false
+    1/4 c4;
 };
 ```
 
@@ -447,14 +445,14 @@ if (condition) {
 - `for`: Iterates over a sequence or list, executing the body for each element. The loop variable is defined in parentheses before the body.
 
 ```carmen
-for (item in list) {
-    // Body executed for each item in the list
+for (note in [c4, d4, e4]) {
+    note + 2;
 };
 ```
 
 - `while`: Repeatedly executes the body as long as the condition is true. The condition is checked before each iteration.
 
-```carmen
+```text
 while (condition) {
     // Body executed as long as condition is true
 };
@@ -485,15 +483,14 @@ If the sign of the interval is important, one can pass the `ordered` parameter a
 
 ```carmen
 (0, 4) |> pci(); // Returns 4 (C to E is a major third)
-(c4, e4) |> pci(); // Returns 4
-(c4, e5) |> pci(); // Still returns 4
+(c, e) |> pci(); // Returns 4
 ```
 
 If the sign of the interval is important, one can pass the `ordered` parameter as `true` to get the signed interval which will be computed as `(y - x) % 12`:
 
 ```carmen
-(0, 8) |> pci(); // Returns 8 (C to G is a perfect fifth)
-(0, 8) |> pci(ordered=true); // Returns 4
+(0, 8) |> pci(); // Returns 4
+(0, 8) |> pci(ordered=true); // Returns 8
 ```
 
 #### Transformations
@@ -510,10 +507,10 @@ pcs |> normal_form(); // Returns {1, 5, 8, 9} (C#, F, Ab, A)
 
 ```carmen
 c4 |> transpose(4); // Transposes C4 up a major third to E4
-0 |> transpose(4); // Transposes pitch class C (0) up a major third to E (4)
+c |> transpose(4); // Transposes pitch class C up a major third to E
 {0, 4, 7} |> transpose(2); // Transposes pitch class set {C, E, G} up a whole step to {D, F#, A}
 let theme = [1/4 c4, 1/8 d4, 1/2 e5]; // Sequence of musical events
-theme |> transpose(2); // Transposes the sequence up a whole step to [q d4; e e4; h f#5]
+theme |> transpose(2); // Transposes the sequence up a whole step to [1/4 d4, 1/8 e4, 1/2 fs5]
 1/4 [c3, c4, (c3, c4), ~] |> transpose(3) mp; // transpose a sequence within an event
 ```
 
@@ -534,7 +531,7 @@ for single pitches and pitch classes the operators `+` or `-` can be used as a s
   ```carmen
   c4 |> invert(c3); // C4 around C3 returns C2
   e4 |> invert(c4); // E4 around C4 returns Ab3
-  {c4, e4, g4} |> invert(c4); // C major triad around C4 returns {c4, ab3, f3}
+  g4 |> invert(c4); // G4 around C4 returns F3
   ```
 
 For single pitches, chromatic inversion operates on the pitch class and preserves the original octave, while pitch inversion operates on the full MIDI value. For sequences, the inversion is applied to each musical event recursively.
@@ -599,6 +596,8 @@ carmen --export <format> <input_file> [output_file]
 - `<format>`: The desired output format. Currently supported formats are:
     - `text`: A plain text representation of the score.
     - `lilypond` or `ly`: The LilyPond sheet music format.
+    - `midi` or `mid`: A Type 1 MIDI file with named part tracks, tempo, and meter.
+    - `musicxml` or `xml`: Editable MusicXML 4.0 notation for a single movement.
 - `<input_file>`: The Carmen script that generates the score.
 - `[output_file]`: (Optional) The path to save the exported file. If omitted, the output will be printed to the standard output.
 
@@ -610,7 +609,17 @@ carmen --export text my_score.carmen
 
 # Export a score to a LilyPond file
 carmen --export lilypond my_score.carmen my_score.ly
+
+# Export named part tracks and the shared clock
+carmen --export midi my_score.carmen my_score.mid
+
+# Export written pitches, voices, staves, and rhythms for a notation editor
+carmen --export musicxml my_score.carmen my_score.musicxml
 ```
+
+MIDI uses 20,160 ticks per quarter note. Times that fall between ticks round to the nearest tick. Each part has its own MIDI channel, and overlapping notes of the same pitch in one part require separate channels. Export reports unsupported meters or channel assignments.
+
+MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported cases such as multiple movements, custom key signatures, and rhythms outside its exact timing grid. For a multi-movement piece, export each movement separately or use LilyPond for the complete score.
 
 ### Inspecting and Debugging
 
