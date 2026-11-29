@@ -1,11 +1,118 @@
 use super::midi::Midi;
 use carmen_lang::{
+    analysis::{ChangeKind, ScoreAnalysis, ScoreChanges},
     common::fraction::Fraction,
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
     interpreter::Value,
     performance::Performance,
     run, run_with_source_trace,
 };
+
+fn written_analysis(source: &str) -> ScoreAnalysis {
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected a score")
+    };
+    ScoreAnalysis::from_score(&score).unwrap()
+}
+
+#[test]
+fn rhythm_alignment_preserves_exact_voice_attacks_and_ignores_sustains_and_rests() {
+    let source = include_str!("../fixtures/workspace/interference.carmen");
+    let a = written_analysis(source);
+    let b = written_analysis(&source.replace("1/20", "1/24"));
+    let zero = Fraction::new(0, 1);
+    let quarter = Fraction::new(1, 4);
+    let first_beat = |times: Vec<Fraction>| {
+        times
+            .into_iter()
+            .filter(|&time| time < quarter)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(a.voices[0].address.staff, Some(0));
+    assert_eq!(a.voices[1].address.voice, 1);
+    assert_eq!(a.voices[1].attacks, b.voices[1].attacks);
+    assert_eq!(a.voices[2].attacks, b.voices[2].attacks);
+    assert_eq!(
+        first_beat(a.voices[0].attacks.iter().copied().collect()),
+        (0..5).map(|i| Fraction::new(i, 20)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        first_beat(b.voices[0].attacks.iter().copied().collect()),
+        (0..5).map(|i| Fraction::new(i, 24)).collect::<Vec<_>>()
+    );
+    assert_eq!(first_beat(a.shared_attacks(0, 1).unwrap()), [zero]);
+    assert_eq!(
+        first_beat(b.shared_attacks(0, 1).unwrap()),
+        [zero, Fraction::new(1, 8)]
+    );
+
+    let sustain = written_analysis(
+        r#"score "Sustain" { @time_signature 1/4; timeline {
+        part "Chord" { 1/2 (c4, e4); }; part "Entry" { 1/4 ~; 1/4 g4; };
+    }; };"#,
+    );
+    assert_eq!(
+        sustain.voices[0]
+            .attacks
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [zero]
+    );
+    assert_eq!(
+        sustain.voices[1]
+            .attacks
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [quarter]
+    );
+    assert!(sustain.shared_attacks(0, 1).unwrap().is_empty());
+}
+
+#[test]
+fn changed_bars_respects_written_spelling_rational_time_and_meter_structure() {
+    let source = include_str!("../fixtures/workspace/chamber-exchange.carmen");
+    let a = written_analysis(source);
+    let b = written_analysis(&source.replace("b#4", "c5"));
+    let ScoreChanges::Bars(changes) = a.changed_bars(&b).unwrap() else {
+        panic!("Expected aligned bars")
+    };
+    assert_eq!(changes.len(), 1);
+    let change = &changes[0];
+    assert_eq!(
+        (change.voice.name.as_str(), change.voice.staff, change.bar),
+        ("Piano", Some(1), 3)
+    );
+    assert_eq!(change.kinds, [ChangeKind::Spelling]);
+    assert_eq!(change.range.start, Fraction::new(5, 4));
+    assert_eq!(
+        a.changed_bars(&written_analysis(&source.replacen("4/4", "2/4", 1)))
+            .unwrap(),
+        ScoreChanges::MeterMismatch(Fraction::new(0, 1))
+    );
+    assert_eq!(
+        a.changed_bars(&written_analysis(
+            &source.replace("3/4 fs4;", "3/4 fs4; 1/1 ~;")
+        ))
+        .unwrap(),
+        ScoreChanges::StructureMismatch
+    );
+
+    let source = include_str!("../fixtures/workspace/interference.carmen");
+    let ScoreChanges::Bars(changes) = written_analysis(source)
+        .changed_bars(&written_analysis(&source.replace("1/20", "1/24")))
+        .unwrap()
+    else {
+        panic!("Expected aligned bars")
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(
+        (changes[0].voice.name.as_str(), changes[0].voice.voice),
+        ("Glass", 0)
+    );
+    assert_eq!(changes[0].kinds, [ChangeKind::Rhythm]);
+}
 
 #[test]
 fn audition_and_midi_preserve_polyrhythms_and_shared_tempo() {

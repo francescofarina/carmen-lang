@@ -11,6 +11,7 @@
 //! - **Interpretation**: Execute Carmen programs and evaluate musical expressions
 //! - **Export**: Convert compositions to formats like LilyPond for sheet music generation
 
+pub mod analysis;
 pub mod ast;
 pub mod cli;
 pub mod common;
