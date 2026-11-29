@@ -3,7 +3,7 @@ use crate::common::fraction::Fraction;
 use crate::core::Score;
 use crate::errors::Result;
 use crate::performance::{invalid, Performance};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 pub struct MidiExporter;
@@ -42,7 +42,24 @@ fn chunk(out: &mut Vec<u8>, track: &[u8]) -> Result<()> {
 }
 
 impl MidiExporter {
-    fn encode(performance: &Performance) -> Result<Vec<u8>> {
+    /// Export a passage in whole-note units, rebased to zero at the existing MIDI resolution.
+    pub fn clip(performance: &Performance, start: f64, end: f64) -> Result<Vec<u8>> {
+        if !start.is_finite()
+            || !end.is_finite()
+            || start < 0.0
+            || end > performance.length.to_f64()
+        {
+            return Err(invalid("MIDI passage is outside the score"));
+        }
+        let to_ticks = |time: f64| (time * f64::from(PPQ) * 4.0).round() as u64;
+        let (start, end) = (to_ticks(start), to_ticks(end));
+        if start >= end {
+            return Err(invalid("Select a passage of at least one MIDI tick"));
+        }
+        Self::encode(performance, Some((start, end)))
+    }
+
+    fn encode(performance: &Performance, clip: Option<(u64, u64)>) -> Result<Vec<u8>> {
         if performance.tracks.len() > 16 {
             return Err(invalid("MIDI export supports up to 16 part channels"));
         }
@@ -53,27 +70,26 @@ impl MidiExporter {
             }
         }
         let mut available = (0..16).filter(|ch| *ch != 9 && !used.contains(ch));
-        let end = ticks(performance.length);
+        let (origin, limit) = clip.unwrap_or((0, ticks(performance.length)));
+        let end = limit - origin;
         let mut output = b"MThd\x00\x00\x00\x06\x00\x01".to_vec();
         output.extend_from_slice(&(performance.tracks.len() as u16 + 1).to_be_bytes());
         output.extend_from_slice(&PPQ.to_be_bytes());
 
-        let mut events: Vec<_> = performance
-            .tempos
-            .iter()
-            .map(|(&at, &micros)| {
+        let mut events: Vec<_> = settings(&performance.tempos, clip)
+            .map(|(at, micros)| {
                 let [_, high, middle, low] = micros.to_be_bytes();
-                (ticks(at), vec![0xff, 0x51, 3, high, middle, low])
+                (at, vec![0xff, 0x51, 3, high, middle, low])
             })
             .collect();
-        for (&at, &(num, den)) in &performance.meters {
+        for (at, (num, den)) in settings(&performance.meters, clip) {
             if !(1..=255).contains(&num) || !den.is_power_of_two() {
                 return Err(invalid(format!(
                     "MIDI cannot represent the meter {num}/{den}"
                 )));
             }
             events.push((
-                ticks(at),
+                at,
                 vec![0xff, 0x58, 4, num as u8, den.trailing_zeros() as u8, 24, 8],
             ));
         }
@@ -102,6 +118,10 @@ impl MidiExporter {
             for note in &part.notes {
                 let start = ticks(note.start);
                 let end = ticks(note.end);
+                if clip.is_some() && (end <= origin || start >= limit) {
+                    continue;
+                }
+                let (start, end) = (start.max(origin) - origin, end.min(limit) - origin);
                 if start >= end {
                     return Err(invalid(format!(
                         "Note in {} is too short for MIDI",
@@ -137,9 +157,25 @@ impl MidiExporter {
     }
 }
 
+fn settings<T: Copy>(
+    map: &BTreeMap<Fraction, T>,
+    clip: Option<(u64, u64)>,
+) -> impl Iterator<Item = (u64, T)> + '_ {
+    let (start, end) = clip.unwrap_or((0, u64::MAX));
+    let initial = clip
+        .and_then(|_| map.iter().rev().find(|(at, _)| ticks(**at) <= start))
+        .map(|(_, &value)| (0, value));
+    initial
+        .into_iter()
+        .chain(map.iter().filter_map(move |(&at, &value)| {
+            let at = ticks(at);
+            (at < end && (clip.is_none() || at > start)).then(|| (at - start, value))
+        }))
+}
+
 impl Exporter for MidiExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
-        let data = Self::encode(&Performance::from_score(score)?)?;
+        let data = Self::encode(&Performance::from_score(score)?, None)?;
         writer
             .write_all(&data)
             .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))
