@@ -666,9 +666,10 @@ carmen --import-musicxml ensemble.musicxml > ensemble.carmen
 Import an uncompressed partwise MusicXML file to create editable Carmen
 source. The importer retains written pitches, chords, rests, independent
 voices, basic clefs and keys, regular meters, playback tempos and constant
-part transposition. Import messages report unsupported markings or timing
-with their first part and measure. Review ties, grace notes, repeats and section
-layout against the original before using the imported score for delivery.
+part transposition. It joins adjacent tied notes and chords when their written
+pitches match. Import messages report partial or interrupted ties and other
+unsupported notation. Review grace notes, repeats and section layout against
+the original before using the imported score for delivery.
 
 ### Exporting Scores
 
