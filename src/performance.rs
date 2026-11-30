@@ -150,9 +150,24 @@ impl Performance {
                     notes: Vec::new(),
                 };
                 let start = (offset + part.offset).checked(span())?;
-                append_notes(&mut track.notes, &part.events, start, &mut Dynamic::Mp)?;
+                let transposition = part
+                    .instrument_transposition()
+                    .map_or(0, |(_, semitones)| i32::from(semitones));
+                append_notes(
+                    &mut track.notes,
+                    &part.events,
+                    start,
+                    &mut Dynamic::Mp,
+                    transposition,
+                )?;
                 for voice in part.staves.iter().flat_map(|staff| &staff.voices) {
-                    append_notes(&mut track.notes, &voice.events, start, &mut Dynamic::Mp)?;
+                    append_notes(
+                        &mut track.notes,
+                        &voice.events,
+                        start,
+                        &mut Dynamic::Mp,
+                        transposition,
+                    )?;
                 }
                 track.notes.sort_by_key(|note| note.start);
                 output.tracks.push(track);
@@ -191,6 +206,7 @@ fn append_notes(
     events: &[MusicalEvent],
     offset: Fraction,
     dynamic: &mut Dynamic,
+    transposition: i32,
 ) -> Result<()> {
     for event in events {
         if let Some(marking) = event.dynamic {
@@ -199,7 +215,7 @@ fn append_notes(
         let start = (offset + event.offset).checked(span())?;
         let end = (start + event.duration.fraction).checked(span())?;
         let mut append = |pitch: Pitch| -> Result<()> {
-            let midi = pitch.sounding_semitone();
+            let midi = pitch.sounding_semitone() + transposition;
             if !(0..=127).contains(&midi) || start >= end {
                 return Err(invalid(format!(
                     "Unplayable note {} at {start}",
@@ -226,7 +242,9 @@ fn append_notes(
                     append(*pitch)?;
                 }
             }
-            EventContent::Sequence(inner) => append_notes(notes, inner, start, dynamic)?,
+            EventContent::Sequence(inner) => {
+                append_notes(notes, inner, start, dynamic, transposition)?
+            }
             EventContent::Rest => {}
         }
     }

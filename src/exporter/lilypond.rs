@@ -43,6 +43,7 @@ use crate::core::{
 };
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use context::{staff_commands, MeterMap, TempoMap};
+use std::fmt::Write as _;
 use std::io::Write;
 
 fn quoted_text(text: &str) -> String {
@@ -416,6 +417,24 @@ impl LilyPondExporter {
 
         output.push_str(&staff_line);
         output.push_str("{\n");
+        let transposition = part
+            .instrument_transposition()
+            .map(|(diatonic, chromatic)| {
+                let step = diatonic.rem_euclid(7) as usize;
+                let octave = diatonic.div_euclid(7);
+                let natural = 12 * octave + [0, 2, 4, 5, 7, 9, 11][step];
+                let pitch = Pitch::from_note_name(
+                    ["c", "d", "e", "f", "g", "a", "b"][step],
+                    i32::from(chromatic - natural),
+                    4 + octave,
+                )
+                .map_err(|error| error.with_span(Span::single(Position::start())))?;
+                Ok::<_, crate::errors::CarmenError>(format!(
+                    "\\transposition {}",
+                    self.format_pitch(&pitch)?
+                ))
+            })
+            .transpose()?;
 
         let context: Vec<_> = parent_context
             .iter()
@@ -433,6 +452,9 @@ impl LilyPondExporter {
                     "{} \\new Staff {{\n",
                     "  ".repeat(indent_level + 2)
                 ));
+                if let Some(command) = &transposition {
+                    writeln!(output, "{indent}    {command}").unwrap();
+                }
                 output.push_str(&self.format_staff_internals(
                     staff,
                     &context,
@@ -445,6 +467,9 @@ impl LilyPondExporter {
             }
             output.push_str(&format!("{indent}  >>\n"));
         } else if let Some(staff) = staves.next() {
+            if let Some(command) = &transposition {
+                writeln!(output, "{indent}  {command}").unwrap();
+            }
             output.push_str(&self.format_staff_internals(
                 staff,
                 &context,

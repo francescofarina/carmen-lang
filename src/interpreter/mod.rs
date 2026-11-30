@@ -609,6 +609,7 @@ impl TryFrom<Value> for MetadataKey {
                 "offset" => Ok(MetadataKey::Offset),
                 "rehearsal" => Ok(MetadataKey::Rehearsal),
                 "player" => Ok(MetadataKey::Player),
+                "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
                 _ => Err(ErrorSource::Argument(format!("Invalid metadata key: {s}"))),
             }
         } else {
@@ -959,6 +960,28 @@ impl Interpreter {
         span: &crate::errors::Span,
     ) -> Result<MetadataValue> {
         match key {
+            MetadataKey::TransposeInstrument => {
+                if let Value::Tuple(values) = value {
+                    if let [Value::Number(diatonic), Value::Number(chromatic)] = values.as_slice() {
+                        if diatonic.fract() == 0.0
+                            && chromatic.fract() == 0.0
+                            && (-28.0..=28.0).contains(diatonic)
+                            && (-48.0..=48.0).contains(chromatic)
+                        {
+                            let diatonic = *diatonic as i8;
+                            let chromatic = *chromatic as i8;
+                            let natural = 12 * diatonic.div_euclid(7)
+                                + [0, 2, 4, 5, 7, 9, 11][diatonic.rem_euclid(7) as usize];
+                            if (natural - chromatic).abs() <= 2 {
+                                return Ok(MetadataValue::InstrumentTransposition(
+                                    diatonic, chromatic,
+                                ));
+                            }
+                        }
+                    }
+                }
+                Err(ErrorSource::Music("Instrument transposition needs a compatible pair of signed diatonic steps and chromatic semitones".into()).with_span(*span))
+            }
             MetadataKey::Rehearsal | MetadataKey::Player => match value {
                 Value::String(s) if !s.trim().is_empty() && !s.chars().any(char::is_control) => {
                     Ok(MetadataValue::String(s.trim().to_owned()))
@@ -1581,6 +1604,15 @@ impl Interpreter {
                                 }
                                 (MetadataKey::Offset, MetadataValue::Number(offset)) => {
                                     part.set_offset(Fraction::from_decimal(*offset, span)?);
+                                }
+                                (MetadataKey::TransposeInstrument, _)
+                                    if change.time_offset.numerator != 0 =>
+                                {
+                                    return Err(ErrorSource::Music(
+                                        "Set instrument transposition at the start of a part"
+                                            .into(),
+                                    )
+                                    .with_span(span));
                                 }
                                 _ => {}
                             }

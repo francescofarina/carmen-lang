@@ -72,6 +72,17 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             run_file(filename)
         }
         3 => match args[1].as_str() {
+            "--import-musicxml" => {
+                let xml = std::fs::read_to_string(&args[2])
+                    .map_err(|error| ErrorSource::Cli(format!("{}: {error}", args[2])))?;
+                let imported =
+                    crate::musicxml_import::import_musicxml(&xml).map_err(ErrorSource::Cli)?;
+                for warning in imported.warnings {
+                    eprintln!("MusicXML import: {warning}");
+                }
+                print!("{}", imported.source);
+                Ok(())
+            }
             "--parse" => {
                 let filename = &args[2];
                 parse_file(filename)
@@ -133,6 +144,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --tokenize <file>           Tokenize file and show tokens");
     eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
+    eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
     eprintln!("  --export <format> <file>    Export to stdout");
     eprintln!("  --export <format> <file> <output>  Export to file");
     eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
