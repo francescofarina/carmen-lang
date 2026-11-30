@@ -724,6 +724,8 @@ pub enum MetadataKey {
     Instrument,
     Channel,
     Offset,
+    Rehearsal,
+    Player,
 }
 
 impl std::fmt::Display for MetadataKey {
@@ -739,6 +741,8 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Instrument => write!(f, "instrument"),
             MetadataKey::Channel => write!(f, "channel"),
             MetadataKey::Offset => write!(f, "offset"),
+            MetadataKey::Rehearsal => write!(f, "rehearsal"),
+            MetadataKey::Player => write!(f, "player"),
         }
     }
 }

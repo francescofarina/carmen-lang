@@ -36,7 +36,7 @@ mod context;
 
 use super::Exporter;
 use crate::common::fraction::Fraction;
-use crate::core::context::timeline_settings;
+use crate::core::context::{rehearsal_marks, timeline_settings, RehearsalMarks};
 use crate::core::{
     Attribute, Chord, ContextChange, Duration, EventContent, MetadataKey, MetadataValue,
     MusicalEvent, Part, Pitch, Score, Staff, Timeline, Voice,
@@ -299,15 +299,14 @@ impl LilyPondExporter {
             .chain(&timeline.context_changes)
             .cloned()
             .collect();
-        let mut tempos = Some(timeline_settings(
-            timeline,
-            &context,
-            "tempos",
-            |change| match (&change.key, &change.value) {
+        let marks = rehearsal_marks(timeline, &context)?;
+        let tempo = timeline_settings(timeline, &context, "tempos", |change| {
+            match (&change.key, &change.value) {
                 (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
                 _ => None,
-            },
-        )?);
+            }
+        })?;
+        let mut conductor = Some((tempo, &marks));
         let meters = timeline_settings(timeline, &context, "time signatures", |change| {
             match (&change.key, &change.value) {
                 (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => Some((*n, *d)),
@@ -324,7 +323,7 @@ impl LilyPondExporter {
             output.push_str(&self.format_part(
                 part,
                 &context,
-                &mut tempos,
+                &mut conductor,
                 &meters,
                 indent_level + 1,
             )?);
@@ -347,7 +346,7 @@ impl LilyPondExporter {
     ///
     /// * `part` - The musical part to format
     /// * `parent_context` - Context changes from parent scope
-    /// * `tempos` - Shared tempo map consumed by the first staff
+    /// * `conductor` - Shared tempos and rehearsal marks consumed by the first staff
     /// * `indent_level` - Current indentation level for formatting
     ///
     /// # Returns
@@ -357,7 +356,7 @@ impl LilyPondExporter {
         &self,
         part: &Part,
         parent_context: &[ContextChange],
-        tempos: &mut Option<TempoMap>,
+        conductor: &mut Option<(TempoMap, &RehearsalMarks)>,
         meters: &MeterMap,
         indent_level: usize,
     ) -> Result<String> {
@@ -437,7 +436,7 @@ impl LilyPondExporter {
                 output.push_str(&self.format_staff_internals(
                     staff,
                     &context,
-                    tempos.take(),
+                    conductor.take(),
                     meters,
                     part.offset,
                     indent_level + 3,
@@ -449,7 +448,7 @@ impl LilyPondExporter {
             output.push_str(&self.format_staff_internals(
                 staff,
                 &context,
-                tempos.take(),
+                conductor.take(),
                 meters,
                 part.offset,
                 indent_level + 1,
@@ -470,7 +469,7 @@ impl LilyPondExporter {
     ///
     /// * `staff` - The staff to format
     /// * `parent_context` - Context changes from parent scope
-    /// * `tempos` - Shared tempo map when this is the first staff
+    /// * `conductor` - Shared tempos and rehearsal marks when this is the first staff
     /// * `indent_level` - Current indentation level for formatting
     ///
     /// # Returns
@@ -480,7 +479,7 @@ impl LilyPondExporter {
         &self,
         staff: &Staff,
         parent_context: &[ContextChange],
-        tempos: Option<TempoMap>,
+        conductor: Option<(TempoMap, &RehearsalMarks)>,
         meters: &MeterMap,
         offset: Fraction,
         indent_level: usize,
@@ -495,8 +494,19 @@ impl LilyPondExporter {
                 ..change.clone()
             }))
             .collect();
-        let emit_meter = tempos.is_some().then_some(meters);
-        let mut commands = staff_commands(&context, tempos.unwrap_or_default(), emit_meter)?;
+        let emit_meter = conductor.is_some().then_some(meters);
+        let (tempos, rehearsal) = conductor.map_or((TempoMap::new(), None), |(tempos, marks)| {
+            (tempos, Some(marks))
+        });
+        let mut commands = staff_commands(&context, tempos, emit_meter)?;
+        for (&at, labels) in rehearsal.into_iter().flatten() {
+            for label in labels {
+                commands
+                    .entry(at)
+                    .or_default()
+                    .push(format!("\\mark \\markup \\box \"{}\"", quoted_text(label)));
+            }
+        }
         let zero = Fraction::new(0, 1);
         if let Some(initial) = commands.remove(&zero) {
             for command in initial {

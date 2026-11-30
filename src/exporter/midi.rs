@@ -1,8 +1,8 @@
 use super::Exporter;
 use crate::common::fraction::Fraction;
-use crate::core::Score;
+use crate::core::{MetadataKey, MetadataValue, Part, Score};
 use crate::errors::Result;
-use crate::performance::{invalid, Performance};
+use crate::performance::{invalid, Performance, PerformanceTrack};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -42,6 +42,11 @@ fn chunk(out: &mut Vec<u8>, track: &[u8]) -> Result<()> {
 }
 
 impl MidiExporter {
+    /// Export a passage while retaining the full score's player tracks and routing.
+    pub fn clip_score(score: &Score, start: f64, end: f64) -> Result<Vec<u8>> {
+        Self::clip(&player_performance(score)?, start, end)
+    }
+
     /// Export a passage in whole-note units, rebased to zero at the existing MIDI resolution.
     pub fn clip(performance: &Performance, start: f64, end: f64) -> Result<Vec<u8>> {
         if !start.is_finite()
@@ -157,6 +162,76 @@ impl MidiExporter {
     }
 }
 
+fn player_identity(part: &Part) -> Option<(bool, &str)> {
+    part.context_changes
+        .iter()
+        .rev()
+        .find_map(|change| match (&change.key, &change.value) {
+            (MetadataKey::Player, MetadataValue::String(id)) => Some((true, id.as_str())),
+            _ => None,
+        })
+        .or_else(|| {
+            part.name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .map(|name| (false, name))
+        })
+}
+
+fn player_performance(score: &Score) -> Result<Performance> {
+    let (mut performance, movements) = Performance::from_score_with_movements(score)?;
+    let mut ambiguous = BTreeSet::new();
+    for (timeline, _) in score.timelines() {
+        let mut local = BTreeSet::new();
+        for id in timeline.parts.iter().filter_map(player_identity) {
+            if !local.insert(id) {
+                if id.0 {
+                    return Err(invalid(format!(
+                        "Player ID '{}' occurs more than once in a movement",
+                        id.1
+                    )));
+                }
+                ambiguous.insert(id);
+            }
+        }
+    }
+    let mut sources = std::mem::take(&mut performance.tracks).into_iter();
+    let mut players: BTreeMap<(bool, &str), usize> = BTreeMap::new();
+    let mut tracks: Vec<PerformanceTrack> = Vec::new();
+    for ((timeline, _), movement) in score.timelines().zip(movements) {
+        for (part, mut track) in timeline
+            .parts
+            .iter()
+            .zip(sources.by_ref().take(movement.tracks.len()))
+        {
+            if let Some(id) = player_identity(part).filter(|id| !ambiguous.contains(id)) {
+                if id.0 {
+                    track.name = id.1.to_owned();
+                }
+                if let Some(&index) = players.get(&id) {
+                    let player = &mut tracks[index];
+                    if player.channel.is_some()
+                        && track.channel.is_some()
+                        && player.channel != track.channel
+                    {
+                        return Err(invalid(format!(
+                            "Player '{}' changes MIDI channel between movements",
+                            id.1
+                        )));
+                    }
+                    player.channel = player.channel.or(track.channel);
+                    player.notes.append(&mut track.notes);
+                    continue;
+                }
+                players.insert(id, tracks.len());
+            }
+            tracks.push(track);
+        }
+    }
+    performance.tracks = tracks;
+    Ok(performance)
+}
+
 fn settings<T: Copy>(
     map: &BTreeMap<Fraction, T>,
     clip: Option<(u64, u64)>,
@@ -175,7 +250,7 @@ fn settings<T: Copy>(
 
 impl Exporter for MidiExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
-        let data = Self::encode(&Performance::from_score(score)?, None)?;
+        let data = Self::encode(&player_performance(score)?, None)?;
         writer
             .write_all(&data)
             .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))

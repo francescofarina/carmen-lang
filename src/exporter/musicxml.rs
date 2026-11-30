@@ -4,7 +4,7 @@ use crate::common::{
     utils::gcd,
 };
 use crate::core::{
-    context::{measures, timeline_settings, Measure},
+    context::{measures, rehearsal_marks, timeline_settings, Measure},
     Attribute, Clef, ContextChange, Dynamic, EventContent, KeySignature, MetadataKey,
     MetadataValue, MusicalEvent, Part, Score,
 };
@@ -539,6 +539,7 @@ impl MusicXmlExporter {
             return Err(invalid(format!("Invalid tempo at {at} whole notes")));
         }
         let length = checked(timeline.total_duration())?;
+        let rehearsal = rehearsal_marks(timeline, &global)?;
         if length == ZERO || timeline.parts.is_empty() {
             return Err(invalid("MusicXML needs a score with timed material"));
         }
@@ -551,7 +552,7 @@ impl MusicXmlExporter {
         for bar in &measures {
             include_denominator(&mut grid, bar.end)?;
         }
-        for &at in tempo.keys() {
+        for &at in tempo.keys().chain(rehearsal.keys()) {
             include_denominator(&mut grid, at)?;
         }
         let parts: Vec<_> = timeline
@@ -611,6 +612,13 @@ impl MusicXmlExporter {
                 let implicit = if bar.partial { " implicit=\"yes\"" } else { "" };
                 writeln!(out, "<measure number=\"{}\"{implicit}>", bar_index + 1).unwrap();
                 write_initial_context(&mut out, staves, bar, grid);
+                if index == 0 {
+                    for (&at, labels) in rehearsal.range(bar.start..bar.end) {
+                        for label in labels {
+                            writeln!(out, "<direction placement=\"above\"><direction-type><rehearsal>{}</rehearsal></direction-type><offset>{}</offset></direction>", escape(label), ticks(grid, at - bar.start)).unwrap();
+                        }
+                    }
+                }
                 let mut voice_number = 0;
                 for (staff, staff_data) in staves.iter().enumerate() {
                     let marks = voice_marks(

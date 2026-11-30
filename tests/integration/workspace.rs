@@ -9,6 +9,42 @@ use carmen_lang::{
 };
 
 #[test]
+fn rehearsal_marks_follow_local_position_and_named_players_share_full_score_midi_tracks() {
+    let Value::Score(score) = run(r#"
+        score "Suite" {
+            movement "Opening" { timeline { part "Flute" { @player "Wind 1"; @channel 3; 1/1 c4; }; }; };
+            movement "Return" { timeline { part "Piccolo" {
+                @player "Wind 1"; 1/1 e4; @rehearsal "New & old"; 1/1 g4;
+            }; }; };
+        };
+    "#).unwrap() else { panic!("Expected score") };
+    let (_, movements) = Performance::from_score_with_movements(&score).unwrap();
+    assert_eq!(
+        movements[1].rehearsal_marks[&Fraction::new(1, 1)],
+        ["New & old"]
+    );
+    let mut midi = Vec::new();
+    MidiExporter.export(&score, &mut midi).unwrap();
+    let midi = Midi::parse(&midi);
+    assert_eq!(midi.track_names, ["Wind 1"]);
+    assert_eq!(
+        midi.notes.iter().map(|note| note.1).collect::<Vec<_>>(),
+        [
+            Fraction::new(0, 1),
+            Fraction::new(1, 1),
+            Fraction::new(2, 1)
+        ]
+    );
+    let mut xml = Vec::new();
+    MusicXmlExporter
+        .export(&score.movement_score(2).unwrap(), &mut xml)
+        .unwrap();
+    assert!(String::from_utf8(xml)
+        .unwrap()
+        .contains("<rehearsal>New &amp; old</rehearsal>"));
+}
+
+#[test]
 fn movement_navigation_uses_local_measures_and_preserves_the_selected_context() {
     let Value::Score(score) = run(r#"
         score "Long form" { @composer "Ensemble"; @tempo 96;
