@@ -4,8 +4,9 @@ use crate::common::fraction::Fraction;
 use crate::core::{Attribute, Dynamic, Pitch};
 use crate::errors::{Position, Span};
 use roxmltree::{Document, Node, ParsingOptions};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::ops::Bound::Excluded;
 use std::str::FromStr;
 
 type Time = Fraction;
@@ -29,7 +30,15 @@ struct Event {
     start: Time,
     end: Time,
     pitches: Vec<String>,
+    ties: Vec<Tie>,
     markings: Vec<String>,
+    measure: usize,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Tie {
+    start: bool,
+    stop: bool,
 }
 
 struct Part {
@@ -287,6 +296,7 @@ fn read_part(
                             None
                         };
                         let markings = note_markings(element, warnings, &location);
+                        let tie = note_tie(element);
                         if chord {
                             let start = previous
                                 .filter(|&(s, v, _)| s == staff && v == voice)
@@ -301,6 +311,7 @@ fn read_part(
                             }
                             if let Some(pitch) = pitch {
                                 last.pitches.push(pitch);
+                                last.ties.push(tie);
                             }
                             for marking in markings {
                                 if !last.markings.contains(&marking) {
@@ -314,8 +325,10 @@ fn read_part(
                             notes.push(Event {
                                 start: at,
                                 end: limited(at + time)?,
+                                ties: pitch.as_ref().map(|_| tie).into_iter().collect(),
                                 pitches: pitch.into_iter().collect(),
                                 markings,
+                                measure: part.measures.len() + 1,
                             });
                         }
                     }
@@ -471,7 +484,6 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
         }
     }
     for (field, message) in [
-        ("tie", "Tied notes rearticulated"),
         ("cue", "Cue notes imported as regular notes"),
         ("lyric", "Lyrics omitted"),
     ] {
@@ -480,6 +492,86 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
         }
     }
     markings
+}
+
+fn note_tie(note: Xml<'_>) -> Tie {
+    let mut result = Tie::default();
+    let sound_ties = note.children().filter(|node| node.has_tag_name("tie"));
+    let written_ties = note
+        .children()
+        .filter(|node| node.has_tag_name("notations"))
+        .flat_map(|node| node.children().filter(|child| child.has_tag_name("tied")));
+    for tie in sound_ties.chain(written_ties) {
+        match tie.attribute("type") {
+            Some("start") => result.start = true,
+            Some("stop") => result.stop = true,
+            Some("continue") => {
+                result.start = true;
+                result.stop = true;
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn join_tied_notes(
+    events: &mut Vec<Event>,
+    changes: &BTreeSet<Time>,
+    warnings: &mut Warnings,
+    location: &str,
+) {
+    let rearticulated = |warnings: &mut Warnings, event: &Event| {
+        warn(
+            warnings,
+            "Unmatched, partial, or interrupted tie rearticulated",
+            &format!("{location}, measure {}", event.measure),
+        );
+    };
+    let mut merged: Vec<Event> = Vec::with_capacity(events.len());
+    for event in std::mem::take(events) {
+        let incoming = event.ties.iter().any(|tie| tie.stop);
+        if let Some(previous) = merged.last_mut() {
+            let outgoing = previous.ties.iter().any(|tie| tie.start);
+            if incoming
+                && outgoing
+                && previous.end == event.start
+                && previous.pitches == event.pitches
+                && previous.ties.iter().all(|tie| tie.start)
+                && event.ties.iter().all(|tie| tie.stop)
+                && event.markings.is_empty()
+                && event.end - previous.start <= Time::new(4, 1)
+                && changes
+                    .range((Excluded(previous.start), Excluded(event.end)))
+                    .next()
+                    .is_none()
+            {
+                previous.end = event.end;
+                previous.ties = event
+                    .ties
+                    .into_iter()
+                    .map(|tie| Tie {
+                        start: tie.start,
+                        stop: false,
+                    })
+                    .collect();
+                continue;
+            }
+            if outgoing || incoming {
+                rearticulated(warnings, if outgoing { previous } else { &event });
+            }
+        } else if incoming {
+            rearticulated(warnings, &event);
+        }
+        merged.push(event);
+    }
+    if let Some(event) = merged
+        .last()
+        .filter(|event| event.ties.iter().any(|tie| tie.start))
+    {
+        rearticulated(warnings, event);
+    }
+    *events = merged;
 }
 
 fn read_direction(
@@ -553,8 +645,10 @@ fn write_staff(
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
+    let change_times: BTreeSet<_> = changes.keys().map(|(at, _)| *at).collect();
     for events in voices.values_mut() {
         events.sort_by_key(|event| event.start);
+        join_tied_notes(events, &change_times, warnings, location);
     }
     let mut boundaries = BTreeMap::<Time, Vec<String>>::new();
     boundaries.entry(ZERO).or_default();

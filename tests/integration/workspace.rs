@@ -82,6 +82,39 @@ fn musicxml_import_round_trips_written_and_sounding_transposing_parts() {
 }
 
 #[test]
+fn musicxml_import_preserves_sustained_chords_across_a_barline() {
+    use carmen_lang::musicxml_import::import_musicxml;
+    let Value::Score(original) = run(r#"
+        score "Sustain" { @time_signature 4/4; timeline {
+            part "Strings" { 1/2 ~; 1/1 (b#4, g5); 1/2 ~; };
+        }; };
+    "#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&original, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<tie type=\"start\"/>") && xml.contains("<tie type=\"stop\"/>"));
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(restored) = run(&imported.source).unwrap() else {
+        panic!("Expected score")
+    };
+    let original = Performance::from_score(&original).unwrap();
+    let restored = Performance::from_score(&restored).unwrap();
+    let triples = |performance: &Performance| {
+        performance.tracks[0]
+            .notes
+            .iter()
+            .map(|note| (note.pitch.written(), note.start, note.end))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(triples(&original), triples(&restored));
+    assert_eq!(restored.length, Fraction::new(2, 1));
+}
+
+#[test]
 fn form_comparison_matches_sections_after_earlier_insertions_and_reordering() {
     use carmen_lang::analysis::FormChangeKind;
     let original = r#"score "Sketch" {
