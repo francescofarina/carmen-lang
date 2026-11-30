@@ -2,12 +2,14 @@
 
 use crate::common::fraction::Fraction;
 use crate::core::{
-    context::timeline_settings, Chord, Duration, Dynamic, EventContent, MetadataKey, MetadataValue,
-    MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
+    context::{measures, timeline_settings, MeterMap},
+    Chord, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent, NoteSource,
+    Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
 use crate::interpreter::Value;
 use std::collections::BTreeMap;
+use std::ops::{Range, RangeInclusive};
 
 const ZERO: Fraction = Fraction {
     numerator: 0,
@@ -36,6 +38,39 @@ pub struct PerformanceNote {
     pub source: Option<Box<NoteSource>>,
 }
 
+/// An evaluated movement, with whole-note coordinates in the containing performance.
+pub struct PerformanceMovement {
+    pub name: String,
+    pub range: Range<Fraction>,
+    pub tracks: Range<usize>,
+    meter: MeterMap,
+}
+
+impl PerformanceMovement {
+    /// Resolve inclusive, one-based movement-local bars to an exact audition span.
+    ///
+    /// # Errors
+    /// Reports invalid bar numbers, meter or unrepresentable timing.
+    pub fn bar_range(&self, bars: RangeInclusive<usize>) -> Result<Range<Fraction>> {
+        if bars.is_empty() || *bars.start() == 0 {
+            return Err(invalid("Enter an increasing range of positive bar numbers"));
+        }
+        let grid = measures(
+            self.range.end - self.range.start,
+            &self.meter,
+            "Navigation is limited to 10,000 bars per movement",
+        )?;
+        let first = grid
+            .get(bars.start() - 1)
+            .ok_or_else(|| invalid(format!("This movement has {} bars", grid.len())))?;
+        let last = grid
+            .get(bars.end() - 1)
+            .ok_or_else(|| invalid(format!("This movement has {} bars", grid.len())))?;
+        Ok((self.range.start + first.start).checked(span())?
+            ..(self.range.start + last.end).checked(span())?)
+    }
+}
+
 fn span() -> Span {
     Span::single(Position::start())
 }
@@ -46,14 +81,24 @@ pub(crate) fn invalid(message: impl Into<String>) -> CarmenError {
 
 impl Performance {
     pub fn from_score(score: &Score) -> Result<Self> {
+        Ok(Self::from_score_with_movements(score)?.0)
+    }
+
+    /// Evaluate the performance and retain its exact movement and bar coordinates.
+    ///
+    /// # Errors
+    /// Reports invalid notation timing, tempo, or meter conflicts.
+    pub fn from_score_with_movements(score: &Score) -> Result<(Self, Vec<PerformanceMovement>)> {
         let mut output = Self {
             length: ZERO,
             tracks: Vec::new(),
             tempos: BTreeMap::new(),
             meters: BTreeMap::new(),
         };
+        let mut movements = Vec::new();
         for (timeline, movement) in score.timelines() {
             let offset = output.length;
+            let first_track = output.tracks.len();
             let duration = timeline.total_duration().checked(span())?;
             let ctx: Vec<_> = score
                 .context_changes
@@ -88,7 +133,7 @@ impl Performance {
                     .tempos
                     .insert((offset + at).checked(span())?, micros as u32);
             }
-            for (at, meter) in meters {
+            for (&at, &meter) in &meters {
                 output.meters.insert((offset + at).checked(span())?, meter);
             }
 
@@ -111,11 +156,30 @@ impl Performance {
                 output.tracks.push(track);
             }
             output.length = (offset + duration).checked(span())?;
+            let name = if let Some(movement) = movement {
+                movement
+                    .name
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| format!("Movement {}", movements.len() + 1))
+            } else {
+                score
+                    .name
+                    .clone()
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "Score".into())
+            };
+            movements.push(PerformanceMovement {
+                name,
+                range: offset..output.length,
+                tracks: first_track..output.tracks.len(),
+                meter: meters,
+            });
         }
         if let Some(&end) = output.tempos.keys().chain(output.meters.keys()).max() {
             output.length = output.length.max(end);
         }
-        Ok(output)
+        Ok((output, movements))
     }
 }
 

@@ -34,6 +34,32 @@ pub fn run_cli() {
 fn run_cli_app() -> Result<(), ErrorSource> {
     let args: Vec<String> = std::env::args().collect();
 
+    if let [_, action, format, selector, rest @ ..] = args.as_slice() {
+        if action == "--export" && selector == "--movement" {
+            let [number, input, output @ ..] = rest else {
+                return Err(ErrorSource::Cli(
+                    "Usage: --export <format> --movement <number> <file> [output]".into(),
+                ));
+            };
+            let number = number
+                .parse::<usize>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| ErrorSource::Cli("Movement numbers start at 1".into()))?;
+            if output.len() > 1 {
+                return Err(ErrorSource::Cli(
+                    "Use at most one export output path".into(),
+                ));
+            }
+            return export_file(
+                format,
+                input,
+                output.first().map(String::as_str),
+                Some(number),
+            );
+        }
+    }
+
     match args.len() {
         1 => {
             crate::repl::repl();
@@ -70,7 +96,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             "--export" => {
                 let format = &args[2];
                 let input_file = &args[3];
-                export_file(format, input_file, None)
+                export_file(format, input_file, None, None)
             }
             _ => {
                 print_usage(&args[0]);
@@ -82,7 +108,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                 let format = &args[2];
                 let input_file = &args[3];
                 let output_file = &args[4];
-                export_file(format, input_file, Some(output_file))
+                export_file(format, input_file, Some(output_file), None)
             }
             _ => {
                 print_usage(&args[0]);
@@ -107,6 +133,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --export <format> <file>    Export to stdout");
     eprintln!("  --export <format> <file> <output>  Export to file");
+    eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
     eprintln!();
     eprintln!("Export formats:");
     eprintln!("  text                        Plain text format");
@@ -246,6 +273,7 @@ fn export_file(
     format_str: &str,
     input_file: &str,
     output_file: Option<&str>,
+    movement: Option<usize>,
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
     let format = match format_str.to_lowercase().as_str() {
@@ -277,6 +305,13 @@ fn export_file(
             reporter::report(&mut io::stderr(), &source, &error, input_file).unwrap();
             return Err(ErrorSource::Cli("".to_string()));
         }
+    };
+    let score = if let Some(number) = movement {
+        score
+            .movement_score(number)
+            .ok_or_else(|| ErrorSource::Cli(format!("No movement numbered {number}")))?
+    } else {
+        score
     };
 
     // Configure the export operation

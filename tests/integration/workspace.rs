@@ -5,8 +5,66 @@ use carmen_lang::{
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
     interpreter::Value,
     performance::Performance,
-    run, run_with_source_trace,
+    run, run_cancellable, run_with_source_trace, EvaluationCancellation,
 };
+
+#[test]
+fn movement_navigation_uses_local_measures_and_preserves_the_selected_context() {
+    let Value::Score(score) = run(r#"
+        score "Long form" { @composer "Ensemble"; @tempo 96;
+            movement "Opening" { timeline { part "Piano" { 1/1 c4; }; }; };
+            movement "Answer" { @time_signature 3/4; @tempo 72; timeline { part "Piano" {
+                1/2 ~; 1/4 b#4; @time_signature 2/4; 1/2 g4;
+            }; }; };
+        };
+    "#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let (_, movements) = Performance::from_score_with_movements(&score).unwrap();
+    assert_eq!(movements[1].name, "Answer");
+    assert_eq!(movements[1].tracks, 1..2);
+    assert_eq!(
+        movements[1].bar_range(2..=2).unwrap(),
+        Fraction::new(7, 4)..Fraction::new(9, 4)
+    );
+    assert!(movements[1].bar_range(3..=3).is_err());
+    assert!(movements[1].bar_range(0..=1).is_err());
+
+    let answer = score.movement_score(2).unwrap();
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&answer, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<movement-title>Answer</movement-title>"));
+    assert!(xml.contains("<creator type=\"composer\">Ensemble</creator>"));
+    assert!(xml.contains("<beats>3</beats><beat-type>4</beat-type>"));
+    assert!(xml.contains("<beats>2</beats><beat-type>4</beat-type>"));
+    assert!(xml.contains("<step>B</step><alter>1</alter><octave>4</octave>"));
+    let mut output = Vec::new();
+    MidiExporter.export(&answer, &mut output).unwrap();
+    let midi = Midi::parse(&output);
+    assert_eq!(midi.track_names, ["Piano"]);
+    assert_eq!(midi.tempos, [(Fraction::new(0, 1), 833_333)]);
+    assert_eq!(
+        midi.notes[0],
+        (72, Fraction::new(1, 2), Fraction::new(1, 4))
+    );
+    assert!(score.movement_score(0).is_none() && score.movement_score(3).is_none());
+}
+
+#[test]
+fn cancellation_rejects_a_request_and_a_fresh_request_can_evaluate() {
+    let cancelled = EvaluationCancellation::default();
+    cancelled.clone().cancel();
+    let error = run_cancellable("1/4 c4;", &cancelled).unwrap_err();
+    assert!(error.source.to_string().contains("Evaluation cancelled"));
+    assert_eq!(
+        run_cancellable("1/4 c4;", &EvaluationCancellation::default())
+            .unwrap()
+            .to_string(),
+        "1/4 c4"
+    );
+}
 
 fn written_analysis(source: &str) -> ScoreAnalysis {
     let Value::Score(score) = run(source).unwrap() else {

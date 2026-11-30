@@ -809,6 +809,7 @@ pub struct Interpreter {
     remaining_work: usize,
     call_depth: usize,
     trace_source: bool,
+    cancellation: Option<crate::EvaluationCancellation>,
     /// Variable binding environment
     environment: Environment,
     /// Current time offset for musical event placement
@@ -829,12 +830,18 @@ impl Interpreter {
             remaining_work: 0,
             call_depth: 0,
             trace_source: false,
+            cancellation: None,
             current_time_offset: Fraction::new(0, 1),
         }
     }
 
     pub(crate) fn with_source_trace(mut self) -> Self {
         self.trace_source = true;
+        self
+    }
+
+    pub(crate) fn with_cancellation(mut self, cancellation: crate::EvaluationCancellation) -> Self {
+        self.cancellation = Some(cancellation);
         self
     }
 
@@ -879,6 +886,9 @@ impl Interpreter {
     }
 
     fn charge(&mut self, work: usize, span: Span) -> Result<()> {
+        if let Some(cancellation) = &self.cancellation {
+            cancellation.check(span)?;
+        }
         self.remaining_work = self.remaining_work.checked_sub(work).ok_or_else(|| {
             ErrorSource::Runtime("Evaluation exceeded its work limit".into()).with_span(span)
         })?;

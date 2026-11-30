@@ -615,11 +615,15 @@ carmen --export midi my_score.carmen my_score.mid
 
 # Export written pitches, voices, staves, and rhythms for a notation editor
 carmen --export musicxml my_score.carmen my_score.musicxml
+
+# Deliver one movement from a multi-movement score
+carmen --export musicxml --movement 2 my_score.carmen movement-2.musicxml
+carmen --export midi --movement 2 my_score.carmen movement-2.mid
 ```
 
 MIDI uses 20,160 ticks per quarter note. Times that fall between ticks round to the nearest tick. Each part has its own MIDI channel, and overlapping notes of the same pitch in one part require separate channels. Export reports unsupported meters or channel assignments.
 
-MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported cases such as multiple movements, custom key signatures, and rhythms outside its exact timing grid. For a multi-movement piece, export each movement separately or use LilyPond for the complete score.
+MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. The selected movement starts at its own time zero and retains inherited score settings. LilyPond can engrave the complete score in one file.
 
 ### Inspecting and Debugging
 

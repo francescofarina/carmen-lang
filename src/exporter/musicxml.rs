@@ -498,7 +498,7 @@ impl MusicXmlExporter {
             .ok_or_else(|| invalid("MusicXML needs a score with parts"))?;
         if timelines.next().is_some() {
             return Err(invalid(
-                "MusicXML export supports one movement. Export each movement individually.",
+                "MusicXML export supports one movement. Select a movement with --export musicxml --movement N.",
             ));
         }
         let global: Vec<_> = score
@@ -583,6 +583,9 @@ impl MusicXmlExporter {
                 escape(title)
             )
             .unwrap();
+        }
+        if let Some(title) = movement.and_then(|movement| movement.name.as_deref()) {
+            writeln!(out, "<movement-title>{}</movement-title>", escape(title)).unwrap();
         }
         if let Some(composer) = metadata(MetadataKey::Composer) {
             writeln!(
