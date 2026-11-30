@@ -177,6 +177,13 @@ becomes one track. Set `@player "Wind 1";` inside the part to give it a stable
 track name even when its visible name changes, for example from flute to
 piccolo. Use the same `@player` ID and `@channel` when that player returns.
 
+For an instrument written at transposed pitch, put
+`@transpose_instrument (-1, -2);` at the start of the part. The pair gives
+the written-to-sounding interval in diatonic steps and semitones. This
+example makes a written C4 sound as B-flat 3. MIDI and Studio audition use
+sounding pitch. MusicXML and LilyPond retain the written notes and the
+instrument's transposition.
+
 ```carmen
 // Offset by a whole note, instrument name, and MIDI channel
 let violins = part "Violins" {
@@ -611,6 +618,19 @@ carmen
 ```
 
 You can type Carmen code directly into the REPL and see the results immediately.
+
+### Importing MusicXML
+
+```sh
+carmen --import-musicxml ensemble.musicxml > ensemble.carmen
+```
+
+Import an uncompressed partwise MusicXML file to create editable Carmen
+source. The importer retains written pitches, chords, rests, independent
+voices, basic clefs and keys, regular meters, playback tempos and constant
+part transposition. Import messages report unsupported markings or timing
+with their first part and measure. Review ties, grace notes, repeats and section
+layout against the original before using the imported score for delivery.
 
 ### Exporting Scores
 

@@ -20,6 +20,7 @@ pub mod errors;
 pub mod exporter;
 pub mod interpreter;
 pub mod lexer;
+pub mod musicxml_import;
 pub mod parser;
 pub mod performance;
 pub mod project;

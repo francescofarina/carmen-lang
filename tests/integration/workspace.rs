@@ -45,6 +45,41 @@ fn rehearsal_marks_follow_local_position_and_named_players_share_full_score_midi
 }
 
 #[test]
+fn musicxml_import_round_trips_written_and_sounding_transposing_parts() {
+    use carmen_lang::exporter::lilypond::LilyPondExporter;
+    use carmen_lang::musicxml_import::import_musicxml;
+
+    let Value::Score(original) = run(r#"
+        score "Clarinet study" { timeline {
+            part "Clarinet" { @transpose_instrument (-1, -2); @clef "treble"; 1/4 b#4; 1/4 ~; 1/2 (d5, g5); };
+            part "Cello" { @clef "bass"; 1/1 c3; };
+        }; };
+    "#).unwrap() else { panic!("Expected score") };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&original, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>"));
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty());
+    assert!(imported.source.contains("1/4 b#4"));
+    let Value::Score(round_trip) = run(&imported.source).unwrap() else {
+        panic!("Expected score")
+    };
+    let performance = Performance::from_score(&round_trip).unwrap();
+    let clarinet = &performance.tracks[0];
+    assert_eq!(clarinet.notes[0].pitch.written(), ('b', 1, 4));
+    assert_eq!(clarinet.notes[0].midi, 70);
+    assert_eq!(clarinet.notes[1].start, Fraction::new(1, 2));
+    let mut engraving = Vec::new();
+    LilyPondExporter {}
+        .export(&round_trip, &mut engraving)
+        .unwrap();
+    assert!(String::from_utf8(engraving)
+        .unwrap()
+        .contains("\\transposition bes"));
+}
+
+#[test]
 fn movement_navigation_uses_local_measures_and_preserves_the_selected_context() {
     let Value::Score(score) = run(r#"
         score "Long form" { @composer "Ensemble"; @tempo 96;

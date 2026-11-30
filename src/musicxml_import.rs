@@ -1,0 +1,735 @@
+//! Convert an editable partwise MusicXML score to Carmen source.
+
+use crate::common::fraction::Fraction;
+use crate::core::{Attribute, Dynamic, Pitch};
+use crate::errors::{Position, Span};
+use roxmltree::{Document, Node, ParsingOptions};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::str::FromStr;
+
+type Time = Fraction;
+type Xml<'a> = Node<'a, 'a>;
+type Changes = BTreeMap<(Time, String), String>;
+type Staff = BTreeMap<String, Vec<Event>>;
+type Warnings = BTreeMap<String, (usize, String)>;
+type Result<T> = std::result::Result<T, String>;
+
+const ZERO: Time = Time {
+    numerator: 0,
+    denominator: 1,
+};
+
+pub struct MusicXmlImport {
+    pub source: String,
+    pub warnings: Vec<String>,
+}
+
+struct Event {
+    start: Time,
+    end: Time,
+    pitches: Vec<String>,
+    markings: Vec<String>,
+}
+
+struct Part {
+    name: String,
+    length: Time,
+    measures: Vec<Time>,
+    transposition: Option<(i32, i32)>,
+    staves: BTreeMap<u32, Staff>,
+    changes: BTreeMap<u32, Changes>,
+}
+
+fn child<'a>(node: Xml<'a>, name: &str) -> Option<Xml<'a>> {
+    node.children().find(|node| node.has_tag_name(name))
+}
+
+fn value<'a>(node: Xml<'a>, name: &str) -> Option<&'a str> {
+    child(node, name)
+        .and_then(|node| node.text())
+        .map(str::trim)
+}
+
+fn quote(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(['\n', '\r'], " ")
+    )
+}
+
+fn limited(time: Time) -> Result<Time> {
+    time.checked(Span::single(Position::start()))
+        .map_err(|e| e.to_string())
+}
+
+fn duration(node: Xml<'_>, divisions: u32) -> Result<Time> {
+    let units = value(node, "duration")
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|&value| value != 0)
+        .ok_or("Expected a positive integer MusicXML duration")?;
+    let denominator = divisions
+        .checked_mul(4)
+        .filter(|d| *d > 0)
+        .ok_or("Expected valid MusicXML divisions before timed events")?;
+    Ok(Time::new(units, denominator))
+}
+
+fn warn(warnings: &mut Warnings, kind: &str, location: &str) {
+    warnings
+        .entry(kind.to_owned())
+        .and_modify(|(count, _)| *count += 1)
+        .or_insert((1, location.to_owned()));
+}
+
+fn change(
+    changes: &mut Changes,
+    at: Time,
+    kind: &str,
+    argument: String,
+    where_at: &str,
+) -> Result<()> {
+    if let Some(earlier) = changes.insert((at, kind.to_owned()), argument.clone()) {
+        if earlier != argument {
+            return Err(format!(
+                "{where_at}: conflicting {kind} settings at {at} whole notes"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_part(
+    node: Xml<'_>,
+    name: &str,
+    global: &mut Changes,
+    warnings: &mut Warnings,
+) -> Result<Part> {
+    let mut part = Part {
+        name: name.into(),
+        length: ZERO,
+        measures: Vec::new(),
+        transposition: None,
+        staves: BTreeMap::new(),
+        changes: BTreeMap::new(),
+    };
+    let mut divisions = 0;
+    for measure in node.children().filter(|node| node.has_tag_name("measure")) {
+        let location = format!(
+            "{name}, measure {}",
+            measure.attribute("number").unwrap_or("?")
+        );
+        let mut cursor = ZERO;
+        let mut furthest = ZERO;
+        let mut previous = None;
+        for element in measure.children().filter(Node::is_element) {
+            let at =
+                limited(part.length + cursor).map_err(|error| format!("{location}: {error}"))?;
+            let parsed: Result<()> = (|| {
+                match element.tag_name().name() {
+                    "attributes" => {
+                        if let Some(raw) = value(element, "divisions") {
+                            divisions = raw
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|n| *n > 0)
+                                .ok_or("Invalid divisions")?;
+                        }
+                        if let Some(time) = child(element, "time") {
+                            let meter = value(time, "beats").zip(value(time, "beat-type")).filter(
+                                |(a, b)| {
+                                    [a, b].iter().all(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+                                },
+                            );
+                            if let Some((beats, beat)) = meter {
+                                change(
+                                    global,
+                                    at,
+                                    "time_signature",
+                                    format!("{beats}/{beat}"),
+                                    &location,
+                                )?;
+                            } else {
+                                warn(
+                                    warnings,
+                                    "Composite or unmeasured time signature",
+                                    &location,
+                                );
+                            }
+                        }
+                        for clef in element.children().filter(|node| node.has_tag_name("clef")) {
+                            let staff = clef
+                                .attribute("number")
+                                .unwrap_or("1")
+                                .parse::<u32>()
+                                .map_err(|_| "Invalid clef staff")?;
+                            let name = match (
+                                value(clef, "sign"),
+                                value(clef, "line"),
+                                child(clef, "clef-octave-change"),
+                            ) {
+                                (Some("G"), Some("2"), None) => Some("treble"),
+                                (Some("F"), Some("4"), None) => Some("bass"),
+                                (Some("C"), Some("3"), None) => Some("alto"),
+                                (Some("C"), Some("4"), None) => Some("tenor"),
+                                _ => None,
+                            };
+                            if let Some(name) = name {
+                                change(
+                                    part.changes.entry(staff).or_default(),
+                                    at,
+                                    "clef",
+                                    quote(name),
+                                    &location,
+                                )?;
+                            } else {
+                                warn(warnings, "Unsupported clef", &location);
+                            }
+                        }
+                        for transpose in element
+                            .children()
+                            .filter(|node| node.has_tag_name("transpose"))
+                        {
+                            if transpose.attribute("number").is_some()
+                                || child(transpose, "double").is_some()
+                            {
+                                return Err("Staff-specific and doubled transpositions require manual conversion".into());
+                            }
+                            let pair = read_transposition(transpose)?;
+                            if at == ZERO {
+                                if part.transposition.is_some_and(|existing| existing != pair) {
+                                    return Err("Conflicting instrument transpositions".into());
+                                }
+                                part.transposition = Some(pair);
+                            } else if pair != part.transposition.unwrap_or((0, 0)) {
+                                return Err(
+                                    "Instrument transposition changes during the movement".into()
+                                );
+                            }
+                        }
+                        if let Some(key) = child(element, "key") {
+                            const MAJOR: [&str; 15] = [
+                                "Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E",
+                                "B", "F#", "C#",
+                            ];
+                            const MINOR: [&str; 15] = [
+                                "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#",
+                                "G#", "D#", "A#",
+                            ];
+                            let mode = value(key, "mode").unwrap_or("major");
+                            let fifths = value(key, "fifths")
+                                .and_then(|raw| raw.parse::<i32>().ok())
+                                .filter(|n| (-7..=7).contains(n));
+                            if let Some(fifths) =
+                                fifths.filter(|_| matches!(mode, "major" | "minor"))
+                            {
+                                let tonic = if mode == "major" { MAJOR } else { MINOR }
+                                    [(fifths + 7) as usize];
+                                let staff = key
+                                    .attribute("number")
+                                    .unwrap_or("0")
+                                    .parse::<u32>()
+                                    .map_err(|_| "Invalid key staff")?;
+                                change(
+                                    part.changes.entry(staff).or_default(),
+                                    at,
+                                    "key_signature",
+                                    quote(&format!("{tonic} {mode}")),
+                                    &location,
+                                )?;
+                            } else {
+                                warn(warnings, "Unsupported key signature", &location);
+                            }
+                        }
+                    }
+                    "backup" | "forward" => {
+                        let amount = duration(element, divisions)?;
+                        cursor = if element.has_tag_name("backup") {
+                            if amount > cursor {
+                                return Err("Backup crosses the start of the measure".into());
+                            }
+                            limited(cursor - amount)?
+                        } else {
+                            limited(cursor + amount)?
+                        };
+                        furthest = furthest.max(cursor);
+                        previous = None;
+                    }
+                    "note" => {
+                        if child(element, "grace").is_some() {
+                            warn(warnings, "Grace notes omitted", &location);
+                            previous = None;
+                            return Ok(());
+                        }
+                        let time = duration(element, divisions)?;
+                        let staff = value(element, "staff")
+                            .unwrap_or("1")
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("Invalid note staff")?;
+                        let voice = value(element, "voice").unwrap_or("1");
+                        let chord = child(element, "chord").is_some();
+                        let notes = part
+                            .staves
+                            .entry(staff)
+                            .or_default()
+                            .entry(voice.to_owned())
+                            .or_default();
+                        let pitch = if let Some(pitch) = child(element, "pitch") {
+                            Some(read_pitch(pitch)?)
+                        } else {
+                            if child(element, "rest").is_none() {
+                                warn(warnings, "Unpitched notes replaced by rests", &location);
+                            }
+                            None
+                        };
+                        let markings = note_markings(element, warnings, &location);
+                        if chord {
+                            let start = previous
+                                .filter(|&(s, v, _)| s == staff && v == voice)
+                                .map(|(_, _, at)| at)
+                                .ok_or("Chord has no preceding note in its voice")?;
+                            let last = notes
+                                .last_mut()
+                                .filter(|last| last.start == start && !last.pitches.is_empty())
+                                .ok_or("Chord has no pitched first note")?;
+                            if limited(start + time)? != last.end {
+                                return Err("Chord members have different durations".into());
+                            }
+                            if let Some(pitch) = pitch {
+                                last.pitches.push(pitch);
+                            }
+                            for marking in markings {
+                                if !last.markings.contains(&marking) {
+                                    last.markings.push(marking);
+                                }
+                            }
+                        } else {
+                            cursor = limited(cursor + time)?;
+                            furthest = furthest.max(cursor);
+                            previous = Some((staff, voice, at));
+                            notes.push(Event {
+                                start: at,
+                                end: limited(at + time)?,
+                                pitches: pitch.into_iter().collect(),
+                                markings,
+                            });
+                        }
+                    }
+                    "direction" => {
+                        let offset = value(element, "offset")
+                            .unwrap_or("0")
+                            .parse::<i32>()
+                            .map_err(|_| "Invalid direction offset")?;
+                        let mut position = at;
+                        if offset != 0 {
+                            let units = divisions
+                                .checked_mul(4)
+                                .filter(|n| *n > 0)
+                                .ok_or("Direction offset needs divisions")?;
+                            let distance = Time::new(offset.unsigned_abs(), units);
+                            if offset < 0 && distance > cursor {
+                                return Err("Direction extends before the measure".into());
+                            }
+                            position = limited(if offset < 0 {
+                                at - distance
+                            } else {
+                                at + distance
+                            })?;
+                        }
+                        read_direction(element, position, global, warnings, &location)?;
+                    }
+                    "barline" => {
+                        if child(element, "repeat").is_some() || child(element, "ending").is_some()
+                        {
+                            warn(
+                                warnings,
+                                "Repeat or ending kept in written order",
+                                &location,
+                            );
+                        }
+                    }
+                    "print" => {}
+                    name => warn(
+                        warnings,
+                        &format!("Unsupported element <{name}>"),
+                        &location,
+                    ),
+                }
+                Ok(())
+            })();
+            parsed.map_err(|error| format!("{location}: {error}"))?;
+        }
+        if measure.attribute("implicit") == Some("yes") && part.length == ZERO {
+            warn(
+                warnings,
+                "Partial opening measure duration retained with Carmen's bar numbering",
+                &location,
+            );
+        }
+        part.length = limited(part.length + furthest)?;
+        if part.length > Time::new(10_000, 1) {
+            return Err(format!(
+                "{location}: import exceeds the 10,000 whole-note duration limit"
+            ));
+        }
+        part.measures.push(part.length);
+    }
+    if part.staves.is_empty() {
+        part.staves
+            .entry(1)
+            .or_default()
+            .entry("1".into())
+            .or_default();
+    }
+    Ok(part)
+}
+
+fn read_pitch(node: Xml<'_>) -> Result<String> {
+    let step = value(node, "step")
+        .filter(|s| matches!(*s, "A" | "B" | "C" | "D" | "E" | "F" | "G"))
+        .ok_or("Invalid pitch step")?;
+    let octave = value(node, "octave")
+        .and_then(|text| text.parse::<i8>().ok())
+        .filter(|n| (0..=9).contains(n))
+        .ok_or("Carmen imports pitch octaves 0 through 9")?;
+    let accidental = match value(node, "alter").unwrap_or("0").parse::<f64>().ok() {
+        Some(-2.0) => -2, Some(-1.0) => -1, Some(0.0) => 0, Some(1.0) => 1, Some(2.0) => 2,
+        _ => return Err("Unsupported pitch alteration. Carmen imports natural, sharp, flat and double accidentals.".into()),
+    };
+    Pitch::from_note_name(&step.to_ascii_lowercase(), accidental, octave)
+        .map(|pitch| pitch.to_note_name())
+        .map_err(|error| error.to_string())
+}
+
+fn read_transposition(node: Xml<'_>) -> Result<(i32, i32)> {
+    let parse = |name, default| -> Result<i32> {
+        value(node, name).map_or(Ok(default), |raw| {
+            raw.parse::<i32>()
+                .ok()
+                .filter(|n| (-48..=48).contains(n))
+                .ok_or_else(|| format!("Invalid transposition {name}"))
+        })
+    };
+    let chromatic = parse("chromatic", 0)?;
+    let octaves = parse("octave-change", 0)?;
+    let absolute = chromatic.abs();
+    let steps = absolute / 12 * 7 + [0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 6][(absolute % 12) as usize];
+    let diatonic = parse("diatonic", chromatic.signum() * steps)?;
+    Ok((diatonic + octaves * 7, chromatic + octaves * 12))
+}
+
+fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<String> {
+    let mut markings = Vec::new();
+    for notation in note
+        .children()
+        .filter(|node| node.has_tag_name("notations"))
+    {
+        for marking in notation.children().filter(Node::is_element) {
+            let name = marking.tag_name().name();
+            match name {
+                "articulations" | "dynamics" => {
+                    for mark in marking.children().filter(Node::is_element) {
+                        let symbol = mark.tag_name().name();
+                        let supported = if name == "articulations" {
+                            Attribute::from_str(symbol).is_ok()
+                        } else {
+                            Dynamic::from_str(symbol).is_ok()
+                        };
+                        if supported {
+                            markings.push(symbol.to_owned());
+                        } else {
+                            warn(
+                                warnings,
+                                &format!("Unsupported marking <{symbol}>"),
+                                location,
+                            );
+                        }
+                    }
+                }
+                "tied" | "tuplet" => {}
+                _ => warn(
+                    warnings,
+                    &format!("Unsupported notation <{name}>"),
+                    location,
+                ),
+            }
+        }
+    }
+    for (field, message) in [
+        ("tie", "Tied notes rearticulated"),
+        ("cue", "Cue notes imported as regular notes"),
+        ("lyric", "Lyrics omitted"),
+    ] {
+        if child(note, field).is_some() {
+            warn(warnings, message, location);
+        }
+    }
+    markings
+}
+
+fn read_direction(
+    node: Xml<'_>,
+    at: Time,
+    global: &mut Changes,
+    warnings: &mut Warnings,
+    location: &str,
+) -> Result<()> {
+    let sound = child(node, "sound");
+    let tempo = sound
+        .and_then(|sound| sound.attribute("tempo"))
+        .and_then(|tempo| tempo.parse::<f64>().ok())
+        .filter(|tempo| tempo.is_finite() && *tempo > 0.0);
+    if let Some(tempo) = tempo {
+        change(global, at, "tempo", tempo.to_string(), location)?;
+    }
+    for direction in node
+        .children()
+        .filter(|node| node.has_tag_name("direction-type"))
+        .flat_map(|node| node.children().filter(Node::is_element))
+    {
+        let name = direction.tag_name().name();
+        match name {
+            "rehearsal" => {
+                if let Some(label) = direction
+                    .text()
+                    .map(str::trim)
+                    .filter(|label| !label.is_empty())
+                {
+                    global.insert((at, format!("rehearsal {}", quote(label))), String::new());
+                }
+            }
+            "metronome" if tempo.is_some() => {}
+            _ => warn(
+                warnings,
+                &format!("Unsupported direction <{name}>"),
+                location,
+            ),
+        }
+    }
+    Ok(())
+}
+
+fn event_line(events: &mut Vec<String>, mut duration: Time, body: &str) -> Result<()> {
+    if body == "~" {
+        while duration > Time::new(4, 1) {
+            events.push("4/1 ~".into());
+            duration = limited(duration - Time::new(4, 1))?;
+        }
+    }
+    if duration != ZERO {
+        if duration.denominator > 128 || duration > Time::new(4, 1) {
+            return Err(format!(
+                "Carmen cannot write the exact duration {duration} for {body}"
+            ));
+        }
+        events.push(format!(
+            "{}/{} {body}",
+            duration.numerator, duration.denominator
+        ));
+    }
+    Ok(())
+}
+
+fn write_staff(
+    out: &mut String,
+    voices: &mut Staff,
+    changes: Changes,
+    end: Time,
+    warnings: &mut Warnings,
+    location: &str,
+) -> Result<()> {
+    for events in voices.values_mut() {
+        events.sort_by_key(|event| event.start);
+    }
+    let mut boundaries = BTreeMap::<Time, Vec<String>>::new();
+    boundaries.entry(ZERO).or_default();
+    for ((at, name), argument) in changes {
+        if at >= end
+            || voices.values().any(|events| {
+                let i = events.partition_point(|event| event.start < at);
+                i > 0 && at < events[i - 1].end && !events[i - 1].pitches.is_empty()
+            })
+        {
+            warn(
+                warnings,
+                &format!("Setting @{name} inside a held note or beyond the music"),
+                location,
+            );
+            continue;
+        }
+        let command = if argument.is_empty() {
+            format!("@{name};")
+        } else {
+            format!("@{name} {argument};")
+        };
+        boundaries.entry(at).or_default().push(command);
+    }
+    let mut boundaries = boundaries.into_iter().chain([(end, Vec::new())]).peekable();
+    let mut cursors = vec![0; voices.len()];
+    while let Some((start, commands)) = boundaries.next() {
+        let Some((finish, _)) = boundaries.peek() else {
+            break;
+        };
+        for command in commands {
+            writeln!(out, "      {command}").unwrap();
+        }
+        let mut lines = Vec::new();
+        for ((_, events), index) in voices.iter().zip(&mut cursors) {
+            let mut lane = Vec::new();
+            let mut cursor = start;
+            while let Some(event) = events.get(*index).filter(|event| event.start < *finish) {
+                if event.pitches.is_empty() && event.markings.is_empty() {
+                    *index += 1;
+                    continue;
+                }
+                if event.start < cursor {
+                    return Err(format!(
+                        "{location}: overlapping events in one voice at {}",
+                        event.start
+                    ));
+                }
+                event_line(&mut lane, limited(event.start - cursor)?, "~")?;
+                let mut body = match event.pitches.as_slice() {
+                    [] => "~".into(),
+                    [pitch] => pitch.clone(),
+                    chord => format!("({})", chord.join(", ")),
+                };
+                for marking in &event.markings {
+                    write!(body, " {marking}").unwrap();
+                }
+                event_line(&mut lane, limited(event.end - event.start)?, &body)?;
+                cursor = event.end;
+                *index += 1;
+            }
+            if cursor > *finish {
+                return Err(format!(
+                    "{location}: a marked rest crosses a context change"
+                ));
+            }
+            event_line(&mut lane, limited(*finish - cursor)?, "~")?;
+            lines.push(lane);
+        }
+        if lines.len() == 1 {
+            for event in &lines[0] {
+                writeln!(out, "      {event};").unwrap();
+            }
+        } else {
+            out.push_str("      (\n");
+            for lane in lines {
+                writeln!(out, "        [{}],", lane.join(", ")).unwrap();
+            }
+            out.push_str("      );\n");
+        }
+    }
+    Ok(())
+}
+
+/// Import a plain UTF-8 score-partwise MusicXML document as editable Carmen source.
+///
+/// # Errors
+/// Reports malformed XML, unsupported timing or pitches, and invalid part data.
+pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
+    if xml.len() > 32 * 1024 * 1024 {
+        return Err("MusicXML exceeds the 32 MiB import limit".into());
+    }
+    let document = Document::parse_with_options(
+        xml,
+        ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 2_000_000,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| format!("MusicXML: {error}"))?;
+    let score = document.root_element();
+    if !score.has_tag_name("score-partwise") {
+        return Err("Use an uncompressed partwise MusicXML file".into());
+    }
+    let names = child(score, "part-list")
+        .ok_or("MusicXML has no part list")?
+        .children()
+        .filter_map(|part| part.attribute("id").zip(value(part, "part-name")))
+        .collect::<BTreeMap<_, _>>();
+    let title = value(score, "movement-title")
+        .or_else(|| child(score, "work").and_then(|work| value(work, "work-title")))
+        .unwrap_or("Imported Score");
+    let composer = child(score, "identification")
+        .and_then(|id| {
+            id.children().find(|node| {
+                node.has_tag_name("creator") && node.attribute("type") == Some("composer")
+            })
+        })
+        .and_then(|node| node.text());
+    let mut source = format!("score {} {{\n", quote(title));
+    if let Some(composer) = composer {
+        writeln!(source, "  @composer {};", quote(composer)).unwrap();
+    }
+    source.push_str("  timeline {\n");
+    let mut warnings = Warnings::new();
+    let mut global = Changes::new();
+    let mut parts = Vec::new();
+    for node in score.children().filter(|node| node.has_tag_name("part")) {
+        let name = node
+            .attribute("id")
+            .and_then(|id| names.get(id))
+            .ok_or("MusicXML part is missing its named part-list entry")?;
+        let part = read_part(node, name, &mut global, &mut warnings)?;
+        if let Some(first) = parts.first() {
+            let first: &Part = first;
+            if let Some(measure) = first
+                .measures
+                .iter()
+                .zip(&part.measures)
+                .position(|(a, b)| a != b)
+            {
+                return Err(format!("{name}: measure {} does not align with {}. Check for missing rests or an irregular bar.", measure + 1, first.name));
+            }
+            if first.measures.len() != part.measures.len() {
+                return Err(format!("{name}: measure count differs from {}", first.name));
+            }
+        }
+        parts.push(part);
+    }
+    let end = parts
+        .iter()
+        .map(|part| part.length)
+        .max()
+        .filter(|end| *end > ZERO)
+        .ok_or("MusicXML has no timed music")?;
+    for (index, part) in parts.iter_mut().enumerate() {
+        writeln!(source, "    part {} {{", quote(&part.name)).unwrap();
+        if let Some((diatonic, chromatic)) = part.transposition {
+            writeln!(
+                source,
+                "      @transpose_instrument ({diatonic}, {chromatic});"
+            )
+            .unwrap();
+        }
+        let shared = part.changes.remove(&0).unwrap_or_default();
+        for (staff_index, (staff, voices)) in part.staves.iter_mut().enumerate() {
+            writeln!(source, "      staff {staff} {{").unwrap();
+            let mut changes = shared.clone();
+            changes.extend(part.changes.remove(staff).unwrap_or_default());
+            if index == 0 && staff_index == 0 {
+                changes.append(&mut global);
+            }
+            write_staff(&mut source, voices, changes, end, &mut warnings, &part.name)?;
+            source.push_str("      };\n");
+        }
+        source.push_str("    };\n");
+    }
+    source.push_str("  };\n};\n");
+    crate::run(&source)
+        .map_err(|error| format!("Generated Carmen score could not be evaluated: {error}"))?;
+    Ok(MusicXmlImport {
+        source,
+        warnings: warnings
+            .into_iter()
+            .map(|(message, (count, first))| format!("{message} ({count}, first in {first})"))
+            .collect(),
+    })
+}

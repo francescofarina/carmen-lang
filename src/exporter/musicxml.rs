@@ -425,7 +425,13 @@ fn clef_element(staff: usize, clef: Clef) -> String {
     format!("<clef number=\"{staff}\"><sign>{sign}</sign><line>{line}</line></clef>")
 }
 
-fn write_initial_context(out: &mut String, staves: &[Staff], measure: &Measure, grid: u32) {
+fn write_initial_context(
+    out: &mut String,
+    staves: &[Staff],
+    measure: &Measure,
+    grid: u32,
+    transposition: Option<(i8, i8)>,
+) {
     let mut initial = String::new();
     if measure.start == ZERO {
         write!(initial, "<divisions>{}</divisions>", grid / 4).unwrap();
@@ -449,6 +455,9 @@ fn write_initial_context(out: &mut String, staves: &[Staff], measure: &Measure, 
         if let Some(&clef) = staff.clefs.get(&measure.start) {
             initial.push_str(&clef_element(index + 1, clef));
         }
+    }
+    if let Some((diatonic, chromatic)) = transposition.filter(|_| measure.start == ZERO) {
+        write!(initial, "<transpose><diatonic>{diatonic}</diatonic><chromatic>{chromatic}</chromatic></transpose>").unwrap();
     }
     if !initial.is_empty() {
         writeln!(out, "<attributes>{initial}</attributes>").unwrap();
@@ -565,7 +574,11 @@ impl MusicXmlExporter {
                     .clone()
                     .or_else(|| part.instrument.clone())
                     .unwrap_or_else(|| format!("Part {}", index + 1));
-                Ok((escape(&name), staves(part, &global, &name, &mut grid)?))
+                Ok((
+                    escape(&name),
+                    staves(part, &global, &name, &mut grid)?,
+                    part.instrument_transposition(),
+                ))
             })
             .collect::<Result<_>>()?;
         let metadata = |key| {
@@ -597,7 +610,7 @@ impl MusicXmlExporter {
             .unwrap();
         }
         out.push_str("<part-list>\n");
-        for (index, (name, _)) in parts.iter().enumerate() {
+        for (index, (name, _, _)) in parts.iter().enumerate() {
             writeln!(
                 out,
                 "<score-part id=\"P{}\"><part-name>{name}</part-name></score-part>",
@@ -606,12 +619,12 @@ impl MusicXmlExporter {
             .unwrap();
         }
         out.push_str("</part-list>\n");
-        for (index, (_, staves)) in parts.iter().enumerate() {
+        for (index, (_, staves, transposition)) in parts.iter().enumerate() {
             writeln!(out, "<part id=\"P{}\">", index + 1).unwrap();
             for (bar_index, bar) in measures.iter().enumerate() {
                 let implicit = if bar.partial { " implicit=\"yes\"" } else { "" };
                 writeln!(out, "<measure number=\"{}\"{implicit}>", bar_index + 1).unwrap();
-                write_initial_context(&mut out, staves, bar, grid);
+                write_initial_context(&mut out, staves, bar, grid, *transposition);
                 if index == 0 {
                     for (&at, labels) in rehearsal.range(bar.start..bar.end) {
                         for label in labels {

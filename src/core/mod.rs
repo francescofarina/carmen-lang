@@ -726,6 +726,7 @@ pub enum MetadataKey {
     Offset,
     Rehearsal,
     Player,
+    TransposeInstrument,
 }
 
 impl std::fmt::Display for MetadataKey {
@@ -743,6 +744,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Offset => write!(f, "offset"),
             MetadataKey::Rehearsal => write!(f, "rehearsal"),
             MetadataKey::Player => write!(f, "player"),
+            MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
         }
     }
 }
@@ -750,6 +752,7 @@ impl std::fmt::Display for MetadataKey {
 /// Values for musical metadata, supporting various data types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MetadataValue {
+    InstrumentTransposition(i8, i8),
     String(String),
     Number(f64),
     TimeSignature(u32, u32),
@@ -760,6 +763,9 @@ pub enum MetadataValue {
 impl std::fmt::Display for MetadataValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            MetadataValue::InstrumentTransposition(diatonic, chromatic) => {
+                write!(f, "({diatonic}, {chromatic})")
+            }
             MetadataValue::String(s) => write!(f, "\"{s}\""),
             MetadataValue::Number(n) => write!(f, "{n}"),
             MetadataValue::TimeSignature(num, den) => write!(f, "{num}/{den}"),
@@ -908,6 +914,19 @@ impl Default for Part {
 }
 
 impl Part {
+    /// Written-to-sounding offset in diatonic steps and chromatic semitones.
+    pub fn instrument_transposition(&self) -> Option<(i8, i8)> {
+        self.context_changes
+            .iter()
+            .rev()
+            .find_map(|change| match (&change.key, &change.value) {
+                (
+                    MetadataKey::TransposeInstrument,
+                    MetadataValue::InstrumentTransposition(diatonic, chromatic),
+                ) => Some((*diatonic, *chromatic)),
+                _ => None,
+            })
+    }
     pub fn new(name: Option<String>) -> Self {
         Self {
             name,

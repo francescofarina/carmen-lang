@@ -18,4 +18,5 @@ name = "carmen_lang"
 path = "src/lib.rs"
 
 [dependencies]
+roxmltree = "0.21.1"
 rustyline = "16.0.0"
