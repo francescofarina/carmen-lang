@@ -1,0 +1,31 @@
+include "Material/Sections.carmen";
+
+score "Return" {
+    @composer "Carmen";
+    @tempo 96;
+    @time_signature 4/4;
+
+    movement "Return" {
+        timeline {
+            // The first player sets the shared meter and tempo at bar 97.
+            part "Player 1" {
+                opening_section;
+                @time_signature 3/4;
+                @tempo 84;
+                closing_section;
+            };
+
+            part "Player 2" { full_part; };
+            part "Player 3" { full_part; };
+            part "Player 4" { full_part; };
+            part "Player 5" { full_part; };
+            part "Player 6" { full_part; };
+            part "Player 7" { full_part; };
+            part "Player 8" { full_part; };
+            part "Player 9" { full_part; };
+            part "Player 10" { full_part; };
+            part "Player 11" { full_part; };
+            part "Player 12" { full_part; };
+        };
+    };
+};
