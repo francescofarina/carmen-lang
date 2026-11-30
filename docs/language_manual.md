@@ -652,6 +652,10 @@ the form in its entry file. It includes a section file that in turn includes
 the phrase definitions. Run `carmen examples/return-project/Return.carmen`
 from the repository to try it.
 
+Carmen Studio's **Project Files** sidebar can display those links in include
+order or show the physical folders. **Run Score** reads unsaved edits in
+included files, and **Save** writes them to the project.
+
 ### REPL
 
 If you run `carmen` without any arguments, it will start an interactive REPL session. This is a great way to experiment with the language, test musical ideas, or quickly evaluate expressions.

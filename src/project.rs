@@ -35,6 +35,21 @@ struct SourceFile {
     text: String,
 }
 
+/// One source file in a project's include graph.
+#[derive(Debug)]
+pub struct ProjectOutlineFile {
+    pub path: PathBuf,
+    pub includes: Vec<ProjectOutlineInclude>,
+    pub issue: Option<ProjectError>,
+}
+
+/// One include as written in its containing file, with a resolved target or diagnostic.
+#[derive(Debug)]
+pub struct ProjectOutlineInclude {
+    pub reference: PathBuf,
+    pub target: Result<PathBuf, ProjectError>,
+}
+
 /// A deterministic source snapshot with a mapping back to the entry and included files.
 pub struct ProjectSource {
     pub source: String,
@@ -65,39 +80,54 @@ impl ProjectSource {
     /// # Errors
     /// Reports I/O errors and invalid local include directives.
     pub fn expand(entry: &Path, source: String) -> Result<Self, ProjectError> {
-        let expanded = Self {
+        Self::expand_with_drafts(entry, source, &HashMap::new())
+    }
+
+    /// Expand an entry with unsaved text for canonically named included files.
+    /// Paths still resolve against the on-disk project and obey the usual include rules.
+    ///
+    /// # Errors
+    /// Reports invalid paths, include syntax and cycles.
+    pub fn expand_with_drafts(
+        entry: &Path,
+        source: String,
+        drafts: &HashMap<PathBuf, String>,
+    ) -> Result<Self, ProjectError> {
+        if !source.contains("include") {
+            let mut project = Self::entry(entry, source);
+            project.source = project.files[0].text.clone();
+            return Ok(project);
+        }
+        let mut loader = Loader::new(entry, source, drafts)?;
+        loader.file(0)?;
+        Ok(loader.expanded)
+    }
+
+    /// Discover nested includes without evaluating music. Missing or invalid links
+    /// are retained so the other files can still be browsed.
+    ///
+    /// # Errors
+    /// Reports an invalid entry path or root folder.
+    pub fn outline(
+        entry: &Path,
+        source: String,
+        drafts: &HashMap<PathBuf, String>,
+    ) -> Result<Vec<ProjectOutlineFile>, ProjectError> {
+        let mut loader = Loader::new(entry, source, drafts)?;
+        let mut files = BTreeMap::new();
+        loader.outline_file(0, &mut files);
+        Ok(files.into_values().collect())
+    }
+
+    fn entry(entry: &Path, text: String) -> Self {
+        Self {
             source: String::new(),
             files: vec![SourceFile {
                 path: entry.into(),
-                text: source,
+                text,
             }],
             lines: Vec::new(),
-        };
-        if !expanded.files[0].text.contains("include") {
-            return Ok(Self {
-                source: expanded.files[0].text.clone(),
-                ..expanded
-            });
         }
-        let parent = entry
-            .parent()
-            .filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let root = parent
-            .canonicalize()
-            .map_err(|error| problem(entry, start(), error.to_string()))?;
-        let name = entry
-            .file_name()
-            .ok_or_else(|| problem(entry, start(), "Expected an entry filename".into()))?;
-        let identity = entry.canonicalize().unwrap_or_else(|_| root.join(name));
-        let mut loader = Loader {
-            root,
-            active: Vec::new(),
-            files: HashMap::from([(identity, 0)]),
-            expanded,
-        };
-        loader.file(0)?;
-        Ok(loader.expanded)
     }
 
     pub fn diagnose(&self, mut error: CarmenError) -> ProjectDiagnostic<'_> {
@@ -120,14 +150,71 @@ impl ProjectSource {
     }
 }
 
-struct Loader {
+struct Loader<'a> {
     root: PathBuf,
     active: Vec<usize>,
     files: HashMap<PathBuf, usize>,
+    drafts: &'a HashMap<PathBuf, String>,
+    loaded_bytes: usize,
     expanded: ProjectSource,
 }
 
-impl Loader {
+impl<'a> Loader<'a> {
+    fn new(
+        entry: &Path,
+        source: String,
+        drafts: &'a HashMap<PathBuf, String>,
+    ) -> Result<Self, ProjectError> {
+        let loaded_bytes = source.len();
+        let parent = entry
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let root = parent
+            .canonicalize()
+            .map_err(|error| problem(entry, start(), error.to_string()))?;
+        let name = entry
+            .file_name()
+            .ok_or_else(|| problem(entry, start(), "Expected an entry filename".into()))?;
+        let identity = entry.canonicalize().unwrap_or_else(|_| root.join(name));
+        Ok(Self {
+            root,
+            active: Vec::new(),
+            files: HashMap::from([(identity, 0)]),
+            drafts,
+            loaded_bytes,
+            expanded: ProjectSource::entry(entry, source),
+        })
+    }
+
+    fn outline_file(&mut self, index: usize, files: &mut BTreeMap<usize, ProjectOutlineFile>) {
+        if files.contains_key(&index) {
+            return;
+        }
+        let source = &self.expanded.files[index];
+        let mut file = ProjectOutlineFile {
+            path: source.path.clone(),
+            includes: Vec::new(),
+            issue: None,
+        };
+        self.active.push(index);
+        match directives(&file.path, &source.text) {
+            Ok(includes) => {
+                for (reference, span) in includes.into_values() {
+                    let target = self.dependency(&file.path, &reference, span).map(|child| {
+                        self.outline_file(child, files);
+                        self.expanded.files[child].path.clone()
+                    });
+                    file.includes
+                        .push(ProjectOutlineInclude { reference, target });
+                }
+            }
+            Err(issue) => file.issue = Some(issue),
+        }
+        self.active.pop();
+        files.insert(index, file);
+    }
+
     fn file(&mut self, index: usize) -> Result<(), ProjectError> {
         self.active.push(index);
         let text = self.expanded.files[index].text.clone();
@@ -208,13 +295,30 @@ impl Loader {
             }
             return Ok(index);
         }
-        let text = fs::read_to_string(&path).map_err(|error| {
+        let unreadable = |error: std::io::Error| {
             problem(
                 from,
                 span,
                 format!("Cannot include '{}': {error}", relative.display()),
             )
-        })?;
+        };
+        let metadata = fs::metadata(&path).map_err(unreadable)?;
+        if !metadata.is_file() {
+            return Err(problem(from, span, "Include a regular source file".into()));
+        }
+        let exceeds_limit = || problem(from, span, "Project source exceeds 16 MiB".into());
+        let text = if let Some(draft) = self.drafts.get(&path) {
+            draft.clone()
+        } else {
+            if metadata.len() > MAX_EXPANDED_BYTES.saturating_sub(self.loaded_bytes) as u64 {
+                return Err(exceeds_limit());
+            }
+            fs::read_to_string(&path).map_err(unreadable)?
+        };
+        self.loaded_bytes += text.len();
+        if self.loaded_bytes > MAX_EXPANDED_BYTES {
+            return Err(exceeds_limit());
+        }
         let index = self.expanded.files.len();
         self.expanded.files.push(SourceFile {
             path: path.clone(),
@@ -293,6 +397,41 @@ fn problem(path: &Path, span: Span, message: String) -> ProjectError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_keeps_nested_links_and_reports_missing_and_cyclic_sources() {
+        let entry =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/return-project/Return.carmen");
+        let sections = entry
+            .with_file_name("Material")
+            .join("Sections.carmen")
+            .canonicalize()
+            .unwrap();
+        let phrases = sections.with_file_name("Phrases.carmen");
+        let source = fs::read_to_string(&entry).unwrap();
+        let draft = fs::read_to_string(&phrases).unwrap().replace("b#4", "b4");
+        let drafts = HashMap::from([(phrases.clone(), draft)]);
+        let project = ProjectSource::expand_with_drafts(&entry, source.clone(), &drafts).unwrap();
+        assert!(project.source.contains("[b4, d4, g4]"));
+        assert!(fs::read_to_string(&phrases).unwrap().contains("b#4"));
+        let files = ProjectSource::outline(
+            &entry,
+            source.clone() + "\ninclude \"Missing.carmen\";\n",
+            &drafts,
+        )
+        .unwrap();
+        assert_eq!(files[0].includes[0].target.as_ref().unwrap(), &sections);
+        assert!(files[0].includes[1].target.is_err());
+        assert_eq!(files[1].includes[0].target.as_ref().unwrap(), &phrases);
+        let cycle = HashMap::from([(sections, "include \"../Return.carmen\";".into())]);
+        let files = ProjectSource::outline(&entry, source, &cycle).unwrap();
+        assert!(files[1].includes[0]
+            .target
+            .as_ref()
+            .unwrap_err()
+            .to_string()
+            .contains("cycle"));
+    }
 
     #[test]
     fn relative_dependencies_retain_locations_and_reject_cycles_and_escape() {
