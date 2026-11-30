@@ -578,7 +578,7 @@ This will run the script and print any output to the console.
 Use a top-level `include` statement on its own line to share material across
 score files. The included definitions are visible from that point in the score.
 
-```carmen
+```carmen project
 include "material/theme.carmen";
 
 score "Variations" {
