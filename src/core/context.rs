@@ -1,4 +1,7 @@
-use super::{ContextChange, MetadataKey, MetadataValue, Timeline};
+use super::{
+    ContextChange, EventContent, MetadataKey, MetadataValue, MusicalEvent, Pitch, PitchOverride,
+    Timeline,
+};
 use crate::common::fraction::Fraction;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use std::collections::BTreeMap;
@@ -6,6 +9,93 @@ use std::ops::Bound;
 
 pub(crate) type MeterMap = BTreeMap<Fraction, (u32, u32)>;
 pub(crate) type RehearsalMarks = BTreeMap<Fraction, Vec<String>>;
+
+pub(crate) fn apply_pitch_overrides(timeline: &mut Timeline, span: Span) -> Result<()> {
+    let overrides: Vec<_> = timeline
+        .context_changes
+        .iter()
+        .filter_map(|change| match &change.value {
+            MetadataValue::PitchOverride(edit) => Some(edit.clone()),
+            _ => None,
+        })
+        .collect();
+    if overrides.is_empty() {
+        return Ok(());
+    }
+    let marks = rehearsal_marks(timeline, &timeline.context_changes)?;
+    for edit in overrides {
+        let unresolved = |reason| {
+            ErrorSource::Music(format!(
+            "Pitch override for {} in {} at {} is {reason}. Update the target or remove the override.",
+            edit.player, edit.section, edit.offset
+        )).with_span(span)
+        };
+        let (&start, _) = marks
+            .iter()
+            .find(|(_, labels)| labels.contains(&edit.section))
+            .ok_or_else(|| unresolved("missing its rehearsal mark"))?;
+        let target = (start + edit.offset).checked(span)?;
+        let end = marks
+            .range((Bound::Excluded(start), Bound::Unbounded))
+            .next()
+            .map_or_else(|| timeline.total_duration(), |(&next, _)| next);
+        if target >= end {
+            return Err(unresolved("past the end of the section"));
+        }
+        let mut parts = timeline
+            .parts
+            .iter_mut()
+            .filter(|part| part.player_id().or(part.name.as_deref()) == Some(&edit.player));
+        let part = parts
+            .next()
+            .ok_or_else(|| unresolved("missing its player"))?;
+        if parts.next().is_some() {
+            return Err(unresolved("ambiguous across player parts"));
+        }
+        let mut count = replace_pitch(&mut part.events, part.offset, target, &edit, span)?;
+        for voice in part.staves.iter_mut().flat_map(|staff| &mut staff.voices) {
+            count += replace_pitch(&mut voice.events, part.offset, target, &edit, span)?;
+        }
+        match count {
+            1 => {}
+            0 => return Err(unresolved("missing its written pitch")),
+            _ => return Err(unresolved("ambiguous across matching notes")),
+        }
+    }
+    Ok(())
+}
+
+fn replace_pitch(
+    events: &mut [MusicalEvent],
+    offset: Fraction,
+    at: Fraction,
+    edit: &PitchOverride,
+    span: Span,
+) -> Result<usize> {
+    let mut count = 0;
+    let replace = |pitch: &mut Pitch| {
+        if pitch.written() == edit.from.written() {
+            *pitch = edit.to;
+            1
+        } else {
+            0
+        }
+    };
+    for event in events {
+        let start = (offset + event.offset).checked(span)?;
+        match &mut event.content {
+            EventContent::Sequence(inner) if start <= at => {
+                count += replace_pitch(inner, start, at, edit, span)?
+            }
+            EventContent::Note(pitch) if start == at => count += replace(pitch),
+            EventContent::Chord(chord) if start == at => {
+                count += chord.pitches.iter_mut().map(replace).sum::<usize>()
+            }
+            _ => {}
+        }
+    }
+    Ok(count)
+}
 
 pub(crate) fn rehearsal_marks(
     timeline: &Timeline,

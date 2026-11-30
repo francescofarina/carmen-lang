@@ -3,12 +3,12 @@
 use crate::common::fraction::Fraction;
 use crate::core::{
     context::{measures, rehearsal_marks, timeline_settings, MeterMap},
-    Chord, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent, NoteSource,
-    Part, Pitch, Score, Timeline,
+    Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent,
+    NoteSource, Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
 use crate::interpreter::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Range, RangeInclusive};
 
 const ZERO: Fraction = Fraction {
@@ -27,6 +27,7 @@ pub struct PerformanceTrack {
     pub name: String,
     pub channel: Option<u8>,
     pub notes: Vec<PerformanceNote>,
+    pub programs: BTreeMap<Fraction, u8>,
 }
 
 pub struct PerformanceNote {
@@ -45,6 +46,7 @@ pub struct PerformanceMovement {
     pub tracks: Range<usize>,
     /// Named form locations in whole notes from the start of this movement.
     pub rehearsal_marks: BTreeMap<Fraction, Vec<String>>,
+    pub cue: Option<Cue>,
     meter: MeterMap,
 }
 
@@ -98,6 +100,7 @@ impl Performance {
             meters: BTreeMap::new(),
         };
         let mut movements = Vec::new();
+        let mut cue_ids = BTreeSet::new();
         for (timeline, movement) in score.timelines() {
             let offset = output.length;
             let first_track = output.tracks.len();
@@ -148,6 +151,11 @@ impl Performance {
                         .unwrap_or_else(|| format!("Part {}", index + 1)),
                     channel: part.channel,
                     notes: Vec::new(),
+                    programs: part
+                        .midi_program()
+                        .into_iter()
+                        .map(|program| (offset, program - 1))
+                        .collect(),
                 };
                 let start = (offset + part.offset).checked(span())?;
                 let transposition = part
@@ -186,11 +194,27 @@ impl Performance {
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| "Score".into())
             };
+            let cue = ctx
+                .iter()
+                .rev()
+                .find_map(|change| match (&change.key, &change.value) {
+                    (MetadataKey::Cue, MetadataValue::Cue(cue)) => Some(cue.clone()),
+                    _ => None,
+                });
+            if let Some(cue) = &cue {
+                if !cue_ids.insert(cue.id.clone()) {
+                    return Err(invalid(format!(
+                        "Cue '{}' identifies more than one movement",
+                        cue.id
+                    )));
+                }
+            }
             movements.push(PerformanceMovement {
                 name,
                 range: offset..output.length,
                 tracks: first_track..output.tracks.len(),
                 rehearsal_marks: rehearsal_marks(timeline, &ctx)?,
+                cue,
                 meter: meters,
             });
         }

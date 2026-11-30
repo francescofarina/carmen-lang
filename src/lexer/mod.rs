@@ -417,9 +417,11 @@ impl Lexer {
 
     /// Determines if a string represents a valid musical attribute/articulation.
     ///
-    /// Currently supports: `staccato`, `legato`, `accent`, `tenuto`
     fn is_attribute(&self, text: &str) -> bool {
-        matches!(text, "staccato" | "legato" | "accent" | "tenuto")
+        matches!(
+            text,
+            "staccato" | "legato" | "accent" | "tenuto" | "slur_start" | "slur_end"
+        )
     }
 
     fn next_token(&mut self) -> Result<Token> {

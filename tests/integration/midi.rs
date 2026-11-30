@@ -9,6 +9,8 @@ pub(super) struct Midi {
     pub meters: Vec<(Fraction, u8, u16)>,
     pub track_names: Vec<String>,
     pub track_ends: Vec<Fraction>,
+    pub programs: Vec<(Fraction, u8, u8)>,
+    pub smpte: Option<[u8; 5]>,
 }
 
 impl Midi {
@@ -60,6 +62,9 @@ impl Midi {
                         (0x58, &[numerator, exponent, _, _]) => {
                             self.meters.push((time, numerator, 1 << exponent))
                         }
+                        (0x54, &[h, m, s, f, subframe]) => {
+                            self.smpte = Some([h, m, s, f, subframe])
+                        }
                         _ => {}
                     }
                 }
@@ -71,6 +76,9 @@ impl Midi {
                     running_status = status;
                     let message = status & 0xf0;
                     let [pitch] = read(&mut track);
+                    if message == 0xc0 {
+                        self.programs.push((time, status & 0xf, pitch));
+                    }
                     if matches!(message, 0xc0 | 0xd0) {
                         continue;
                     }

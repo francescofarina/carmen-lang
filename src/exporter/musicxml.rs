@@ -393,17 +393,20 @@ fn write_piece(
             if bracket.1 {
                 out.push_str("<tuplet type=\"stop\"/>");
             }
-            if let Some(event) = marking.filter(|event| !event.attributes.is_empty()) {
-                out.push_str("<articulations>");
+            if let Some(event) = marking {
+                let mut articulations = String::new();
                 for attr in &event.attributes {
-                    let tag = match attr {
-                        Attribute::Staccato => "staccato",
-                        Attribute::Accent => "accent",
-                        Attribute::Tenuto => "tenuto",
-                    };
-                    write!(out, "<{tag}/>").unwrap();
+                    match attr {
+                        Attribute::Staccato => articulations.push_str("<staccato/>"),
+                        Attribute::Accent => articulations.push_str("<accent/>"),
+                        Attribute::Tenuto => articulations.push_str("<tenuto/>"),
+                        Attribute::SlurStart => out.push_str("<slur type=\"start\"/>"),
+                        Attribute::SlurEnd => out.push_str("<slur type=\"stop\"/>"),
+                    }
                 }
-                out.push_str("</articulations>");
+                if !articulations.is_empty() {
+                    write!(out, "<articulations>{articulations}</articulations>").unwrap();
+                }
             }
         }
         out.push_str("</notations></note>\n");

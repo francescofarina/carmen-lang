@@ -51,7 +51,7 @@ fn musicxml_import_round_trips_written_and_sounding_transposing_parts() {
 
     let Value::Score(original) = run(r#"
         score "Clarinet study" { timeline {
-            part "Clarinet" { @transpose_instrument (-1, -2); @clef "treble"; 1/4 b#4; 1/4 ~; 1/2 (d5, g5); };
+            part "Clarinet" { @transpose_instrument (-1, -2); @clef "treble"; 1/4 b#4 slur_start; 1/4 ~; 1/2 (d5, g5) slur_end; };
             part "Cello" { @clef "bass"; 1/1 c3; };
         }; };
     "#).unwrap() else { panic!("Expected score") };
@@ -59,9 +59,11 @@ fn musicxml_import_round_trips_written_and_sounding_transposing_parts() {
     MusicXmlExporter.export(&original, &mut xml).unwrap();
     let xml = String::from_utf8(xml).unwrap();
     assert!(xml.contains("<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>"));
+    assert!(xml.contains("<slur type=\"start\"/>") && xml.contains("<slur type=\"stop\"/>"));
     let imported = import_musicxml(&xml).unwrap();
     assert!(imported.warnings.is_empty());
     assert!(imported.source.contains("1/4 b#4"));
+    assert!(imported.source.contains("slur_start") && imported.source.contains("slur_end"));
     let Value::Score(round_trip) = run(&imported.source).unwrap() else {
         panic!("Expected score")
     };
@@ -77,6 +79,123 @@ fn musicxml_import_round_trips_written_and_sounding_transposing_parts() {
     assert!(String::from_utf8(engraving)
         .unwrap()
         .contains("\\transposition bes"));
+}
+
+#[test]
+fn form_comparison_matches_sections_after_earlier_insertions_and_reordering() {
+    use carmen_lang::analysis::FormChangeKind;
+    let original = r#"score "Sketch" {
+        movement "I" { timeline { part "Winds" { 1/1 c4; }; }; };
+        movement "II" { timeline { part "Winds" { 1/1 f4; @rehearsal "Return"; 1/1 g4; }; }; };
+    };"#;
+    let shifted = r#"score "Sketch" {
+        movement "II" { timeline { part "Winds" { 1/1 d4; 1/1 f4; @rehearsal "Return"; 1/1 g4; }; }; };
+        movement "I" { timeline { part "Winds" { 1/1 e4; }; }; };
+    };"#;
+    let compare = |source| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected score")
+        };
+        ScoreAnalysis::from_score(&score).unwrap()
+    };
+    let changes = compare(original).changed_form(&compare(shifted));
+    let section = changes
+        .iter()
+        .find(|change| change.section.as_deref() == Some("Return"))
+        .unwrap();
+    assert_eq!(
+        section.kind,
+        FormChangeKind::Edited {
+            position: true,
+            music: false
+        }
+    );
+    let first = changes
+        .iter()
+        .find(|change| change.movement == "I")
+        .unwrap();
+    assert_eq!(
+        first.kind,
+        FormChangeKind::Edited {
+            position: true,
+            music: true
+        }
+    );
+}
+
+#[test]
+fn cue_midi_carries_the_smpte_origin_and_program_changes_follow_the_player() {
+    let Value::Score(score) = run(r#"
+        score "Picture" {
+            movement "First" { @cue ("M01", "v02", "01:02:03:04", 25, "Reel.mov");
+                timeline { part "Flute" { @channel 3; @midi_program 74; 1/1 c4; }; }; };
+            movement "Second" { timeline { part "Flute" { @channel 3; @midi_program 73; 1/1 d4; }; }; };
+        };
+    "#).unwrap() else { panic!("Expected score") };
+    let mut midi = Vec::new();
+    MidiExporter.export(&score, &mut midi).unwrap();
+    let whole = Midi::parse(&midi);
+    assert_eq!(
+        whole.programs,
+        [(Fraction::new(0, 1), 2, 73), (Fraction::new(1, 1), 2, 72)]
+    );
+    assert!(whole.smpte.is_none());
+    let mut midi = Vec::new();
+    MidiExporter
+        .export(&score.movement_score(1).unwrap(), &mut midi)
+        .unwrap();
+    assert_eq!(Midi::parse(&midi).smpte, Some([0x21, 2, 3, 4, 0]));
+}
+
+#[test]
+fn pitch_override_follows_rehearsal_label_and_reports_a_missing_target() {
+    let original = r#"
+        let ending = 1/4 g4;
+        score "Rehearsal" { timeline {
+            @replace_pitch ("Lead", "Coda", 0, g4, eb4);
+            part "Clarinet" { @player "Lead"; 1/1 c4; @rehearsal "Coda"; ending; };
+        }; };
+    "#;
+    let performance = |source: &str| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected score")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let written =
+        |performance: &Performance| performance.tracks[0].notes.last().unwrap().pitch.written();
+    assert_eq!(written(&performance(original)), ('e', -1, 4));
+    let inserted = original.replace("1/1 c4;", "1/1 c4; 1/1 b4;");
+    assert_eq!(written(&performance(&inserted)), ('e', -1, 4));
+    assert!(
+        run(&inserted.replace("let ending = 1/4 g4", "let ending = 1/4 a4"))
+            .unwrap_err()
+            .to_string()
+            .contains("missing its written pitch")
+    );
+}
+
+#[test]
+fn printable_player_part_keeps_the_conductor_clock_and_tacet_bars() {
+    let Value::Score(score) = run(r#"
+        score "Parts" { timeline {
+            part "Piano" { 1/1 c4; @tempo 72; @rehearsal "Coda"; @time_signature 3/4; 3/4 g4; };
+            part "Violin" { 1/4 e4; };
+        }; };
+    "#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let player = score.player_part(1, 2).unwrap();
+    let (performance, movements) = Performance::from_score_with_movements(&player).unwrap();
+    assert_eq!(performance.length, Fraction::new(7, 4));
+    assert_eq!(performance.tracks.len(), 1);
+    assert_eq!(performance.tracks[0].name, "Violin");
+    assert_eq!(performance.tracks[0].notes.len(), 1);
+    let coda = Fraction::new(1, 1);
+    assert_eq!(performance.tempos[&coda], 833_333);
+    assert_eq!(performance.meters[&coda], (3, 4));
+    assert_eq!(movements[0].rehearsal_marks[&coda], ["Coda"]);
 }
 
 #[test]

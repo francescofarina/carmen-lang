@@ -451,6 +451,17 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                     }
                 }
                 "tied" | "tuplet" => {}
+                "slur"
+                    if marking
+                        .attribute("number")
+                        .is_none_or(|number| number == "1") =>
+                {
+                    match marking.attribute("type") {
+                        Some("start") => markings.push("slur_start".into()),
+                        Some("stop") => markings.push("slur_end".into()),
+                        _ => warn(warnings, "Unsupported slur continuation", location),
+                    }
+                }
                 _ => warn(
                     warnings,
                     &format!("Unsupported notation <{name}>"),
