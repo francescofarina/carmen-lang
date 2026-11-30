@@ -172,6 +172,11 @@ let violins = part "Violins" {
 
 Parts can set the printed instrument name and delay their entry by an offset in whole notes. MIDI channels from 1 to 16 are recorded in the score model. LilyPond assigns its own MIDI channels when it renders the score.
 
+In whole-score MIDI, a part with the same unique name in several movements
+becomes one track. Set `@player "Wind 1";` inside the part to give it a stable
+track name even when its visible name changes, for example from flute to
+piccolo. Use the same `@player` ID and `@channel` when that player returns.
+
 ```carmen
 // Offset by a whole note, instrument name, and MIDI channel
 let violins = part "Violins" {
@@ -184,6 +189,11 @@ let violins = part "Violins" {
 ```
 
 Parts can also include context settings and changes. A tempo or key change takes effect at the current position in the part's direct note sequence. Inside a staff, the position advances after each musical statement. With only simultaneous staves, declare shared starting settings at the part level and later changes inside a staff.
+
+Place `@rehearsal "Development";` at the start of a named section, at the
+current position in a part or staff. Labels are unique within a movement.
+MusicXML and LilyPond carry the mark, and Studio links to the section in its
+form outline.
 
 ```carmen
 let violins = part "Violins" {

@@ -2,7 +2,7 @@
 
 use crate::common::fraction::Fraction;
 use crate::core::{
-    context::{measures, timeline_settings, MeterMap},
+    context::{measures, rehearsal_marks, timeline_settings, MeterMap},
     Chord, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent, NoteSource,
     Part, Pitch, Score, Timeline,
 };
@@ -43,6 +43,8 @@ pub struct PerformanceMovement {
     pub name: String,
     pub range: Range<Fraction>,
     pub tracks: Range<usize>,
+    /// Named form locations in whole notes from the start of this movement.
+    pub rehearsal_marks: BTreeMap<Fraction, Vec<String>>,
     meter: MeterMap,
 }
 
@@ -173,6 +175,7 @@ impl Performance {
                 name,
                 range: offset..output.length,
                 tracks: first_track..output.tracks.len(),
+                rehearsal_marks: rehearsal_marks(timeline, &ctx)?,
                 meter: meters,
             });
         }

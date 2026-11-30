@@ -1,10 +1,53 @@
-use super::{ContextChange, Timeline};
+use super::{ContextChange, MetadataKey, MetadataValue, Timeline};
 use crate::common::fraction::Fraction;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use std::collections::BTreeMap;
 use std::ops::Bound;
 
 pub(crate) type MeterMap = BTreeMap<Fraction, (u32, u32)>;
+pub(crate) type RehearsalMarks = BTreeMap<Fraction, Vec<String>>;
+
+pub(crate) fn rehearsal_marks(
+    timeline: &Timeline,
+    context: &[ContextChange],
+) -> Result<RehearsalMarks> {
+    let zero = Fraction::new(0, 1);
+    let span = Span::single(Position::start());
+    let length = timeline.total_duration().checked(span)?;
+    let mut labels = BTreeMap::new();
+    let mut marks = RehearsalMarks::new();
+    let mut add = |changes: &[ContextChange], offset: Fraction| -> Result<()> {
+        for change in changes {
+            if let (MetadataKey::Rehearsal, MetadataValue::String(label)) =
+                (&change.key, &change.value)
+            {
+                let at = (change.time_offset + offset).checked(span)?;
+                if at >= length {
+                    return Err(ErrorSource::Music(format!(
+                        "Rehearsal mark '{label}' must start inside the movement"
+                    ))
+                    .with_span(span));
+                }
+                if let Some(previous) = labels.insert(label.clone(), at) {
+                    if previous == at {
+                        continue;
+                    }
+                    return Err(ErrorSource::Music(format!("Rehearsal mark '{label}' occurs at more than one location in this movement")).with_span(span));
+                }
+                marks.entry(at).or_default().push(label.clone());
+            }
+        }
+        Ok(())
+    };
+    add(context, zero)?;
+    for part in &timeline.parts {
+        add(&part.context_changes, part.offset)?;
+        for staff in &part.staves {
+            add(&staff.context_changes, part.offset)?;
+        }
+    }
+    Ok(marks)
+}
 
 pub(crate) struct Measure {
     pub start: Fraction,

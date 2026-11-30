@@ -607,6 +607,8 @@ impl TryFrom<Value> for MetadataKey {
                 "instrument" => Ok(MetadataKey::Instrument),
                 "channel" => Ok(MetadataKey::Channel),
                 "offset" => Ok(MetadataKey::Offset),
+                "rehearsal" => Ok(MetadataKey::Rehearsal),
+                "player" => Ok(MetadataKey::Player),
                 _ => Err(ErrorSource::Argument(format!("Invalid metadata key: {s}"))),
             }
         } else {
@@ -957,6 +959,15 @@ impl Interpreter {
         span: &crate::errors::Span,
     ) -> Result<MetadataValue> {
         match key {
+            MetadataKey::Rehearsal | MetadataKey::Player => match value {
+                Value::String(s) if !s.trim().is_empty() && !s.chars().any(char::is_control) => {
+                    Ok(MetadataValue::String(s.trim().to_owned()))
+                }
+                _ => Err(ErrorSource::Music(format!(
+                    "Use a nonempty, single-line value for '{key}'"
+                ))
+                .with_span(*span)),
+            },
             MetadataKey::Title
             | MetadataKey::Composer
             | MetadataKey::Copyright
