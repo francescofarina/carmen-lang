@@ -25,11 +25,15 @@ pub mod performance;
 pub mod repl;
 
 use ast::inspector::{inspect_ast, inspect_ast_to_file};
-use errors::Result;
+use errors::{AddSpan, ErrorSource, Position, Result, Span};
 use exporter::{ExportConfig, ExportFormat, ExportManager, ExportOutput};
 use interpreter::{Interpreter, Value};
 use lexer::{Lexer, Token};
 use parser::Parser;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 /// Executes Carmen source code and returns the resulting value.
 ///
@@ -63,6 +67,44 @@ pub fn run(source: &str) -> Result<Value> {
 /// Returns the same lexical, parsing, or runtime errors as [`run`].
 pub fn run_with_source_trace(source: &str) -> Result<Value> {
     run_with_interpreter(&mut Interpreter::new().with_source_trace(), source)
+}
+
+/// A one-shot cancellation signal that can be sent from another thread.
+#[derive(Clone, Default)]
+pub struct EvaluationCancellation(Arc<AtomicBool>);
+
+impl EvaluationCancellation {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn check(&self, span: Span) -> Result<()> {
+        if self.is_cancelled() {
+            return Err(ErrorSource::Runtime("Evaluation cancelled".into()).with_span(span));
+        }
+        Ok(())
+    }
+}
+
+/// Evaluate traced source with cooperative cancellation at the parse and interpreter boundaries.
+///
+/// # Errors
+/// Reports lexical, parsing, runtime or cancellation errors.
+pub fn run_cancellable(source: &str, cancellation: &EvaluationCancellation) -> Result<Value> {
+    let entry = Span::single(Position::start());
+    cancellation.check(entry)?;
+    let program = parse(source)?;
+    cancellation.check(entry)?;
+    let result = Interpreter::new()
+        .with_source_trace()
+        .with_cancellation(cancellation.clone())
+        .interpret(&program)?;
+    cancellation.check(entry)?;
+    Ok(result)
 }
 
 /// Executes Carmen source code using an existing interpreter instance.

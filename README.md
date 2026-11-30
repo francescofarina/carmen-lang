@@ -105,6 +105,9 @@ carmen --export lilypond your_score.carmen score.ly
 carmen --export musicxml your_score.carmen score.musicxml
 carmen --export midi your_score.carmen score.mid
 
+# Export just the second movement, with its own meter, tempo, and part timing
+carmen --export musicxml --movement 2 your_score.carmen movement-2.musicxml
+
 # Export to a plain text summary
 carmen --export text your_score.carmen summary.txt
 ```

@@ -1254,6 +1254,18 @@ impl Score {
         )
     }
 
+    /// Select a one-based movement in score order. A standalone timeline comes first.
+    /// The result retains score and movement context and starts at the movement's own time zero.
+    pub fn movement_score(&self, number: usize) -> Option<Self> {
+        let (timeline, movement) = self.timelines().nth(number.checked_sub(1)?)?;
+        Some(Self {
+            name: self.name.clone(),
+            movements: movement.cloned().into_iter().collect(),
+            timeline: movement.is_none().then(|| timeline.clone()),
+            context_changes: self.context_changes.clone(),
+        })
+    }
+
     pub fn total_duration(&self) -> Fraction {
         self.timelines()
             .map(|(timeline, _)| timeline.total_duration())
