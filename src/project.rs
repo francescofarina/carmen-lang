@@ -1,0 +1,338 @@
+//! Portable Carmen entry files and their local source dependencies.
+
+use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Span};
+use crate::lexer::TokenType;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MAX_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INCLUDE_DEPTH: usize = 32;
+
+#[derive(Debug)]
+pub struct ProjectError {
+    pub path: PathBuf,
+    pub error: CarmenError,
+}
+
+impl fmt::Display for ProjectError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}:{}: {}",
+            self.path.display(),
+            self.error.span.start,
+            self.error.source
+        )
+    }
+}
+
+impl std::error::Error for ProjectError {}
+
+struct SourceFile {
+    path: PathBuf,
+    text: String,
+}
+
+/// A deterministic source snapshot with a mapping back to the entry and included files.
+pub struct ProjectSource {
+    pub source: String,
+    files: Vec<SourceFile>,
+    lines: Vec<(usize, usize)>,
+}
+
+pub struct ProjectDiagnostic<'a> {
+    pub path: &'a Path,
+    pub source: &'a str,
+    pub error: CarmenError,
+    pub in_entry: bool,
+}
+
+impl ProjectSource {
+    /// Read and expand an entry from disk.
+    ///
+    /// # Errors
+    /// Reports I/O, invalid include syntax, cycles and dependencies outside the entry folder.
+    pub fn load(entry: &Path) -> Result<Self, ProjectError> {
+        let source = fs::read_to_string(entry)
+            .map_err(|error| problem(entry, start(), error.to_string()))?;
+        Self::expand(entry, source)
+    }
+
+    /// Expand the current editor text using its entry file as the dependency root.
+    ///
+    /// # Errors
+    /// Reports I/O errors and invalid local include directives.
+    pub fn expand(entry: &Path, source: String) -> Result<Self, ProjectError> {
+        let expanded = Self {
+            source: String::new(),
+            files: vec![SourceFile {
+                path: entry.into(),
+                text: source,
+            }],
+            lines: Vec::new(),
+        };
+        if !expanded.files[0].text.contains("include") {
+            return Ok(Self {
+                source: expanded.files[0].text.clone(),
+                ..expanded
+            });
+        }
+        let parent = entry
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let root = parent
+            .canonicalize()
+            .map_err(|error| problem(entry, start(), error.to_string()))?;
+        let name = entry
+            .file_name()
+            .ok_or_else(|| problem(entry, start(), "Expected an entry filename".into()))?;
+        let identity = entry.canonicalize().unwrap_or_else(|_| root.join(name));
+        let mut loader = Loader {
+            root,
+            active: Vec::new(),
+            files: HashMap::from([(identity, 0)]),
+            expanded,
+        };
+        loader.file(0)?;
+        Ok(loader.expanded)
+    }
+
+    pub fn diagnose(&self, mut error: CarmenError) -> ProjectDiagnostic<'_> {
+        let expanded_line = error.span.start.line;
+        let (file, line) = self
+            .lines
+            .get(expanded_line.saturating_sub(1))
+            .copied()
+            .or_else(|| self.lines.last().map(|&(file, line)| (file, line + 1)))
+            .unwrap_or((0, expanded_line));
+        let original = &self.files[file];
+        error.span.start.line = line;
+        error.span.end.line = line;
+        ProjectDiagnostic {
+            path: &original.path,
+            source: &original.text,
+            error,
+            in_entry: file == 0,
+        }
+    }
+}
+
+struct Loader {
+    root: PathBuf,
+    active: Vec<usize>,
+    files: HashMap<PathBuf, usize>,
+    expanded: ProjectSource,
+}
+
+impl Loader {
+    fn file(&mut self, index: usize) -> Result<(), ProjectError> {
+        self.active.push(index);
+        let text = self.expanded.files[index].text.clone();
+        let path = self.expanded.files[index].path.clone();
+        let includes = directives(&path, &text)?;
+        for (line_index, line) in text.split_inclusive('\n').enumerate() {
+            let number = line_index + 1;
+            if let Some((relative, span)) = includes.get(&number) {
+                let child = self.dependency(&path, relative, *span)?;
+                self.file(child)?;
+            } else {
+                let newline = self.active.len() > 1 && !line.ends_with('\n');
+                if self.expanded.source.len() + line.len() + usize::from(newline)
+                    > MAX_EXPANDED_BYTES
+                {
+                    return Err(problem(
+                        &path,
+                        start(),
+                        "Expanded project exceeds 16 MiB".into(),
+                    ));
+                }
+                self.expanded.lines.push((index, number));
+                self.expanded.source.push_str(line);
+                if newline {
+                    self.expanded.source.push('\n');
+                }
+            }
+        }
+        self.active.pop();
+        Ok(())
+    }
+
+    fn dependency(
+        &mut self,
+        from: &Path,
+        relative: &Path,
+        span: Span,
+    ) -> Result<usize, ProjectError> {
+        if relative.is_absolute() || relative.as_os_str().is_empty() {
+            return Err(problem(
+                from,
+                span,
+                "Use a relative include filename".into(),
+            ));
+        }
+        if self.active.len() >= MAX_INCLUDE_DEPTH {
+            return Err(problem(
+                from,
+                span,
+                "Includes are nested more than 32 levels".into(),
+            ));
+        }
+        let directory = from.parent().unwrap_or(Path::new("."));
+        let path = directory.join(relative).canonicalize().map_err(|error| {
+            problem(
+                from,
+                span,
+                format!("Cannot include '{}': {error}", relative.display()),
+            )
+        })?;
+        if !path.starts_with(&self.root) {
+            return Err(problem(
+                from,
+                span,
+                format!(
+                    "Include '{}' is outside the entry folder",
+                    relative.display()
+                ),
+            ));
+        }
+        if let Some(&index) = self.files.get(&path) {
+            if self.active.contains(&index) {
+                return Err(problem(
+                    from,
+                    span,
+                    format!("Include cycle through '{}'", relative.display()),
+                ));
+            }
+            return Ok(index);
+        }
+        let text = fs::read_to_string(&path).map_err(|error| {
+            problem(
+                from,
+                span,
+                format!("Cannot include '{}': {error}", relative.display()),
+            )
+        })?;
+        let index = self.expanded.files.len();
+        self.expanded.files.push(SourceFile {
+            path: path.clone(),
+            text,
+        });
+        self.files.insert(path, index);
+        Ok(index)
+    }
+}
+
+fn directives(path: &Path, source: &str) -> Result<BTreeMap<usize, (PathBuf, Span)>, ProjectError> {
+    if !source.contains("include") {
+        return Ok(BTreeMap::new());
+    }
+    let tokens = crate::tokenize(source).map_err(|error| ProjectError {
+        path: path.into(),
+        error,
+    })?;
+    let tokens: Vec<_> = tokens
+        .iter()
+        .filter(|token| !matches!(token.token_type, TokenType::Comment(_) | TokenType::Eof))
+        .collect();
+    let mut depth = 0usize;
+    let mut includes = BTreeMap::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match &token.token_type {
+            TokenType::LeftBrace | TokenType::LeftParen | TokenType::LeftBracket => depth += 1,
+            TokenType::RightBrace | TokenType::RightParen | TokenType::RightBracket => {
+                depth = depth.saturating_sub(1)
+            }
+            TokenType::Identifier(name) if name == "include" => {
+                let Some(argument) = tokens.get(index + 1) else {
+                    continue;
+                };
+                let TokenType::String(relative) = &argument.token_type else {
+                    continue;
+                };
+                let line = token.span.start.line;
+                let previous = index.checked_sub(1).and_then(|i| tokens.get(i));
+                let end = tokens.get(index + 2);
+                let following = tokens.get(index + 3);
+                if depth != 0
+                    || argument.span.end.line != line
+                    || previous.is_some_and(|token| token.span.end.line == line)
+                    || !end.is_some_and(|token| {
+                        token.span.start.line == line && token.token_type == TokenType::Semicolon
+                    })
+                    || following.is_some_and(|token| token.span.start.line == line)
+                {
+                    return Err(problem(
+                        path,
+                        token.span,
+                        "Write each top-level include on its own line: include \"file.carmen\";"
+                            .into(),
+                    ));
+                }
+                includes.insert(line, (PathBuf::from(relative), token.span));
+            }
+            _ => {}
+        }
+    }
+    Ok(includes)
+}
+
+fn start() -> Span {
+    Span::single(Position::start())
+}
+
+fn problem(path: &Path, span: Span, message: String) -> ProjectError {
+    ProjectError {
+        path: path.into(),
+        error: ErrorSource::Cli(message).with_span(span),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_dependencies_retain_locations_and_reject_cycles_and_escape() {
+        let folder = std::env::temp_dir().join(format!("carmen-includes-{}", std::process::id()));
+        let library = folder.join("material");
+        fs::create_dir_all(&library).unwrap();
+        let entry = folder.join("score.carmen");
+        let harmony = library.join("theme.carmen");
+        let outside = folder.with_extension("outside.carmen");
+        fs::write(&entry, "include \"material/theme.carmen\";\ntheme;").unwrap();
+        fs::write(&harmony, "// 🎼\nlet theme = 1/4 b#4;").unwrap();
+        let compiled = ProjectSource::load(&entry).unwrap();
+        assert_eq!(crate::run(&compiled.source).unwrap().to_string(), "1/4 b#4");
+        fs::write(&harmony, "// 🎼\nlet theme = missing;").unwrap();
+        let compiled = ProjectSource::load(&entry).unwrap();
+        let mapped = compiled.diagnose(crate::run(&compiled.source).unwrap_err());
+        assert_eq!(mapped.path.file_name().unwrap(), "theme.carmen");
+        assert_eq!(mapped.error.span.start.line, 2);
+        assert!(!mapped.in_entry);
+        fs::write(&harmony, "include \"../score.carmen\";").unwrap();
+        assert!(ProjectSource::load(&entry)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("cycle"));
+        fs::write(&outside, "0;").unwrap();
+        fs::write(
+            &entry,
+            format!(
+                "include \"../{}\";",
+                outside.file_name().unwrap().to_string_lossy()
+            ),
+        )
+        .unwrap();
+        assert!(ProjectSource::load(&entry)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("outside the entry folder"));
+        fs::remove_file(outside).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

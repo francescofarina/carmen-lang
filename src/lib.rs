@@ -22,6 +22,7 @@ pub mod interpreter;
 pub mod lexer;
 pub mod parser;
 pub mod performance;
+pub mod project;
 pub mod repl;
 
 use ast::inspector::{inspect_ast, inspect_ast_to_file};

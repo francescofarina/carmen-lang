@@ -573,6 +573,25 @@ carmen your_script.carmen
 
 This will run the script and print any output to the console.
 
+#### Projects with shared source
+
+Use a top-level `include` statement on its own line to share material across
+score files. The included definitions are visible from that point in the score.
+
+```carmen
+include "material/theme.carmen";
+
+score "Variations" {
+    timeline { part "Violin" { theme; }; };
+};
+```
+
+In `material/theme.carmen`, define `let theme = 1/4 c4;`, then run or
+export the entry file as usual. Each path is relative to the file that includes
+it. Keep the files under the entry file's directory, and move the entire folder
+together. Includes require a file-backed entry and report errors against the
+original included filename and line.
+
 ### REPL
 
 If you run `carmen` without any arguments, it will start an interactive REPL session. This is a great way to experiment with the language, test musical ideas, or quickly evaluate expressions.

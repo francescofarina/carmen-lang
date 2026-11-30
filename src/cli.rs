@@ -7,11 +7,13 @@
 //! - AST inspection
 //! - Exporting scores to various formats (text, LilyPond)
 
+use crate::project::ProjectSource;
 use crate::{
-    errors::{reporter, ErrorSource},
+    errors::{reporter, CarmenError, ErrorSource},
     parse, run, tokenize, ExportConfig, ExportFormat, ExportManager, ExportOutput, Value,
 };
 use std::io::{self};
+use std::path::Path;
 
 /// Main CLI entry point that handles all command-line operations.
 ///
@@ -156,9 +158,19 @@ fn print_usage(program_name: &str) {
 /// # Returns
 /// * `Ok(String)` - File contents as a string
 /// * `Err(ErrorSource)` - IO error wrapped in CLI error
-fn read_file_source(filename: &str) -> Result<String, ErrorSource> {
-    std::fs::read_to_string(filename)
-        .map_err(|e| ErrorSource::Cli(format!("Error reading file '{filename}': {e}")))
+fn read_file_source(filename: &str) -> Result<ProjectSource, ErrorSource> {
+    ProjectSource::load(Path::new(filename)).map_err(|error| ErrorSource::Cli(error.to_string()))
+}
+
+fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource {
+    let diagnostic = source.diagnose(error);
+    let _ = reporter::report(
+        &mut io::stderr(),
+        diagnostic.source,
+        &diagnostic.error,
+        &diagnostic.path.to_string_lossy(),
+    );
+    ErrorSource::Cli(String::new())
 }
 
 /// Executes a Carmen script file and prints the result.
@@ -168,17 +180,14 @@ fn read_file_source(filename: &str) -> Result<String, ErrorSource> {
 fn run_file(filename: &str) -> Result<(), ErrorSource> {
     let source = read_file_source(filename)?;
 
-    match run(&source) {
+    match run(&source.source) {
         Ok(value) => {
             if !matches!(value, Value::Nil) {
                 println!("{value}");
             }
             Ok(())
         }
-        Err(error) => {
-            reporter::report(&mut io::stderr(), &source, &error, filename).unwrap();
-            Err(ErrorSource::Cli("".to_string()))
-        }
+        Err(error) => Err(report_file_error(&source, error)),
     }
 }
 
@@ -189,15 +198,12 @@ fn run_file(filename: &str) -> Result<(), ErrorSource> {
 fn parse_file(filename: &str) -> Result<(), ErrorSource> {
     let source = read_file_source(filename)?;
 
-    match parse(&source) {
+    match parse(&source.source) {
         Ok(program) => {
             println!("{program:#?}");
             Ok(())
         }
-        Err(error) => {
-            reporter::report(&mut io::stderr(), &source, &error, filename).unwrap();
-            Err(ErrorSource::Cli("".to_string()))
-        }
+        Err(error) => Err(report_file_error(&source, error)),
     }
 }
 
@@ -208,17 +214,14 @@ fn parse_file(filename: &str) -> Result<(), ErrorSource> {
 fn tokenize_file(filename: &str) -> Result<(), ErrorSource> {
     let source = read_file_source(filename)?;
 
-    match tokenize(&source) {
+    match tokenize(&source.source) {
         Ok(tokens) => {
             for token in tokens {
                 println!("{token:?}");
             }
             Ok(())
         }
-        Err(error) => {
-            reporter::report(&mut io::stderr(), &source, &error, filename).unwrap();
-            Err(ErrorSource::Cli("".to_string()))
-        }
+        Err(error) => Err(report_file_error(&source, error)),
     }
 }
 
@@ -230,13 +233,7 @@ fn tokenize_file(filename: &str) -> Result<(), ErrorSource> {
 fn inspect_file(filename: &str, output_file: Option<&str>) -> Result<(), ErrorSource> {
     let source = read_file_source(filename)?;
 
-    let program = match parse(&source) {
-        Ok(program) => program,
-        Err(error) => {
-            reporter::report(&mut io::stderr(), &source, &error, filename).unwrap();
-            return Err(ErrorSource::Cli("".to_string()));
-        }
-    };
+    let program = parse(&source.source).map_err(|error| report_file_error(&source, error))?;
 
     match output_file {
         Some(output_path) => match crate::inspect_ast_to_file(&program, output_path) {
@@ -293,7 +290,7 @@ fn export_file(
 
     // Interpret the source code and extract the resulting score
     let mut interpreter = crate::Interpreter::new();
-    let score = match crate::run_with_interpreter(&mut interpreter, &source) {
+    let score = match crate::run_with_interpreter(&mut interpreter, &source.source) {
         Ok(Value::Score(score)) => score,
         Ok(other_value) => {
             return Err(ErrorSource::Cli(format!(
@@ -301,10 +298,7 @@ fn export_file(
                 other_value.type_name()
             )));
         }
-        Err(error) => {
-            reporter::report(&mut io::stderr(), &source, &error, input_file).unwrap();
-            return Err(ErrorSource::Cli("".to_string()));
-        }
+        Err(error) => return Err(report_file_error(&source, error)),
     };
     let score = if let Some(number) = movement {
         score
