@@ -1,0 +1,2 @@
+let opening_phrase = [1/4 [c4, d4, e4, f4]];
+let closing_phrase = [1/4 [b#4, d4, g4]];

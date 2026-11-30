@@ -1,0 +1,5 @@
+include "Phrases.carmen";
+
+let opening_section = opening_phrase * 96;
+let closing_section = closing_phrase * 54;
+let full_part = opening_section + closing_section;

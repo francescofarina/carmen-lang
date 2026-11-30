@@ -647,6 +647,11 @@ it. Keep the files under the entry file's directory, and move the entire folder
 together. Includes require a file-backed entry and report errors against the
 original included filename and line.
 
+The [150-bar Return example](../examples/return-project/Return.carmen) keeps
+the form in its entry file. It includes a section file that in turn includes
+the phrase definitions. Run `carmen examples/return-project/Return.carmen`
+from the repository to try it.
+
 ### REPL
 
 If you run `carmen` without any arguments, it will start an interactive REPL session. This is a great way to experiment with the language, test musical ideas, or quickly evaluate expressions.

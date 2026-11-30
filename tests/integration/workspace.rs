@@ -5,8 +5,37 @@ use carmen_lang::{
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
     interpreter::Value,
     performance::Performance,
+    project::ProjectSource,
     run, run_cancellable, run_with_source_trace, EvaluationCancellation,
 };
+
+#[test]
+fn return_project_resolves_nested_sources_and_keeps_its_150_bars() {
+    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/return-project/Return.carmen");
+    let project = ProjectSource::load(&entry).unwrap();
+    let Value::Score(score) = run(&project.source).unwrap() else {
+        panic!("Expected the Return score");
+    };
+    let (performance, movements) = Performance::from_score_with_movements(&score).unwrap();
+    assert_eq!(performance.tracks.len(), 12);
+    assert_eq!(
+        performance
+            .tracks
+            .iter()
+            .map(|track| track.notes.len())
+            .sum::<usize>(),
+        6_552
+    );
+    assert_eq!(movements.len(), 1);
+    assert_eq!(movements[0].name, "Return");
+    assert_eq!(
+        movements[0].bar_range(150..=150).unwrap(),
+        Fraction::new(543, 4)..Fraction::new(273, 2)
+    );
+    assert!(movements[0].bar_range(151..=151).is_err());
+    assert_eq!(performance.meters[&Fraction::new(96, 1)], (3, 4));
+}
 
 #[test]
 fn rehearsal_marks_follow_local_position_and_named_players_share_full_score_midi_tracks() {
