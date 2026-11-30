@@ -1,6 +1,7 @@
 use carmen_lang::{
     exporter::{lilypond::LilyPondExporter, Exporter},
     interpreter::Value,
+    project::ProjectSource,
     run,
 };
 
@@ -10,15 +11,25 @@ fn language_manual_examples_run() {
     let mut lines = manual.lines().enumerate();
     let mut checked = 0;
     while let Some((index, line)) = lines.next() {
-        let export = match line.trim() {
-            "```carmen" => false,
-            "```carmen export" => true,
+        let (export, project) = match line.trim() {
+            "```carmen" => (false, false),
+            "```carmen export" => (true, false),
+            "```carmen project" => (true, true),
             _ => continue,
         };
         let mut source = String::new();
         for (_, line) in lines.by_ref().take_while(|(_, line)| line.trim() != "```") {
             source.push_str(line);
             source.push('\n');
+        }
+        if project {
+            let root =
+                std::env::temp_dir().join(format!("carmen-manual-{}-{index}", std::process::id()));
+            std::fs::create_dir_all(root.join("material")).unwrap();
+            std::fs::write(root.join("material/theme.carmen"), "let theme = 1/4 c4;").unwrap();
+            let expanded = ProjectSource::expand(&root.join("score.carmen"), source).unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            source = expanded.source;
         }
         let value =
             run(&source).unwrap_or_else(|error| panic!("Manual line {}: {error}", index + 1));
