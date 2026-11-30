@@ -2,7 +2,7 @@
 
 use crate::common::fraction::Fraction;
 use crate::core::{
-    context::{measures, timeline_settings, Measure, MeterMap},
+    context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
     Attribute, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent, Score,
 };
 use crate::errors::{Position, Result, Span};
@@ -57,6 +57,39 @@ pub struct ScoreAnalysis {
     pub length: Fraction,
     sections: usize,
     meters: MeterMap,
+    form: Vec<FormSection>,
+}
+
+struct FormSection {
+    movement: usize,
+    name: String,
+    label: Option<String>,
+    span: Range<Fraction>,
+}
+
+#[derive(PartialEq)]
+struct SectionEvent<'a> {
+    voice: (&'a str, Option<u32>, usize),
+    at: Fraction,
+    duration: Fraction,
+    pitches: &'a [(i32, String)],
+    dynamic: Option<Dynamic>,
+    attributes: &'a [Attribute],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum FormChangeKind {
+    Added,
+    Removed,
+    Ambiguous,
+    Edited { position: bool, music: bool },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct FormChange {
+    pub movement: String,
+    pub section: Option<String>,
+    pub kind: FormChangeKind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +126,7 @@ impl ScoreAnalysis {
             length: ZERO,
             sections: 0,
             meters: BTreeMap::new(),
+            form: Vec::new(),
         };
         for (timeline, movement) in score.timelines() {
             let offset = analysis.length;
@@ -103,6 +137,42 @@ impl ScoreAnalysis {
                 .chain(&timeline.context_changes)
                 .cloned()
                 .collect();
+            let name = movement
+                .and_then(|movement| movement.name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| {
+                    if movement.is_some() {
+                        format!("Movement {}", analysis.sections + 1)
+                    } else {
+                        "Score".to_owned()
+                    }
+                });
+            let length = timeline.total_duration().checked(SPAN)?;
+            let marks = rehearsal_marks(timeline, &context)?;
+            let mut openings = marks.keys().copied().chain([length]).peekable();
+            if let Some(&first) = openings.peek().filter(|&&first| first > ZERO) {
+                analysis.form.push(FormSection {
+                    movement: analysis.sections,
+                    name: name.clone(),
+                    label: None,
+                    span: offset..(offset + first).checked(SPAN)?,
+                });
+            }
+            for (at, labels) in &marks {
+                openings.next();
+                let Some(&end) = openings.peek() else {
+                    continue;
+                };
+                let span = (offset + *at).checked(SPAN)?..(offset + end).checked(SPAN)?;
+                for label in labels {
+                    analysis.form.push(FormSection {
+                        movement: analysis.sections,
+                        name: name.clone(),
+                        label: Some(label.clone()),
+                        span: span.clone(),
+                    });
+                }
+            }
             let mut meters = timeline_settings(timeline, &context, "time signatures", |change| {
                 match (&change.key, &change.value) {
                     (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => {
@@ -159,7 +229,7 @@ impl ScoreAnalysis {
                     }
                 }
             }
-            analysis.length = (offset + timeline.total_duration().checked(SPAN)?).checked(SPAN)?;
+            analysis.length = (offset + length).checked(SPAN)?;
             analysis.sections += 1;
         }
         Ok(analysis)
@@ -175,6 +245,94 @@ impl ScoreAnalysis {
                 .copied()
                 .collect(),
         )
+    }
+
+    /// Match movements and rehearsal sections by name, then compare written events relative to each opening.
+    pub fn changed_form(&self, other: &Self) -> Vec<FormChange> {
+        let mut sections: BTreeMap<_, (Vec<_>, Vec<_>)> = BTreeMap::new();
+        for section in &self.form {
+            sections
+                .entry((section.name.clone(), section.label.clone()))
+                .or_default()
+                .0
+                .push(section);
+        }
+        for section in &other.form {
+            sections
+                .entry((section.name.clone(), section.label.clone()))
+                .or_default()
+                .1
+                .push(section);
+        }
+        sections
+            .into_iter()
+            .filter_map(|((movement, section), (a, b))| {
+                let repeated_movement = |form: &[FormSection]| {
+                    let mut occurrences = form
+                        .iter()
+                        .filter(|item| item.name == movement)
+                        .map(|item| item.movement);
+                    occurrences
+                        .next()
+                        .is_some_and(|first| occurrences.any(|index| index != first))
+                };
+                let kind = match (a.as_slice(), b.as_slice()) {
+                    _ if repeated_movement(&self.form) || repeated_movement(&other.form) => {
+                        FormChangeKind::Ambiguous
+                    }
+                    ([], [_]) => FormChangeKind::Added,
+                    ([_], []) => FormChangeKind::Removed,
+                    ([a], [b]) => {
+                        let position = a.span.start != b.span.start || a.movement != b.movement;
+                        let music = a.span.end - a.span.start != b.span.end - b.span.start
+                            || self.section_events(a) != other.section_events(b);
+                        if !position && !music {
+                            return None;
+                        }
+                        FormChangeKind::Edited { position, music }
+                    }
+                    _ => FormChangeKind::Ambiguous,
+                };
+                Some(FormChange {
+                    movement,
+                    section,
+                    kind,
+                })
+            })
+            .collect()
+    }
+
+    fn section_events(&self, section: &FormSection) -> Vec<SectionEvent<'_>> {
+        let start = section.span.start;
+        let mut result = Vec::new();
+        for voice in self
+            .voices
+            .iter()
+            .filter(|voice| voice.address.movement == section.movement)
+        {
+            let first = voice
+                .events
+                .partition_point(|event| event.time.start < start);
+            for event in &voice.events[first..] {
+                if event.time.start >= section.span.end {
+                    break;
+                }
+                result.push(SectionEvent {
+                    voice: (
+                        voice.address.name.as_str(),
+                        voice.address.staff,
+                        voice.address.voice,
+                    ),
+                    at: event.time.start - start,
+                    duration: event.time.end - event.time.start,
+                    pitches: &event.pitches,
+                    dynamic: event.dynamic,
+                    attributes: &event.attributes,
+                });
+            }
+        }
+        result.sort_by_key(|event| (event.voice, event.at, event.duration));
+        result
     }
 
     /// Compare written events by onset bar in two single-movement scores with matching grids.

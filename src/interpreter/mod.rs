@@ -610,6 +610,9 @@ impl TryFrom<Value> for MetadataKey {
                 "rehearsal" => Ok(MetadataKey::Rehearsal),
                 "player" => Ok(MetadataKey::Player),
                 "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
+                "midi_program" => Ok(MetadataKey::MidiProgram),
+                "cue" => Ok(MetadataKey::Cue),
+                "replace_pitch" => Ok(MetadataKey::ReplacePitch),
                 _ => Err(ErrorSource::Argument(format!("Invalid metadata key: {s}"))),
             }
         } else {
@@ -960,6 +963,89 @@ impl Interpreter {
         span: &crate::errors::Span,
     ) -> Result<MetadataValue> {
         match key {
+            MetadataKey::ReplacePitch => {
+                if let Value::Tuple(values) = value {
+                    if let [Value::String(player), Value::String(section), time, Value::Pitch(from), Value::Pitch(to)] =
+                        values.as_slice()
+                    {
+                        let offset = match time {
+                            Value::Duration(duration) => Some(duration.fraction),
+                            Value::Number(n) if *n == 0.0 => Some(Fraction::new(0, 1)),
+                            _ => None,
+                        };
+                        if let Some(offset) = offset
+                            .filter(|_| !player.trim().is_empty() && !section.trim().is_empty())
+                        {
+                            return Ok(MetadataValue::PitchOverride(PitchOverride {
+                                player: player.trim().to_owned(),
+                                section: section.trim().to_owned(),
+                                offset,
+                                from: *from,
+                                to: *to,
+                            }));
+                        }
+                    }
+                }
+                Err(ErrorSource::Music("Use @replace_pitch (player, rehearsal label, duration or 0, written pitch, new pitch)".into()).with_span(*span))
+            }
+            MetadataKey::Cue => {
+                if let Value::Tuple(values) = value {
+                    if let [Value::String(id), Value::String(revision), Value::String(time), Value::Number(rate), Value::String(picture)] =
+                        values.as_slice()
+                    {
+                        let label = |text: &str| {
+                            !text.is_empty()
+                                && text.len() <= 80
+                                && text.bytes().all(|byte| {
+                                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+                                })
+                        };
+                        let path = picture.is_empty()
+                            || (!picture.contains(['\\', ':'])
+                                && !picture.chars().any(char::is_control)
+                                && picture
+                                    .split('/')
+                                    .all(|part| !part.is_empty() && part != ".." && part != "."));
+                        let clock: Option<Vec<u8>> = time
+                            .split(':')
+                            .map(|term| {
+                                (term.len() == 2 && term.bytes().all(|byte| byte.is_ascii_digit()))
+                                    .then(|| term.parse::<u8>().ok())
+                                    .flatten()
+                            })
+                            .collect();
+                        if let Some([hours, minutes, seconds, frames]) = clock.as_deref() {
+                            if label(id)
+                                && label(revision)
+                                && path
+                                && [24.0, 25.0, 30.0].contains(rate)
+                                && *hours < 24
+                                && *minutes < 60
+                                && *seconds < 60
+                                && f64::from(*frames) < *rate
+                            {
+                                return Ok(MetadataValue::Cue(crate::core::Cue {
+                                    id: id.clone(),
+                                    revision: revision.clone(),
+                                    picture: picture.clone(),
+                                    rate: *rate as u8,
+                                    clock: [*hours, *minutes, *seconds, *frames],
+                                }));
+                            }
+                        }
+                    }
+                }
+                Err(ErrorSource::Music("Use @cue (ID, revision, \"HH:MM:SS:FF\", 24/25/30 fps, relative picture path or empty string)".into()).with_span(*span))
+            }
+            MetadataKey::MidiProgram => match value {
+                Value::Number(n) if n.fract() == 0.0 && (1.0..=128.0).contains(&n) => {
+                    Ok(MetadataValue::Number(n))
+                }
+                _ => Err(ErrorSource::Music(
+                    "MIDI program must be an integer from 1 to 128".into(),
+                )
+                .with_span(*span)),
+            },
             MetadataKey::TransposeInstrument => {
                 if let Value::Tuple(values) = value {
                     if let [Value::Number(diatonic), Value::Number(chromatic)] = values.as_slice() {
@@ -1605,13 +1691,14 @@ impl Interpreter {
                                 (MetadataKey::Offset, MetadataValue::Number(offset)) => {
                                     part.set_offset(Fraction::from_decimal(*offset, span)?);
                                 }
-                                (MetadataKey::TransposeInstrument, _)
-                                    if change.time_offset.numerator != 0 =>
-                                {
-                                    return Err(ErrorSource::Music(
-                                        "Set instrument transposition at the start of a part"
-                                            .into(),
-                                    )
+                                (
+                                    MetadataKey::TransposeInstrument | MetadataKey::MidiProgram,
+                                    _,
+                                ) if change.time_offset.numerator != 0 => {
+                                    return Err(ErrorSource::Music(format!(
+                                        "Set @{} at the start of a part",
+                                        change.key
+                                    ))
                                     .with_span(span));
                                 }
                                 _ => {}
@@ -1675,6 +1762,7 @@ impl Interpreter {
                     }
                     Ok(())
                 })?;
+                crate::core::context::apply_pitch_overrides(&mut timeline, expression.span)?;
                 Ok(Value::Timeline(timeline))
             }
             Expression::Movement { name, body, .. } => {

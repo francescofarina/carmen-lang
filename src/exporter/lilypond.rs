@@ -1122,6 +1122,8 @@ impl LilyPondExporter {
                 Attribute::Staccato => "-.",
                 Attribute::Accent => "->",
                 Attribute::Tenuto => "--",
+                Attribute::SlurStart => "(",
+                Attribute::SlurEnd => ")",
             })
             .collect();
         format!(" {}\n", attrs.join(" "))

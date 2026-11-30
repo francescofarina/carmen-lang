@@ -87,7 +87,14 @@ impl Literal {
     pub fn is_attribute(text: &str) -> bool {
         matches!(
             text,
-            "staccato" | "legato" | "accent" | "tenuto" | "marcato" | "sforzando"
+            "staccato"
+                | "legato"
+                | "accent"
+                | "tenuto"
+                | "marcato"
+                | "sforzando"
+                | "slur_start"
+                | "slur_end"
         )
     }
 

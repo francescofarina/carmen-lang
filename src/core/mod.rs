@@ -383,6 +383,8 @@ pub enum Attribute {
     Staccato,
     Accent,
     Tenuto,
+    SlurStart,
+    SlurEnd,
 }
 
 impl FromStr for Attribute {
@@ -393,6 +395,8 @@ impl FromStr for Attribute {
             "staccato" => Ok(Attribute::Staccato),
             "accent" => Ok(Attribute::Accent),
             "tenuto" => Ok(Attribute::Tenuto),
+            "slur_start" => Ok(Attribute::SlurStart),
+            "slur_end" => Ok(Attribute::SlurEnd),
             _ => Err(ErrorSource::Argument(format!("Invalid attribute: {s}"))),
         }
     }
@@ -727,6 +731,9 @@ pub enum MetadataKey {
     Rehearsal,
     Player,
     TransposeInstrument,
+    MidiProgram,
+    Cue,
+    ReplacePitch,
 }
 
 impl std::fmt::Display for MetadataKey {
@@ -745,6 +752,9 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Rehearsal => write!(f, "rehearsal"),
             MetadataKey::Player => write!(f, "player"),
             MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
+            MetadataKey::MidiProgram => write!(f, "midi_program"),
+            MetadataKey::Cue => write!(f, "cue"),
+            MetadataKey::ReplacePitch => write!(f, "replace_pitch"),
         }
     }
 }
@@ -752,6 +762,8 @@ impl std::fmt::Display for MetadataKey {
 /// Values for musical metadata, supporting various data types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MetadataValue {
+    Cue(Cue),
+    PitchOverride(PitchOverride),
     InstrumentTransposition(i8, i8),
     String(String),
     Number(f64),
@@ -763,6 +775,12 @@ pub enum MetadataValue {
 impl std::fmt::Display for MetadataValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            MetadataValue::Cue(cue) => {
+                write!(f, "{} {} at {}", cue.id, cue.revision, cue.timecode())
+            }
+            MetadataValue::PitchOverride(edit) => {
+                write!(f, "{} in {} at {}", edit.player, edit.section, edit.offset)
+            }
             MetadataValue::InstrumentTransposition(diatonic, chromatic) => {
                 write!(f, "({diatonic}, {chromatic})")
             }
@@ -772,6 +790,32 @@ impl std::fmt::Display for MetadataValue {
             MetadataValue::KeySignature(ks) => write!(f, "{ks}"),
             MetadataValue::Clef(c) => write!(f, "{c}"),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PitchOverride {
+    pub player: String,
+    pub section: String,
+    pub offset: Fraction,
+    pub from: Pitch,
+    pub to: Pitch,
+}
+
+/// A movement's placement on a non-drop picture timeline.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cue {
+    pub id: String,
+    pub revision: String,
+    pub picture: String,
+    pub rate: u8,
+    pub clock: [u8; 4],
+}
+
+impl Cue {
+    pub fn timecode(&self) -> String {
+        let [hours, minutes, seconds, frames] = self.clock;
+        format!("{hours:02}:{minutes:02}:{seconds:02}:{frames:02}")
     }
 }
 
@@ -914,6 +958,29 @@ impl Default for Part {
 }
 
 impl Part {
+    pub fn player_id(&self) -> Option<&str> {
+        self.context_changes
+            .iter()
+            .rev()
+            .find_map(|change| match (&change.key, &change.value) {
+                (MetadataKey::Player, MetadataValue::String(id)) => Some(id.as_str()),
+                _ => None,
+            })
+    }
+    /// General MIDI program number, using 1-based numbering.
+    pub fn midi_program(&self) -> Option<u8> {
+        self.context_changes
+            .iter()
+            .rev()
+            .find_map(|change| match (&change.key, &change.value) {
+                (MetadataKey::MidiProgram, MetadataValue::Number(program))
+                    if program.fract() == 0.0 && (1.0..=128.0).contains(program) =>
+                {
+                    Some(*program as u8)
+                }
+                _ => None,
+            })
+    }
     /// Written-to-sounding offset in diatonic steps and chromatic semitones.
     pub fn instrument_transposition(&self) -> Option<(i8, i8)> {
         self.context_changes
@@ -1287,6 +1354,111 @@ impl Score {
             timeline: movement.is_none().then(|| timeline.clone()),
             context_changes: self.context_changes.clone(),
         })
+    }
+
+    /// Render a one-based player part directly from its movement, retaining the shared
+    /// clock, rehearsal marks and complete silence through the end of the movement.
+    pub fn player_part(&self, movement: usize, player: usize) -> crate::errors::Result<Self> {
+        use crate::errors::{AddSpan, Position};
+        let span = Span::single(Position::start());
+        let invalid =
+            || ErrorSource::Music("No such movement or player part".into()).with_span(span);
+        let mut score = self.movement_score(movement).ok_or_else(invalid)?;
+        let (timeline, context) = if let Some(timeline) = &mut score.timeline {
+            (timeline, score.context_changes.clone())
+        } else {
+            let movement = score.movements.first_mut().ok_or_else(invalid)?;
+            let context = score
+                .context_changes
+                .iter()
+                .chain(&movement.context_changes)
+                .cloned()
+                .collect();
+            (&mut movement.timeline, context)
+        };
+        let context: Vec<_> = context
+            .into_iter()
+            .chain(timeline.context_changes.iter().cloned())
+            .collect();
+        let mut part = timeline
+            .parts
+            .get(player.checked_sub(1).ok_or_else(invalid)?)
+            .cloned()
+            .ok_or_else(invalid)?;
+        let tempos = context::timeline_settings(timeline, &context, "tempos", |change| {
+            match (&change.key, &change.value) {
+                (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
+                _ => None,
+            }
+        })?;
+        let meters = context::timeline_settings(timeline, &context, "time signatures", |change| {
+            match (&change.key, &change.value) {
+                (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => Some((*n, *d)),
+                _ => None,
+            }
+        })?;
+        let marks = context::rehearsal_marks(timeline, &context)?;
+        let end = (timeline.total_duration().checked(span)? - part.offset).checked(span)?;
+        let pad = |events: &mut Vec<MusicalEvent>| -> crate::errors::Result<()> {
+            let last = events
+                .iter()
+                .map(|event| event.offset + event.total_duration())
+                .max()
+                .unwrap_or(Fraction::new(0, 1))
+                .checked(span)?;
+            if last < end {
+                let mut tail = MusicalEvent::rest(Duration {
+                    fraction: (end - last).checked(span)?,
+                });
+                tail.offset = last;
+                events.push(tail);
+            }
+            Ok(())
+        };
+        if !part.events.is_empty() || part.staves.is_empty() {
+            pad(&mut part.events)?;
+        }
+        for staff in &mut part.staves {
+            if staff.voices.is_empty() {
+                staff.voices.push(Voice::new());
+            }
+            for voice in &mut staff.voices {
+                pad(&mut voice.events)?;
+            }
+        }
+        timeline.parts = vec![part];
+        timeline
+            .context_changes
+            .extend(
+                tempos
+                    .into_iter()
+                    .map(|(time_offset, tempo)| ContextChange {
+                        time_offset,
+                        key: MetadataKey::Tempo,
+                        value: MetadataValue::Number(tempo),
+                    }),
+            );
+        timeline
+            .context_changes
+            .extend(
+                meters
+                    .into_iter()
+                    .map(|(time_offset, (n, d))| ContextChange {
+                        time_offset,
+                        key: MetadataKey::TimeSignature,
+                        value: MetadataValue::TimeSignature(n, d),
+                    }),
+            );
+        timeline
+            .context_changes
+            .extend(marks.into_iter().flat_map(|(time_offset, labels)| {
+                labels.into_iter().map(move |label| ContextChange {
+                    time_offset,
+                    key: MetadataKey::Rehearsal,
+                    value: MetadataValue::String(label),
+                })
+            }));
+        Ok(score)
     }
 
     pub fn total_duration(&self) -> Fraction {

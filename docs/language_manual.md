@@ -99,6 +99,9 @@ Musical events are defined as `duration pitch/chord/list [dynamic] [attribute]..
 1/8 [c4, b3, ~, d4] f; // Sequential eighth notes C4, B3, rest, D4 with forte dynamic
 ```
 
+Use `slur_start` and `slur_end` on the first and last note of a simple
+phrase in the same voice. LilyPond and MusicXML carry those slurs.
+
 Lists and chords can be combined
 
 ```carmen
@@ -176,6 +179,9 @@ In whole-score MIDI, a part with the same unique name in several movements
 becomes one track. Set `@player "Wind 1";` inside the part to give it a stable
 track name even when its visible name changes, for example from flute to
 piccolo. Use the same `@player` ID and `@channel` when that player returns.
+Set a 1-based General MIDI program with `@midi_program 74;` at the start of
+a part. Whole-score MIDI can change programs when that player returns in a
+new movement.
 
 For an instrument written at transposed pitch, put
 `@transpose_instrument (-1, -2);` at the start of the part. The pair gives
@@ -201,6 +207,28 @@ Place `@rehearsal "Development";` at the start of a named section, at the
 current position in a part or staff. Labels are unique within a movement.
 MusicXML and LilyPond carry the mark, and Studio links to the section in its
 form outline.
+
+Use an override in the containing timeline to revise one generated pitch
+without changing the shared rule. The target is a player ID or part name,
+a rehearsal label, a written offset from the label, and the original pitch.
+
+```carmen export
+let answer = 1/4 g4;
+score "Revision" {
+    timeline {
+        @replace_pitch ("Lead", "Coda", 0, g4, eb4);
+        part "Clarinet" {
+            @player "Lead";
+            1/1 c4;
+            @rehearsal "Coda";
+            answer;
+        };
+    };
+};
+```
+
+A missing or ambiguous target produces a diagnostic. Update the target or
+remove the override and run the score again.
 
 ```carmen
 let violins = part "Violins" {
@@ -339,6 +367,16 @@ score "Sonata in D Major" {
     };
 };
 ```
+
+##### Cues for picture
+
+Add cue placement to a movement with
+`@cue ("M03", "v2", "01:00:12:08", 24, "Picture/Reel.mov");`. Use a stable
+cue ID, a revision, a non-drop `HH:MM:SS:FF` start, a frame rate of 24, 25 or
+30, and a project-relative picture path. Use an empty path for a cue without
+a picture reference. The movement's MIDI file carries the SMPTE start, and
+Studio includes the timecode and the WAV placement sample in the delivery
+manifest. Whole-score MIDI follows the score's movement order.
 
 ##### A minimal score
 Use an explicit score block for export.

@@ -1,0 +1,47 @@
+let theme = [1/4 c5, 1/8 b4, 1/8 a4, 1/2 g4];
+
+score "Rehearsal Sketch" {
+    @time_signature 4/4;
+    @tempo 104;
+
+    movement "Opening" {
+        timeline {
+            part "Flute" {
+                @player "Wind-1";
+                @channel 1;
+                @midi_program 74;
+                @rehearsal "Statement";
+                theme;
+                @rehearsal "Answer";
+                theme |> transpose(-5);
+            };
+            part "Cello" {
+                @player "Cello-1";
+                @channel 2;
+                @midi_program 43;
+                @clef "bass";
+                1/1 c3;
+                1/1 g3;
+            };
+        };
+    };
+    movement "Return" {
+        @tempo 88;
+        timeline {
+            part "Flute" {
+                @player "Wind-1";
+                @channel 1;
+                @midi_program 74;
+                @rehearsal "Return";
+                theme;
+            };
+            part "Cello" {
+                @player "Cello-1";
+                @channel 2;
+                @midi_program 43;
+                @clef "bass";
+                1/1 c3;
+            };
+        };
+    };
+};
