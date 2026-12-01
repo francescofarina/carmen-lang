@@ -19,7 +19,10 @@ impl Midi {
         let format = u16::from_be_bytes(read(&mut header));
         let tracks = u16::from_be_bytes(read(&mut header));
         let ticks_per_quarter = u16::from_be_bytes(read(&mut header));
-        assert_eq!(format, 1, "Expected a MIDI type 1 file");
+        assert!(
+            format == 1 || (format == 0 && tracks == 1),
+            "Expected a MIDI type 1 or single-track type 0 file"
+        );
         assert!((1..=0x7fff).contains(&ticks_per_quarter));
         let mut midi = Self::default();
         for _ in 0..tracks {

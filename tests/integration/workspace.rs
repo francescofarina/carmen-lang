@@ -994,6 +994,7 @@ fn player_midi_clip_keeps_routing_shared_clock_and_passage_tail() {
     };
     let all = Midi::parse(&MidiExporter::clip_score(&score, 0.25, 0.75).unwrap());
     let bytes = MidiExporter::clip_player(&score, 0.25, 0.75, "Stable lead").unwrap();
+    assert_eq!(&bytes[8..12], &[0, 0, 0, 1]);
     let lead = Midi::parse(&bytes);
     assert_eq!(
         MidiExporter::clip_player_names(&score).unwrap(),
@@ -1002,7 +1003,7 @@ fn player_midi_clip_keeps_routing_shared_clock_and_passage_tail() {
     assert_eq!(lead.track_names, ["Stable lead"]);
     assert_eq!(lead.tempos, all.tempos);
     assert_eq!(lead.meters, all.meters);
-    assert_eq!(lead.track_ends, [Fraction::new(1, 2); 2]);
+    assert_eq!(lead.track_ends, [Fraction::new(1, 2)]);
     assert_eq!(lead.programs, [(Fraction::new(0, 1), 1, 73)]);
     assert_eq!(
         lead.notes,

@@ -826,8 +826,9 @@ beginning of the evaluated score. Use integers or fractions. The clip starts
 at zero, carries the shared clock, retriggers a held note at the clip boundary
 and retains any trailing silence. `--player` selects one unique exported MIDI
 track name, which uses its `@player` ID when declared. Omit the option to export
-all players. A single-player clip retains that player's channel and program
-from the equivalent all-player clip.
+all players. A single-player clip stores the clock and notes in one Type 0
+MIDI track, retaining the player's channel and program from the equivalent
+all-player clip.
 
 ### Inspecting and Debugging
 
