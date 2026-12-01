@@ -35,6 +35,12 @@ struct SourceFile {
     text: String,
 }
 
+struct SourceLine {
+    file: usize,
+    line: usize,
+    utf16_start: usize,
+}
+
 /// One source file in a project's include graph.
 #[derive(Debug)]
 pub struct ProjectOutlineFile {
@@ -54,7 +60,7 @@ pub struct ProjectOutlineInclude {
 pub struct ProjectSource {
     pub source: String,
     files: Vec<SourceFile>,
-    lines: Vec<(usize, usize)>,
+    lines: Vec<SourceLine>,
 }
 
 pub struct ProjectDiagnostic<'a> {
@@ -135,8 +141,12 @@ impl ProjectSource {
         let (file, line) = self
             .lines
             .get(expanded_line.saturating_sub(1))
-            .copied()
-            .or_else(|| self.lines.last().map(|&(file, line)| (file, line + 1)))
+            .map(|origin| (origin.file, origin.line))
+            .or_else(|| {
+                self.lines
+                    .last()
+                    .map(|origin| (origin.file, origin.line + 1))
+            })
             .unwrap_or((0, expanded_line));
         let original = &self.files[file];
         error.span.start.line = line;
@@ -147,6 +157,17 @@ impl ProjectSource {
             error,
             in_entry: file == 0,
         }
+    }
+
+    /// Find the original file and UTF-16 line start for one line of expanded source.
+    /// Returns whether the line belongs to the entry file.
+    pub fn utf16_line_origin(&self, expanded_line: usize) -> Option<(&Path, usize, bool)> {
+        let origin = self.lines.get(expanded_line.checked_sub(1)?)?;
+        Some((
+            &self.files[origin.file].path,
+            origin.utf16_start,
+            origin.file == 0,
+        ))
     }
 }
 
@@ -220,6 +241,7 @@ impl<'a> Loader<'a> {
         let text = self.expanded.files[index].text.clone();
         let path = self.expanded.files[index].path.clone();
         let includes = directives(&path, &text)?;
+        let mut utf16_start = 0;
         for (line_index, line) in text.split_inclusive('\n').enumerate() {
             let number = line_index + 1;
             if let Some((relative, span)) = includes.get(&number) {
@@ -236,12 +258,17 @@ impl<'a> Loader<'a> {
                         "Expanded project exceeds 16 MiB".into(),
                     ));
                 }
-                self.expanded.lines.push((index, number));
+                self.expanded.lines.push(SourceLine {
+                    file: index,
+                    line: number,
+                    utf16_start,
+                });
                 self.expanded.source.push_str(line);
                 if newline {
                     self.expanded.source.push('\n');
                 }
             }
+            utf16_start += line.encode_utf16().count();
         }
         self.active.pop();
         Ok(())

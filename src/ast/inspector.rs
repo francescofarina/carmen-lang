@@ -127,6 +127,18 @@ impl AstInspector {
                 self.dump_expression(value);
                 self.indent_level -= 1;
             }
+            Statement::ControlDeclaration {
+                name,
+                value,
+                minimum,
+                maximum,
+            } => {
+                self.indent();
+                self.writeln(&format!(
+                    "Control {name}: {} ({minimum} through {maximum})",
+                    value.node
+                ));
+            }
             Statement::FunctionDeclaration {
                 name, params, body, ..
             } => {

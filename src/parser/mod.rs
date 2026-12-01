@@ -15,6 +15,7 @@
 use crate::ast::*;
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Result, Span};
 use crate::lexer::{Token, TokenType};
+use std::collections::HashMap;
 
 /// Categorizes tokens for identifier validation during parsing.
 ///
@@ -1293,6 +1294,71 @@ impl Parser {
         })
     }
 
+    fn control_integer(&mut self) -> Result<Spanned<i32>> {
+        self.skip_comments();
+        let start = self.current_token().span.start;
+        let negative = self.match_token(&TokenType::Minus);
+        let token = self.current_token();
+        let TokenType::Number(value) = token.token_type else {
+            return Err(self.error("Expected a signed 32-bit integer in the control declaration"));
+        };
+        let signed = if negative { -value } else { value };
+        if signed.fract() != 0.0
+            || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&signed)
+            || start.line != token.span.end.line
+        {
+            return Err(self.error("Expected a signed 32-bit integer in the control declaration"));
+        }
+        let span = Span::new(start, self.advance().span.end);
+        self.skip_comments();
+        Ok(Spanned {
+            node: signed as i32,
+            span,
+        })
+    }
+
+    fn control_declaration(&mut self) -> Result<SpannedStatement> {
+        let start = self.advance().span.start;
+        let name = self.expect_identifier("a control name")?;
+        self.advance();
+        self.consume(TokenType::LeftParen, "Expected '(' after the control name")?;
+        let value = self.control_integer()?;
+        self.consume(TokenType::Comma, "Expected ',' before the control minimum")?;
+        let minimum = self.control_integer()?;
+        self.consume(TokenType::Comma, "Expected ',' before the control maximum")?;
+        let maximum = self.control_integer()?;
+        self.consume(
+            TokenType::RightParen,
+            "Expected ')' after the control maximum",
+        )?;
+        self.consume(
+            TokenType::Semicolon,
+            "Expected ';' after the control declaration",
+        )?;
+        if minimum.node > maximum.node {
+            return Err(ErrorSource::Parsing(format!(
+                "Control '{name}' has its minimum above its maximum"
+            ))
+            .with_span(Span::new(minimum.span.start, maximum.span.end)));
+        }
+        if !(minimum.node..=maximum.node).contains(&value.node) {
+            return Err(ErrorSource::Parsing(format!(
+                "Control '{name}' must be between {} and {}",
+                minimum.node, maximum.node
+            ))
+            .with_span(value.span));
+        }
+        Ok(Spanned {
+            node: Statement::ControlDeclaration {
+                name,
+                value,
+                minimum: minimum.node,
+                maximum: maximum.node,
+            },
+            span: Span::new(start, self.previous_token().span.end),
+        })
+    }
+
     fn function_declaration(&mut self) -> Result<SpannedStatement> {
         let start = self.current_token().span.start;
         self.consume(TokenType::Def, "Expected 'def'")?;
@@ -1479,11 +1545,39 @@ impl Parser {
                 break;
             }
 
-            let stmt = self.declaration()?;
+            let control = matches!(&self.current_token().token_type, TokenType::Identifier(name) if name == "control")
+                && self
+                    .tokens
+                    .get(self.current + 1)
+                    .is_some_and(|token| matches!(token.token_type, TokenType::Identifier(_)));
+            let stmt = if control {
+                self.control_declaration()?
+            } else {
+                self.declaration()?
+            };
             self.collect_trailing_comments(&stmt.span);
             statements.push(stmt);
 
             self.skip_comments();
+        }
+
+        let mut bindings = HashMap::new();
+        for statement in &statements {
+            let (name, is_control) = match &statement.node {
+                Statement::ControlDeclaration { name, .. } => (name, true),
+                Statement::VariableDeclaration { name, .. }
+                | Statement::FunctionDeclaration { name, .. } => (name, false),
+                _ => continue,
+            };
+            if bindings
+                .insert(name, is_control)
+                .is_some_and(|previous| previous || is_control)
+            {
+                return Err(ErrorSource::Parsing(format!(
+                    "Control '{name}' must have a unique top-level name"
+                ))
+                .with_span(statement.span));
+            }
         }
 
         let end_span = if statements.is_empty() {

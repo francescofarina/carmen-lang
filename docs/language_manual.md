@@ -488,6 +488,33 @@ let x = c4 |> major_third(); // Calls major_third with c4 as the argument, resul
 ```
 The piped-in value is taken as the first argument of the function. If the function has more than one argument, the remaining arguments can be passed in parentheses after the pipe operator.
 
+**Named score controls**
+
+Declare a top-level integer control with its current value, minimum, and
+maximum. The name is available as a number in following statements. The
+bounds are inclusive, and the name must be unique among top-level bindings.
+
+```carmen
+control answer_interval(7, -12, 12);
+let motif = [1/8 c4, 1/8 eb4, 1/4 g4];
+let answer = motif |> transpose(answer_interval);
+```
+
+Carmen reads the value from source during each run and reports an
+out-of-range value at its declaration. Studio can audition and edit controls
+in the entry file or a nested include. Put the controls in one file and the
+functions that use them in another to share a recipe across scores.
+
+The runnable [Controls Study](../examples/controls-study/Study.carmen) includes
+pitch, pulse and call-and-response recipes. Change `answer_interval` from
+`7` to `3` and listen for the same pulse under a lower answer. Change
+`pulse_subdivision` from `2` to `3` and hear a different rhythm under the same
+melody.
+
+```sh
+carmen --export midi examples/controls-study/Study.carmen controls-study.mid
+```
+
 **3. Conditional (`if`/`else`):**
 Evaluate expressions based on conditions. The `if` statement checks a condition and executes the corresponding body if true. An optional `else` clause can be provided for the false case.
 

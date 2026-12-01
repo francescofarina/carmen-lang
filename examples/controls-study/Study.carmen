@@ -1,0 +1,15 @@
+include "Material/Recipes.carmen";
+
+// Keep the pulse fixed. Audition answer_interval at 3, 7, and 12.
+// Then change pulse_subdivision and listen for the different slots.
+let motif = [1/8 c4, 1/8 eb4, 1/4 g4];
+let response = pitch_answer(motif, answer_interval);
+
+score "Controls Study" {
+    @tempo 104;
+    @time_signature 4/4;
+    timeline {
+        part "Call and Response" { answer_texture(motif, response); };
+        part "Pulse" { measured_pulse(c3, pulse_subdivision); 1/4 c3; };
+    };
+};

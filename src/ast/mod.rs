@@ -307,6 +307,13 @@ pub enum Statement {
         name: String,
         value: SpannedExpression,
     },
+    /// A top-level integer binding with an editable value and inclusive bounds.
+    ControlDeclaration {
+        name: String,
+        value: Spanned<i32>,
+        minimum: i32,
+        maximum: i32,
+    },
     /// Function declaration (`fn name(params) { body }`)
     FunctionDeclaration {
         name: String,
