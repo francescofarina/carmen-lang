@@ -33,6 +33,7 @@ use exporter::{ExportConfig, ExportFormat, ExportManager, ExportOutput};
 use interpreter::{Interpreter, Value};
 use lexer::{Lexer, Token};
 use parser::Parser;
+use std::collections::BTreeMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -61,6 +62,42 @@ use std::sync::{
 /// - The program encounters runtime errors during execution
 pub fn run(source: &str) -> Result<Value> {
     run_with_interpreter(&mut Interpreter::new(), source)
+}
+
+/// Evaluate source with temporary values for its declared top-level score controls.
+///
+/// # Errors
+/// Reports invalid source, unknown controls, or a value outside its declared bounds.
+pub fn run_with_controls(source: &str, controls: &BTreeMap<String, i32>) -> Result<Value> {
+    let mut program = parse(source)?;
+    let mut pending = controls.clone();
+    for statement in &mut program.statements {
+        let ast::Statement::ControlDeclaration {
+            name,
+            value,
+            minimum,
+            maximum,
+        } = &mut statement.node
+        else {
+            continue;
+        };
+        if let Some(trial) = pending.remove(name) {
+            if !(*minimum..=*maximum).contains(&trial) {
+                return Err(ErrorSource::Runtime(format!(
+                    "Control '{name}' must be between {minimum} and {maximum}, received {trial}"
+                ))
+                .with_span(value.span));
+            }
+            value.node = trial;
+        }
+    }
+    if let Some(name) = pending.keys().next() {
+        return Err(
+            ErrorSource::Runtime(format!("Unknown score control '{name}'"))
+                .with_span(Span::single(Position::start())),
+        );
+    }
+    Interpreter::new().interpret(&program)
 }
 
 /// Evaluate a single source and retain locations for supported note expressions.

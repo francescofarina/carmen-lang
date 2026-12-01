@@ -41,14 +41,59 @@ fn chunk(out: &mut Vec<u8>, track: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn write_event(track: &mut Vec<u8>, cursor: &mut u64, time: u64, bytes: &[u8]) -> Result<()> {
+    delta(track, time - *cursor)?;
+    track.extend_from_slice(bytes);
+    *cursor = time;
+    Ok(())
+}
+
 impl MidiExporter {
     /// Export a passage while retaining the full score's player tracks and routing.
     pub fn clip_score(score: &Score, start: f64, end: f64) -> Result<Vec<u8>> {
         Self::clip(&player_performance(score)?.0, start, end)
     }
 
+    /// Names that identify a single MIDI player in the complete score.
+    pub fn clip_player_names(score: &Score) -> Result<Vec<String>> {
+        let mut names = BTreeMap::new();
+        for track in player_performance(score)?.0.tracks {
+            *names.entry(track.name).or_insert(0) += 1;
+        }
+        Ok(names
+            .into_iter()
+            .filter_map(|(name, count)| (count == 1).then_some(name))
+            .collect())
+    }
+
+    /// Export one uniquely named player, with its original routing and the full passage clock.
+    pub fn clip_player(score: &Score, start: f64, end: f64, player: &str) -> Result<Vec<u8>> {
+        let (performance, _) = player_performance(score)?;
+        let mut matches = performance
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.name == player);
+        let (index, _) = matches
+            .next()
+            .ok_or_else(|| invalid(format!("Unknown MIDI player '{player}'")))?;
+        if matches.next().is_some() {
+            return Err(invalid(format!("MIDI player name '{player}' is ambiguous")));
+        }
+        Self::clip_tracks(&performance, start, end, Some(index))
+    }
+
     /// Export a passage in whole-note units, rebased to zero at the existing MIDI resolution.
     pub fn clip(performance: &Performance, start: f64, end: f64) -> Result<Vec<u8>> {
+        Self::clip_tracks(performance, start, end, None)
+    }
+
+    fn clip_tracks(
+        performance: &Performance,
+        start: f64,
+        end: f64,
+        player: Option<usize>,
+    ) -> Result<Vec<u8>> {
         if !start.is_finite()
             || !end.is_finite()
             || start < 0.0
@@ -61,13 +106,14 @@ impl MidiExporter {
         if start >= end {
             return Err(invalid("Select a passage of at least one MIDI tick"));
         }
-        Self::encode(performance, Some((start, end)), None)
+        Self::encode(performance, Some((start, end)), None, player)
     }
 
     fn encode(
         performance: &Performance,
         clip: Option<(u64, u64)>,
         cue: Option<&Cue>,
+        player: Option<usize>,
     ) -> Result<Vec<u8>> {
         if performance.tracks.len() > 16 {
             return Err(invalid("MIDI export supports up to 16 part channels"));
@@ -81,11 +127,19 @@ impl MidiExporter {
         let mut available = (0..16).filter(|ch| *ch != 9 && !used.contains(ch));
         let (origin, limit) = clip.unwrap_or((0, ticks(performance.length)));
         let end = limit - origin;
-        let mut output = b"MThd\x00\x00\x00\x06\x00\x01".to_vec();
-        output.extend_from_slice(&(performance.tracks.len() as u16 + 1).to_be_bytes());
+        let mut output = b"MThd\x00\x00\x00\x06".to_vec();
+        // Keep the player and clock in one receiving lane for a single-player clip.
+        let multi_track = player.is_none();
+        let tracks = if multi_track {
+            performance.tracks.len() as u16 + 1
+        } else {
+            1
+        };
+        output.extend_from_slice(&u16::from(multi_track).to_be_bytes());
+        output.extend_from_slice(&tracks.to_be_bytes());
         output.extend_from_slice(&PPQ.to_be_bytes());
 
-        let mut events: Vec<_> = settings(&performance.tempos, clip)
+        let mut clock: Vec<_> = settings(&performance.tempos, clip)
             .map(|(at, micros)| {
                 let [_, high, middle, low] = micros.to_be_bytes();
                 (at, vec![0xff, 0x51, 3, high, middle, low])
@@ -97,34 +151,45 @@ impl MidiExporter {
                     "MIDI cannot represent the meter {num}/{den}"
                 )));
             }
-            events.push((
+            clock.push((
                 at,
                 vec![0xff, 0x58, 4, num as u8, den.trailing_zeros() as u8, 24, 8],
             ));
         }
-        events.sort_by_key(|event| event.0);
-        let mut track = Vec::new();
-        if let Some(cue) = cue {
-            let [hours, minutes, seconds, frames] = cue.clock;
-            let rate = match cue.rate {
-                24 => 0,
-                25 => 0x20,
-                30 => 0x60,
-                _ => return Err(invalid("Invalid cue frame rate")),
-            };
-            track.extend_from_slice(&[0, 0xff, 0x54, 5, rate | hours, minutes, seconds, frames, 0]);
+        clock.sort_by_key(|event| event.0);
+        if multi_track {
+            let mut track = Vec::new();
+            if let Some(cue) = cue {
+                let [hours, minutes, seconds, frames] = cue.clock;
+                let rate = match cue.rate {
+                    24 => 0,
+                    25 => 0x20,
+                    30 => 0x60,
+                    _ => return Err(invalid("Invalid cue frame rate")),
+                };
+                track.extend_from_slice(&[
+                    0,
+                    0xff,
+                    0x54,
+                    5,
+                    rate | hours,
+                    minutes,
+                    seconds,
+                    frames,
+                    0,
+                ]);
+            }
+            let mut cursor = 0;
+            for (time, event) in &clock {
+                write_event(&mut track, &mut cursor, *time, event)?;
+            }
+            delta(&mut track, end - cursor)?;
+            track.extend_from_slice(&[0xff, 0x2f, 0]);
+            chunk(&mut output, &track)?;
+            clock.clear();
         }
-        let mut cursor = 0;
-        for (time, event) in events {
-            delta(&mut track, time - cursor)?;
-            track.extend_from_slice(&event);
-            cursor = time;
-        }
-        delta(&mut track, end - cursor)?;
-        track.extend_from_slice(&[0xff, 0x2f, 0]);
-        chunk(&mut output, &track)?;
 
-        for part in &performance.tracks {
+        for (index, part) in performance.tracks.iter().enumerate() {
             let channel = if let Some(channel) = part.channel {
                 channel - 1
             } else {
@@ -132,6 +197,9 @@ impl MidiExporter {
                     .next()
                     .ok_or_else(|| invalid("No MIDI channel is available for another part"))?
             };
+            if player.is_some_and(|selected| selected != index) {
+                continue;
+            }
             let mut by_pitch = [0; 128];
             let mut events = Vec::with_capacity(part.notes.len() * 2 + part.programs.len());
             for (time, program) in settings(&part.programs, clip) {
@@ -166,18 +234,28 @@ impl MidiExporter {
             delta(&mut track, part.name.len() as u64)?;
             track.extend_from_slice(part.name.as_bytes());
             let mut cursor = 0;
+            let mut clock_events = clock.iter().peekable();
             for (time, kind, pitch, velocity) in events {
-                delta(&mut track, time - cursor)?;
-                if kind == 1 {
-                    track.extend_from_slice(&[channel | 0xc0, pitch]);
-                } else {
-                    track.extend_from_slice(&[
-                        channel | if kind == 2 { 0x90 } else { 0x80 },
-                        pitch,
-                        velocity,
-                    ]);
+                while let Some((at, event)) = clock_events.next_if(|(at, _)| *at <= time) {
+                    write_event(&mut track, &mut cursor, *at, event)?;
                 }
-                cursor = time;
+                if kind == 1 {
+                    write_event(&mut track, &mut cursor, time, &[channel | 0xc0, pitch])?;
+                } else {
+                    write_event(
+                        &mut track,
+                        &mut cursor,
+                        time,
+                        &[
+                            channel | if kind == 2 { 0x90 } else { 0x80 },
+                            pitch,
+                            velocity,
+                        ],
+                    )?;
+                }
+            }
+            for (at, event) in clock_events {
+                write_event(&mut track, &mut cursor, *at, event)?;
             }
             delta(&mut track, end - cursor)?;
             track.extend_from_slice(&[0xff, 0x2f, 0]);
@@ -282,7 +360,7 @@ fn settings<T: Copy>(
 impl Exporter for MidiExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
         let (performance, cue) = player_performance(score)?;
-        let data = Self::encode(&performance, None, cue.as_ref())?;
+        let data = Self::encode(&performance, None, cue.as_ref(), None)?;
         writer
             .write_all(&data)
             .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))

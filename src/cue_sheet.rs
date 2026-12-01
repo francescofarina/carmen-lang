@@ -4,7 +4,7 @@ use crate::common::fraction::Fraction;
 use crate::core::{context::measures, Cue};
 use crate::errors::{Position, Result, Span};
 use crate::performance::{invalid, Performance, PerformanceMovement};
-use std::collections::btree_map;
+use std::collections::{btree_map, BTreeMap};
 use std::fmt::Write;
 use std::iter::Peekable;
 
@@ -13,10 +13,141 @@ const ZERO: Fraction = Fraction {
     denominator: 1,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum CuePointKind {
     CueStart,
     Rehearsal,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CueTimingStatus {
+    Unchanged,
+    Shifted,
+    Added,
+    Removed,
+    Ambiguous,
+    FrameRateChanged,
+}
+
+impl CueTimingStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unchanged => "unchanged",
+            Self::Shifted => "shifted",
+            Self::Added => "added",
+            Self::Removed => "removed",
+            Self::Ambiguous => "ambiguous",
+            Self::FrameRateChanged => "frame_rate_changed",
+        }
+    }
+}
+
+pub struct CueTimingChange<'a> {
+    pub cue_id: &'a str,
+    pub kind: CuePointKind,
+    pub mark: &'a str,
+    pub status: CueTimingStatus,
+    pub before: Option<&'a PicturePosition>,
+    pub after: Option<&'a PicturePosition>,
+}
+
+impl CueTimingChange<'_> {
+    /// Signed change in absolute picture frames when the two rates match.
+    pub fn frame_delta(&self) -> Option<i128> {
+        let (before, after) = (self.before?, self.after?);
+        (before.cue.rate == after.cue.rate)
+            .then(|| i128::from(after.frame) - i128::from(before.frame))
+    }
+}
+
+/// Match picture cue starts and rehearsal marks by cue ID, kind and exact label.
+/// Repeated labels within either take are reported as ambiguous.
+pub fn compare_cue_timing<'a>(
+    before: &'a [CuePoint],
+    after: &'a [CuePoint],
+) -> Vec<CueTimingChange<'a>> {
+    let mut keys = BTreeMap::new();
+    for (points, side) in [(before, 0), (after, 1)] {
+        for point in points {
+            let Some(picture) = &point.picture else {
+                continue;
+            };
+            let (pair, ambiguous) = keys
+                .entry((picture.cue.id.as_str(), point.kind, point.label.as_str()))
+                .or_insert(([None; 2], false));
+            *ambiguous |= pair[side].replace(picture).is_some();
+        }
+    }
+    let mut changes: Vec<_> = keys
+        .into_iter()
+        .map(|((cue_id, kind, mark), ([before, after], ambiguous))| {
+            use CueTimingStatus::*;
+            let (status, before, after) = if ambiguous {
+                (Ambiguous, None, None)
+            } else {
+                let status = match (before, after) {
+                    (Some(a), Some(b)) if a.cue.rate != b.cue.rate => FrameRateChanged,
+                    (Some(a), Some(b)) if a.frame != b.frame => Shifted,
+                    (Some(_), Some(_)) => Unchanged,
+                    (None, Some(_)) => Added,
+                    _ => Removed,
+                };
+                (status, before, after)
+            };
+            CueTimingChange {
+                cue_id,
+                kind,
+                mark,
+                status,
+                before,
+                after,
+            }
+        })
+        .collect();
+    changes.sort_by_key(|row| {
+        let frame = row
+            .after
+            .or(row.before)
+            .map_or(u64::MAX, |point| point.frame);
+        (row.cue_id, frame, row.kind, row.mark)
+    });
+    changes
+}
+
+/// Serialize both comparison clocks and the signed frame delta as UTF-8 CSV.
+pub fn cue_timing_csv(changes: &[CueTimingChange<'_>], takes: Option<[&str; 2]>) -> String {
+    let mut output = String::from("take_a,take_b,cue_id,kind,mark,status,fps_a,frame_a,timecode_a,fps_b,frame_b,timecode_b,delta_frames\r\n");
+    let [before, after] = takes.unwrap_or_default().map(csv_text);
+    for change in changes {
+        write!(
+            output,
+            "{before},{after},{},{},{},{},",
+            csv_text(change.cue_id),
+            change.kind.as_str(),
+            csv_text(change.mark),
+            change.status.as_str()
+        )
+        .unwrap();
+        for picture in [change.before, change.after] {
+            if let Some(picture) = picture {
+                write!(
+                    output,
+                    "{},{},{},",
+                    picture.cue.rate,
+                    picture.frame,
+                    picture.timecode()
+                )
+                .unwrap();
+            } else {
+                output.push_str(",,,");
+            }
+        }
+        if let Some(delta) = change.frame_delta() {
+            write!(output, "{delta}").unwrap();
+        }
+        output.push_str("\r\n");
+    }
+    output
 }
 
 impl CuePointKind {

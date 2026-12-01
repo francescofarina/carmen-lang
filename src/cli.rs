@@ -10,14 +10,18 @@
 use crate::analysis::{
     changed_bars_csv, compare_movement_bars, RhythmScope, ScoreAnalysis, ScoreChanges,
 };
+use crate::common::fraction::Fraction;
 use crate::core::Score;
-use crate::cue_sheet::{cue_points, cue_sheet_csv};
+use crate::cue_sheet::{compare_cue_timing, cue_points, cue_sheet_csv, cue_timing_csv};
+use crate::exporter::midi::MidiExporter;
 use crate::performance::Performance;
 use crate::project::ProjectSource;
 use crate::{
     errors::{reporter, CarmenError, ErrorSource},
-    parse, run, tokenize, ExportConfig, ExportFormat, ExportManager, ExportOutput, Value,
+    parse, run, run_with_controls, tokenize, ExportConfig, ExportFormat, ExportManager,
+    ExportOutput, Value,
 };
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -40,9 +44,67 @@ pub fn run_cli() {
 /// - 2 args: Parse, tokenize, or inspect operations
 /// - 3+ args: Inspect with output file or export operations
 fn run_cli_app() -> Result<(), ErrorSource> {
-    let args: Vec<String> = std::env::args().collect();
+    let mut args: Vec<String> = std::env::args().collect();
+    let mut controls = BTreeMap::new();
+    let mut first = 1;
+    while args.get(first).is_some_and(|arg| arg == "--set") {
+        let (name, value) = args
+            .get(first + 1)
+            .and_then(|arg| arg.split_once('='))
+            .filter(|(name, _)| !name.is_empty())
+            .ok_or_else(|| ErrorSource::Cli("Use --set <control>=<integer>".into()))?;
+        let value: i32 = value.parse().map_err(|_| {
+            ErrorSource::Cli(format!("Control '{name}' needs a signed 32-bit integer"))
+        })?;
+        if controls.insert(name.to_owned(), value).is_some() {
+            return Err(ErrorSource::Cli(format!(
+                "Control '{name}' was set more than once"
+            )));
+        }
+        first += 2;
+    }
+    args.drain(1..first);
+    let supports_controls = match args.get(1).map(String::as_str) {
+        Some("--export" | "--midi-clip") => true,
+        Some(file) => args.len() == 2 && !file.starts_with("--"),
+        None => false,
+    };
+    if !controls.is_empty() && !supports_controls {
+        return Err(ErrorSource::Cli(
+            "Use --set before a score file or an export command".into(),
+        ));
+    }
 
     if let [_, flag, rest @ ..] = args.as_slice() {
+        if flag == "--compare-cues" {
+            return match rest {
+                [before, after] => compare_cues(before, after),
+                _ => Err(ErrorSource::Cli(
+                    "Usage: --compare-cues <before> <after>".into(),
+                )),
+            };
+        }
+        if flag == "--midi-clip" {
+            let (player, rest) = match rest {
+                [selector, player, rest @ ..] if selector == "--player" => {
+                    (Some(player.as_str()), rest)
+                }
+                _ => (None, rest),
+            };
+            return match rest {
+                [start, end, file, output @ ..] if output.len() <= 1 => export_clip(
+                    start,
+                    end,
+                    file,
+                    output.first().map(String::as_str),
+                    player,
+                    &controls,
+                ),
+                _ => Err(ErrorSource::Cli(
+                    "Usage: --midi-clip [--player <name>] <start> <end> <file> [output]".into(),
+                )),
+            };
+        }
         if flag == "--compare-bars" {
             return match rest {
                 [before, after] if before != "--movement" => compare_bars(before, after, None),
@@ -78,6 +140,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                 input,
                 output.first().map(String::as_str),
                 Some(number),
+                &controls,
             );
         }
     }
@@ -89,7 +152,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         }
         2 => {
             let filename = &args[1];
-            run_file(filename)
+            run_file(filename, &controls)
         }
         3 => match args[1].as_str() {
             "--import-musicxml" => {
@@ -129,7 +192,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             "--export" => {
                 let format = &args[2];
                 let input_file = &args[3];
-                export_file(format, input_file, None, None)
+                export_file(format, input_file, None, None, &controls)
             }
             _ => {
                 print_usage(&args[0]);
@@ -141,7 +204,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                 let format = &args[2];
                 let input_file = &args[3];
                 let output_file = &args[4];
-                export_file(format, input_file, Some(output_file), None)
+                export_file(format, input_file, Some(output_file), None, &controls)
             }
             _ => {
                 print_usage(&args[0]);
@@ -166,6 +229,9 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
     eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
+    eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");
+    eprintln!("  --midi-clip [--player <name>] <start> <end> <file> [output]  Export a passage in whole-note coordinates");
+    eprintln!("  --set <control>=<integer>   Place before a file or export command to trial a score control");
     eprintln!("  --export <format> <file>    Export to stdout");
     eprintln!("  --export <format> <file> <output>  Export to file");
     eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
@@ -212,18 +278,25 @@ fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource 
 ///
 /// # Arguments
 /// * `filename` - Path to the Carmen script file to execute
-fn run_file(filename: &str) -> Result<(), ErrorSource> {
+fn evaluate_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Value, ErrorSource> {
     let source = read_file_source(filename)?;
-
-    match run(&source.source) {
-        Ok(value) => {
-            if !matches!(value, Value::Nil) {
-                println!("{value}");
-            }
-            Ok(())
-        }
-        Err(error) => Err(report_file_error(&source, error)),
+    if controls.is_empty() {
+        return run(&source.source).map_err(|error| report_file_error(&source, error));
     }
+    let value = run_with_controls(&source.source, controls)
+        .map_err(|error| report_file_error(&source, error))?;
+    for (name, value) in controls {
+        eprintln!("Using temporary control {name}={value}");
+    }
+    Ok(value)
+}
+
+fn run_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<(), ErrorSource> {
+    let value = evaluate_file(filename, controls)?;
+    if !matches!(value, Value::Nil) {
+        println!("{value}");
+    }
+    Ok(())
 }
 
 /// Parses a Carmen file and prints the resulting AST in debug format.
@@ -306,6 +379,7 @@ fn export_file(
     input_file: &str,
     output_file: Option<&str>,
     movement: Option<usize>,
+    controls: &BTreeMap<String, i32>,
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
     let format_name = format_str.to_lowercase();
@@ -322,7 +396,7 @@ fn export_file(
         }
     };
 
-    let score = read_score(input_file)?;
+    let score = read_score(input_file, controls)?;
     let Some(format) = format else {
         if format_name == "rhythm-analysis" {
             let analysis = ScoreAnalysis::from_score(&score).map_err(|error| error.source)?;
@@ -330,14 +404,14 @@ fn export_file(
             let csv = analysis
                 .rhythm_csv(scope, None)
                 .map_err(|error| error.source)?;
-            return write_csv(&csv, output_file);
+            return write_output(csv.as_bytes(), output_file);
         }
         let (performance, movements) =
             Performance::from_score_with_movements(&score).map_err(|error| error.source)?;
         let points =
             cue_points(&performance, &movements, movement).map_err(|error| error.source)?;
         let csv = cue_sheet_csv(&points, score.name.as_deref().unwrap_or("Score"), None);
-        return write_csv(&csv, output_file);
+        return write_output(csv.as_bytes(), output_file);
     };
     let score = if let Some(number) = movement {
         score
@@ -372,34 +446,32 @@ fn export_file(
     Ok(())
 }
 
-fn read_score(filename: &str) -> Result<Score, ErrorSource> {
-    let source = read_file_source(filename)?;
-    let mut interpreter = crate::Interpreter::new();
-    match crate::run_with_interpreter(&mut interpreter, &source.source) {
-        Ok(Value::Score(score)) => Ok(score),
-        Ok(other_value) => Err(ErrorSource::Cli(format!(
+fn read_score(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Score, ErrorSource> {
+    match evaluate_file(filename, controls)? {
+        Value::Score(score) => Ok(score),
+        other_value => Err(ErrorSource::Cli(format!(
             "Input does not produce a score, got: {}",
             other_value.type_name()
         ))),
-        Err(error) => Err(report_file_error(&source, error)),
     }
 }
 
-fn write_csv(csv: &str, output: Option<&str>) -> Result<(), ErrorSource> {
+fn write_output(bytes: &[u8], output: Option<&str>) -> Result<(), ErrorSource> {
     match output {
-        Some(path) => std::fs::write(path, csv)
+        Some(path) => std::fs::write(path, bytes)
             .map(|()| println!("Successfully exported to: {path}"))
             .map_err(|error| ErrorSource::Cli(format!("{path}: {error}"))),
         None => io::stdout()
             .lock()
-            .write_all(csv.as_bytes())
+            .write_all(bytes)
             .map_err(|error| ErrorSource::Cli(error.to_string())),
     }
 }
 
 fn compare_bars(before: &str, after: &str, movement: Option<&str>) -> Result<(), ErrorSource> {
-    let before = read_score(before)?;
-    let after = read_score(after)?;
+    let controls = BTreeMap::new();
+    let before = read_score(before, &controls)?;
+    let after = read_score(after, &controls)?;
     let changes = (|| {
         if let Some(name) = movement {
             compare_movement_bars(&before, &after, name)
@@ -409,7 +481,7 @@ fn compare_bars(before: &str, after: &str, movement: Option<&str>) -> Result<(),
     })()
     .map_err(|error| error.source)?;
     match changes {
-        ScoreChanges::Bars(changes) => write_csv(&changed_bars_csv(&changes, movement), None),
+        ScoreChanges::Bars(changes) => write_output(changed_bars_csv(&changes, movement).as_bytes(), None),
         ScoreChanges::MeterMismatch(at) => Err(ErrorSource::Cli(format!(
             "Meter maps diverge at {at} whole notes from the movement start"
         ))),
@@ -417,4 +489,45 @@ fn compare_bars(before: &str, after: &str, movement: Option<&str>) -> Result<(),
             "Compare one movement with matching parts, voices, and bar counts. Use --movement <name> for multi-movement scores.".into(),
         )),
     }
+}
+
+fn compare_cues(before: &str, after: &str) -> Result<(), ErrorSource> {
+    fn read_points(filename: &str) -> Result<Vec<crate::cue_sheet::CuePoint>, ErrorSource> {
+        let score = read_score(filename, &BTreeMap::new())?;
+        let (performance, movements) =
+            Performance::from_score_with_movements(&score).map_err(|error| error.source)?;
+        cue_points(&performance, &movements, None).map_err(|error| error.source)
+    }
+    let before = read_points(before)?;
+    let after = read_points(after)?;
+    write_output(
+        cue_timing_csv(&compare_cue_timing(&before, &after), None).as_bytes(),
+        None,
+    )
+}
+
+fn export_clip(
+    start: &str,
+    end: &str,
+    file: &str,
+    output: Option<&str>,
+    player: Option<&str>,
+    controls: &BTreeMap<String, i32>,
+) -> Result<(), ErrorSource> {
+    let offset = |text: &str| {
+        text.parse::<Fraction>()
+            .map(|time| time.to_f64())
+            .map_err(|error| {
+                ErrorSource::Cli(format!("Invalid whole-note offset '{text}': {error}"))
+            })
+    };
+    let (start, end) = (offset(start)?, offset(end)?);
+    let score = read_score(file, controls)?;
+    let bytes = if let Some(player) = player {
+        MidiExporter::clip_player(&score, start, end, player)
+    } else {
+        MidiExporter::clip_score(&score, start, end)
+    }
+    .map_err(|error| error.source)?;
+    write_output(&bytes, output)
 }

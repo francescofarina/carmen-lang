@@ -801,6 +801,35 @@ uses the same format for its two visible lanes, with the take name, passage
 bounds and shared-attack status. The CLI leaves those Studio-specific fields
 empty.
 
+### Trialling named controls and preparing a revised handoff
+
+These commands are available when building Carmen from `main`.
+
+```sh
+carmen --set answer_interval=3 --export midi examples/controls-study/Study.carmen answer-3.mid
+carmen --compare-cues approved.carmen revised.carmen > cue-comparison.csv
+carmen --midi-clip --player "Flute" 3/16 9/16 revised.carmen flute.mid
+```
+
+Place each `--set name=integer` before the input file or export command.
+Carmen evaluates the included control declaration with that value for this run,
+prints the chosen value to stderr, and leaves the project files intact. Repeat
+the flag for different controls. Each value must fit the declared range.
+
+`--compare-cues` matches picture-anchored cue starts and rehearsal marks by
+`@cue` ID and exact mark label, even when movements are reordered. It reports
+both timecodes and the signed frame difference at the same frame rate. Added,
+removed, and frame-rate changes have their own statuses.
+
+`--midi-clip` measures start and exclusive end in whole notes from the
+beginning of the evaluated score. Use integers or fractions. The clip starts
+at zero, carries the shared clock, retriggers a held note at the clip boundary
+and retains any trailing silence. `--player` selects one unique exported MIDI
+track name, which uses its `@player` ID when declared. Omit the option to export
+all players. A single-player clip stores the clock and notes in one Type 0
+MIDI track, retaining the player's channel and program from the equivalent
+all-player clip.
+
 ### Inspecting and Debugging
 
 Carmen provides several tools to help you inspect your code and debug issues.
