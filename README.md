@@ -59,11 +59,11 @@ You will need to have the [Rust programming language](https://www.rust-lang.org/
 1.  **Clone the repository:**
     ```bash
     git clone https://github.com/francescofarina/carmen-lang.git
-    cd carmen
+    cd carmen-lang
     ```
 2.  **Build the project:**
     ```bash
-    cargo build --release
+    cargo build --release --locked
     ```
     The compiled binary will be located at `target/release/carmen`.
 
@@ -107,6 +107,7 @@ carmen --export midi your_score.carmen score.mid
 
 # Export just the second movement, with its own meter, tempo, and part timing
 carmen --export musicxml --movement 2 your_score.carmen movement-2.musicxml
+carmen --export cue-sheet --movement 2 your_score.carmen movement-2.cues.csv
 
 # Export to a plain text summary
 carmen --export text your_score.carmen summary.txt

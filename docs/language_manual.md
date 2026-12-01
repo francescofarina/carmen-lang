@@ -1,14 +1,14 @@
 # Carmen Language
 
-Carmen is a programmatic music composition language
+Carmen is a programming language for composing music.
 
 ## Syntax
 
 ### Basics
-Curly braces `{}` are used for blocks and sets. Square brackets `[]` for lists. Parenthesis `()` for tuples and function calls.
+Use `{}` for blocks and sets, `[]` for lists, and `()` for tuples and function calls.
 
 
-Comments start with a `//` and continue to the end of the line. They must be captured by the parser (e.g. to be repositioned correctly in by a formatter) but are ignored by the interpreter.
+Comments begin with `//` and continue to the end of the line.
 
 ```carmen
 // This is a comment
@@ -34,8 +34,8 @@ Semicolons are used to terminate statements. In the REPL, expressions without se
 Arithmetic operations use standard symbols: `+`, `-`, `*`, `/`, `%`. Comparisons use `==`, `!=`, `<`, `>`, `<=`, `>=`.
 Logical operations use `and`, `or`, `not`.
 
-- `+` and `*` can be used for both numbers and lists (concatenation) - hence on musical sequences (see below).
-- arithmetic operators can be used on numbers, durations, and time values.
+- Use `+` to join lists and `*` to repeat a list a whole number of times.
+- Add two durations or multiply a duration by a non-negative integer. A contiguous fraction such as `1/4` is a duration literal. Use spaces, as in `1 / 4`, for numeric division.
 
 ### Metadata
 Metadata are specified as `@` statements. They provide additional information about the composition, such as title, composer, copyright, and other relevant details.
@@ -399,10 +399,10 @@ score "Simple Song" {
 
 ## Controlling the Musical Context
 
-These functions modify the musical context from their point of evaluation onwards. They typically add control events to the timeline.
+These `@` declarations change the musical context at their position in the score.
 
 **1. `tempo`:**
-Sets the tempo in Beats Per Minute (BPM) and adds a `Tempo` event to the timeline. The tempo affects all subsequent musical expressions until changed again.
+Sets the tempo in quarter-note beats per minute. Playback and MIDI use 120 when the score supplies no tempo.
 ```carmen
 @tempo 120; // Set initial tempo to 120 BPM
 ```
@@ -415,7 +415,7 @@ Sets the time signature as `@time_signature NUMERATOR/DENOMINATOR`. LilyPond exp
 @time_signature 3/4; // Waltz time (3 beats per measure, quarter note gets the beat)
 ```
 
-> It defaults to `None` if not specified, meaning no time signature is applied. This is useful for free-form music or when the time signature is not relevant.
+Playback, bar navigation where available, and MusicXML use 4/4 when a score supplies no time signature. LilyPond can leave the default meter implicit.
 
 **3. `key_signature`:**
 Sets the key signature from a quoted tonic and an optional mode. The mode defaults to major.
@@ -488,7 +488,7 @@ let x = c4 |> major_third(); // Calls major_third with c4 as the argument, resul
 ```
 The piped-in value is taken as the first argument of the function. If the function has more than one argument, the remaining arguments can be passed in parentheses after the pipe operator.
 
-**Named score controls**
+### Named score controls
 
 Declare a top-level integer control with its current value, minimum, and
 maximum. The name is available as a number in following statements. The
@@ -611,7 +611,7 @@ let answer = phrase |> shuffle_pitches(7);
 
 The first sounding slot becomes the C5–G5 chord and keeps its piano staccato eighth note. Re-run with seed `11` to try another ordering. Different seeds can produce the same permutation, especially on a short phrase. See the [two-part example](../tests/fixtures/workspace/pitch-shuffle.carmen).
 
-- `invert` or `I`: inverts a pitch, pitch class, pitch class set, or sequence around a given axis. The axis can be either a pitch class (for chromatic inversion) or a specific pitch (for octave-preserving inversion).
+- `invert` or `I`: a pitch-class axis accepts pitches, pitch classes and pitch-class sets. A specific pitch axis accepts a single pitch, reflecting its sounding pitch around the axis.
 
   - Chromatic Inversion (around pitch class): Let $I_n$ be the inversion operator around pitch class $n$, then if $y = I_n(x)$ it means that $n - x = y \bmod 12$.
 
@@ -629,7 +629,7 @@ The first sounding slot becomes the C5–G5 chord and keeps its piano staccato e
   g4 |> invert(c4); // G4 around C4 returns F3
   ```
 
-For single pitches, chromatic inversion operates on the pitch class and preserves the original octave, while pitch inversion operates on the full MIDI value. For sequences, the inversion is applied to each musical event recursively.
+Pitch-class inversion of a pitch uses the octave of the input's sounding note. To invert a line in Carmen source, apply the operation to each pitch when constructing the events.
 
 
 ### Other constructs
@@ -637,7 +637,7 @@ For single pitches, chromatic inversion operates on the pitch class and preserve
 ```carmen
 (0, 7) |> ic(); // Returns 5
 ```
-- `interval_class_content`
+- `interval_class_content(set)` returns six pair counts ordered by interval class 1 through 6.
 
 - `interval_class_vector` or `ic_vector`: return the interval class vector
 ```carmen
@@ -712,7 +712,7 @@ You can type Carmen code directly into the REPL and see the results immediately.
 carmen --import-musicxml ensemble.musicxml > ensemble.carmen
 ```
 
-Import an uncompressed partwise MusicXML file to create editable Carmen
+Import an uncompressed UTF-8 partwise MusicXML file to create editable Carmen
 source. The importer retains written pitches, chords, rests, independent
 voices, basic clefs and keys, regular meters, playback tempos and constant
 part transposition. It joins adjacent tied notes and chords when their written
@@ -767,9 +767,14 @@ Elapsed seconds use the MIDI tempo clock. With a picture cue, each row also
 contains its cue ID, revision, frame rate, absolute non-drop frame index and
 timecode. A mark inside a frame uses its containing frame.
 
-MIDI uses 20,160 ticks per quarter note. Times that fall between ticks round to the nearest tick. Each part has its own MIDI channel, and overlapping notes of the same pitch in one part require separate channels. Export reports unsupported meters or channel assignments.
+MIDI uses 20,160 ticks per quarter note and rounds to the nearest tick.
+Whole-score exports assign a recurring player one named track across movements.
+MIDI has 16 channels. Carmen reserves channel 10 from automatic assignment,
+and you can assign it explicitly with `@channel 10;`. Overlapping notes of
+the same sounding pitch on one channel require separate parts and channels.
+Export reports unsupported meters and conflicting channel assignments.
 
-MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. The selected movement starts at its own time zero and retains inherited score settings. LilyPond can engrave the complete score in one file.
+MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
 
 ### Inspecting and Debugging
 
