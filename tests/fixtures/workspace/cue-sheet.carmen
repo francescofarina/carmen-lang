@@ -1,0 +1,20 @@
+score "Cue Sheet Example" {
+    @tempo 120;
+    movement "Prelude" {
+        timeline { part "Flute" { @rehearsal "Count-in"; 1/4 c4; }; };
+    };
+    movement "Opening" {
+        @cue ("M01", "v2", "01:00:00:12", 24, "Reel.mov");
+        timeline {
+            part "Flute" {
+                @rehearsal "Picture starts";
+                1/8 g4;
+                @tempo 120; @time_signature 3/8;
+                1/4 a4;
+                @rehearsal "Cut, camera β";
+                @rehearsal "Lighting change";
+                1/8 c5;
+            };
+        };
+    };
+};

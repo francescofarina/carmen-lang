@@ -2,12 +2,79 @@ use super::midi::Midi;
 use carmen_lang::{
     analysis::{ChangeKind, ScoreAnalysis, ScoreChanges},
     common::fraction::Fraction,
+    cue_sheet::{cue_points, cue_sheet_csv, CuePointKind},
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
     interpreter::Value,
     performance::Performance,
     project::ProjectSource,
     run, run_cancellable, run_with_source_trace, EvaluationCancellation,
 };
+
+#[test]
+fn cue_sheet_retains_opening_frame_and_recalculates_late_hits() {
+    let source = include_str!("../fixtures/workspace/cue-sheet.carmen");
+    let evaluate = |source: &str, movement| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected a score")
+        };
+        let (performance, movements) = Performance::from_score_with_movements(&score).unwrap();
+        cue_points(&performance, &movements, movement).unwrap()
+    };
+    let a = evaluate(source, None);
+    let b = evaluate(
+        &source.replace("@tempo 120; @time_signature", "@tempo 80; @time_signature"),
+        None,
+    );
+    assert_eq!(a.len(), 5);
+    assert!(a[0].picture.is_none());
+    assert_eq!(a[1].kind, CuePointKind::CueStart);
+    assert_eq!(a[1].picture.as_ref().unwrap().timecode(), "01:00:00:12");
+    assert_eq!(
+        a[1].picture.as_ref().unwrap().frame,
+        b[1].picture.as_ref().unwrap().frame
+    );
+    let hit = &a[3];
+    assert_eq!(hit.label, "Cut, camera β");
+    assert_eq!(hit.movement_offset, Fraction::new(3, 8));
+    assert_eq!(hit.score_offset, Fraction::new(5, 8));
+    assert_eq!((hit.bar, hit.beat), (2, Fraction::new(3, 1)));
+    assert_eq!(hit.movement_seconds, 0.75);
+    assert_eq!(hit.score_seconds, 1.25);
+    assert_eq!(hit.picture.as_ref().unwrap().timecode(), "01:00:01:06");
+    assert_eq!(
+        b[3].picture.as_ref().unwrap().frame - hit.picture.as_ref().unwrap().frame,
+        6
+    );
+    assert_eq!(a[4].score_offset, hit.score_offset);
+    let csv = cue_sheet_csv(
+        &evaluate(source, Some(2)),
+        "Cue Sheet Example",
+        Some("Approved"),
+    );
+    assert!(csv.contains("\"Approved\",2,\"Opening\",rehearsal,\"Cut, camera β\",2,3/1,3/8,5/8"));
+    assert!(!csv.contains("Count-in"));
+    assert_eq!(csv.lines().count(), 5);
+    let labels = evaluate(&source.replace("Cut, camera β", "=REVIEW"), None);
+    assert!(cue_sheet_csv(&labels, "Cue", None).contains("\"'=REVIEW\""));
+    let fractional = evaluate(&source.replace("1/4 a4;", "1/20 a4;"), None);
+    assert_eq!(fractional[3].beat, Fraction::new(7, 5));
+}
+
+#[test]
+fn cli_exports_a_cue_sheet_for_one_movement() {
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/workspace/cue-sheet.carmen");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "cue-sheet", "--movement", "2"])
+        .arg(source)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let csv = String::from_utf8(output.stdout).unwrap();
+    assert!(csv.starts_with("score,take,movement_number,"));
+    assert!(csv.contains("86430,01:00:01:06\r\n"));
+    assert!(!csv.contains("Prelude"));
+}
 
 #[test]
 fn seed_reproduces_pitch_groups_with_exact_slots_and_source_origins() {

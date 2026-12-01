@@ -16,6 +16,7 @@ pub mod ast;
 pub mod cli;
 pub mod common;
 pub mod core;
+pub mod cue_sheet;
 pub mod errors;
 pub mod exporter;
 pub mod interpreter;
