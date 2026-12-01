@@ -237,6 +237,8 @@ fn cue_comparison_matches_mark_identity_and_explains_incomparable_clocks() {
     assert_eq!(mark("Lighting change").status, CueTimingStatus::Removed);
     assert_eq!(mark("New lighting").status, CueTimingStatus::Added);
     assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0].mark, "Cue start");
+    assert_eq!(rows[1].mark, "Picture starts");
     assert!(cue_timing_csv(&rows, Some(["Approved", "Revised"]))
         .contains("\"Approved\",\"Revised\",\"M01\",rehearsal,\"Cut, camera β\",shifted,24,86430,01:00:01:06,24,86436,01:00:01:12,6"));
     let rate_revision = source.replace(", 24,", ", 25,");

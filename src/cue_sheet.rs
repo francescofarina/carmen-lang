@@ -78,7 +78,8 @@ pub fn compare_cue_timing<'a>(
             *ambiguous |= pair[side].replace(picture).is_some();
         }
     }
-    keys.into_iter()
+    let mut changes: Vec<_> = keys
+        .into_iter()
         .map(|((cue_id, kind, mark), ([before, after], ambiguous))| {
             use CueTimingStatus::*;
             let (status, before, after) = if ambiguous {
@@ -102,7 +103,15 @@ pub fn compare_cue_timing<'a>(
                 after,
             }
         })
-        .collect()
+        .collect();
+    changes.sort_by_key(|row| {
+        let frame = row
+            .after
+            .or(row.before)
+            .map_or(u64::MAX, |point| point.frame);
+        (row.cue_id, frame, row.kind, row.mark)
+    });
+    changes
 }
 
 /// Serialize both comparison clocks and the signed frame delta as UTF-8 CSV.
