@@ -1,0 +1,12 @@
+// Keep the phrase's rhythm and dynamics while trying different pitch orders.
+let theme = [1/8 c4 p staccato, 1/8 ~, 1/4 eb4 mf, 1/8 fs4 p, 1/8 a4 f, 1/4 (c5, g5) mp];
+let answer = theme |> shuffle_pitches(7);
+
+score "Seeded Pitch Shuffle" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Theme" { theme; answer; };
+        part "Pulse" { 1/4 [c3, c3, c3, c3, c3, c3, c3, c3]; };
+    };
+};

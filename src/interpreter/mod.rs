@@ -1594,6 +1594,8 @@ impl Interpreter {
                                 }
                                 Value::Chord(chord) => {
                                     let mut chord_event = MusicalEvent::chord(chord, duration);
+                                    chord_event.source =
+                                        authored.get(index).and_then(|expr| self.note_source(expr));
                                     chord_event.offset = current_offset;
                                     events.push(chord_event);
                                     current_offset = (current_offset + duration.fraction)
@@ -1832,15 +1834,26 @@ impl Interpreter {
     }
 
     fn note_source(&self, expression: &SpannedExpression) -> Option<Box<NoteSource>> {
-        // shortcut: trace written pitch literals, extend when computed pitches need their own origin.
-        (self.trace_source && matches!(expression.node, Expression::Literal(Literal::Pitch { .. })))
-            .then(|| {
-                Box::new(NoteSource {
-                    authored: expression.span,
-                    transformation: None,
-                    occurrence: None,
-                })
+        if !self.trace_source {
+            return None;
+        }
+        // shortcut: trace written notes and chords, extend when computed pitches need their own origin.
+        let is_literal = |expr: &SpannedExpression| {
+            matches!(expr.node, Expression::Literal(Literal::Pitch { .. }))
+        };
+        let written = match &expression.node {
+            Expression::Tuple { elements } => {
+                !elements.is_empty() && elements.iter().all(is_literal)
+            }
+            _ => is_literal(expression),
+        };
+        written.then(|| {
+            Box::new(NoteSource {
+                authored: expression.span,
+                transformation: None,
+                occurrence: None,
             })
+        })
     }
 
     /// Evaluates a binary operation between two values.

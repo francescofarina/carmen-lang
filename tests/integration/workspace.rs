@@ -10,6 +10,80 @@ use carmen_lang::{
 };
 
 #[test]
+fn seed_reproduces_pitch_groups_with_exact_slots_and_source_origins() {
+    let original = include_str!("../fixtures/workspace/pitch-shuffle.carmen");
+    let render = |source| {
+        let Value::Score(score) = run_with_source_trace(source).unwrap() else {
+            panic!("Expected a scored pitch shuffle");
+        };
+        let mut midi = Vec::new();
+        MidiExporter.export(&score, &mut midi).unwrap();
+        (Performance::from_score(&score).unwrap(), midi)
+    };
+    let (a, midi_a) = render(original);
+    assert_eq!(midi_a, render(original).1);
+    let revised = original.replace("shuffle_pitches(7)", "shuffle_pitches(11)");
+    let (b, midi_b) = render(&revised);
+    assert_ne!(midi_a, midi_b);
+
+    let attacks = |performance: &Performance| {
+        let mut slots = std::collections::BTreeMap::new();
+        for note in &performance.tracks[0].notes {
+            slots.insert(note.start, (note.end, note.velocity));
+        }
+        slots
+    };
+    assert_eq!(attacks(&a), attacks(&b));
+    assert!(!attacks(&a).contains_key(&Fraction::new(9, 8)));
+    let pulse = |performance: &Performance| {
+        performance.tracks[1]
+            .notes
+            .iter()
+            .map(|note| (note.start, note.end, note.midi, note.velocity))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pulse(&a), pulse(&b));
+    let answer: Vec<_> = a.tracks[0]
+        .notes
+        .iter()
+        .filter(|note| note.start >= Fraction::new(1, 1))
+        .collect();
+    assert_eq!(
+        answer.iter().map(|note| note.midi).collect::<Vec<_>>(),
+        [72, 79, 63, 69, 60, 66]
+    );
+    let authored = answer[0].source.as_ref().unwrap().authored;
+    assert_eq!(
+        authored,
+        a.tracks[0].notes[4].source.as_ref().unwrap().authored
+    );
+    let trace = answer[0].source.as_ref().unwrap();
+    assert_eq!(trace.transformation.unwrap().start.line, 3);
+    assert_eq!(trace.occurrence.unwrap().start.line, 9);
+
+    for invalid in ["1.5", "2147483648", "\"7\""] {
+        let invalid =
+            original.replace("shuffle_pitches(7)", &format!("shuffle_pitches({invalid})"));
+        let error = run(&invalid).unwrap_err();
+        assert_eq!(error.span.start.line, 3);
+        assert!(error.source.to_string().contains("signed 32-bit integer"));
+    }
+    let tuplet = r#"
+        let theme = 1/20 [c4, eb4, ~, fs4, a4];
+        score "Exact" { timeline { part "Line" { theme |> shuffle_pitches(-7); }; }; };
+    "#;
+    let (exact, _) = render(tuplet);
+    assert_eq!(
+        exact.tracks[0]
+            .notes
+            .iter()
+            .map(|note| note.start)
+            .collect::<Vec<_>>(),
+        [0, 1, 3, 4].map(|beat| Fraction::new(beat, 20))
+    );
+}
+
+#[test]
 fn return_project_resolves_nested_sources_and_keeps_its_150_bars() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples/return-project/Return.carmen");

@@ -571,6 +571,15 @@ theme |> transpose(2); // Transposes the sequence up a whole step to [1/4 d4, 1/
 
 for single pitches and pitch classes the operators `+` or `-` can be used as a shorthand for transposing by a given interval in semitones.
 
+- `shuffle_pitches(phrase, seed)` permutes the sounding pitch groups of a timed phrase. Rests remain in place. A chord travels as one group, with its written spelling intact. Every slot keeps its duration, onset, dynamics and articulations. Supply a timed event or a list of timed events and a signed 32-bit integer seed. The same phrase and seed reproduce the same order, independently of other calls.
+
+```carmen
+let phrase = [1/8 c4 p staccato, 1/8 ~, 1/4 eb4 mf, 1/8 fs4, 1/8 a4, 1/4 (c5, g5)];
+let answer = phrase |> shuffle_pitches(7);
+```
+
+The first sounding slot becomes the C5–G5 chord and keeps its piano staccato eighth note. Re-run with seed `11` to try another ordering. Different seeds can produce the same permutation, especially on a short phrase. See the [two-part example](../tests/fixtures/workspace/pitch-shuffle.carmen).
+
 - `invert` or `I`: inverts a pitch, pitch class, pitch class set, or sequence around a given axis. The axis can be either a pitch class (for chromatic inversion) or a specific pitch (for octave-preserving inversion).
 
   - Chromatic Inversion (around pitch class): Let $I_n$ be the inversion operator around pitch class $n$, then if $y = I_n(x)$ it means that $n - x = y \bmod 12$.
