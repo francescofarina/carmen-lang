@@ -47,8 +47,46 @@ impl MidiExporter {
         Self::clip(&player_performance(score)?.0, start, end)
     }
 
+    /// Names that identify a single MIDI player in the complete score.
+    pub fn clip_player_names(score: &Score) -> Result<Vec<String>> {
+        let mut names = BTreeMap::new();
+        for track in player_performance(score)?.0.tracks {
+            *names.entry(track.name).or_insert(0) += 1;
+        }
+        Ok(names
+            .into_iter()
+            .filter_map(|(name, count)| (count == 1).then_some(name))
+            .collect())
+    }
+
+    /// Export one uniquely named player, with its original routing and the full passage clock.
+    pub fn clip_player(score: &Score, start: f64, end: f64, player: &str) -> Result<Vec<u8>> {
+        let (performance, _) = player_performance(score)?;
+        let mut matches = performance
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.name == player);
+        let (index, _) = matches
+            .next()
+            .ok_or_else(|| invalid(format!("Unknown MIDI player '{player}'")))?;
+        if matches.next().is_some() {
+            return Err(invalid(format!("MIDI player name '{player}' is ambiguous")));
+        }
+        Self::clip_tracks(&performance, start, end, Some(index))
+    }
+
     /// Export a passage in whole-note units, rebased to zero at the existing MIDI resolution.
     pub fn clip(performance: &Performance, start: f64, end: f64) -> Result<Vec<u8>> {
+        Self::clip_tracks(performance, start, end, None)
+    }
+
+    fn clip_tracks(
+        performance: &Performance,
+        start: f64,
+        end: f64,
+        player: Option<usize>,
+    ) -> Result<Vec<u8>> {
         if !start.is_finite()
             || !end.is_finite()
             || start < 0.0
@@ -61,13 +99,14 @@ impl MidiExporter {
         if start >= end {
             return Err(invalid("Select a passage of at least one MIDI tick"));
         }
-        Self::encode(performance, Some((start, end)), None)
+        Self::encode(performance, Some((start, end)), None, player)
     }
 
     fn encode(
         performance: &Performance,
         clip: Option<(u64, u64)>,
         cue: Option<&Cue>,
+        player: Option<usize>,
     ) -> Result<Vec<u8>> {
         if performance.tracks.len() > 16 {
             return Err(invalid("MIDI export supports up to 16 part channels"));
@@ -82,7 +121,12 @@ impl MidiExporter {
         let (origin, limit) = clip.unwrap_or((0, ticks(performance.length)));
         let end = limit - origin;
         let mut output = b"MThd\x00\x00\x00\x06\x00\x01".to_vec();
-        output.extend_from_slice(&(performance.tracks.len() as u16 + 1).to_be_bytes());
+        let tracks = if player.is_some() {
+            1
+        } else {
+            performance.tracks.len() as u16
+        };
+        output.extend_from_slice(&(tracks + 1).to_be_bytes());
         output.extend_from_slice(&PPQ.to_be_bytes());
 
         let mut events: Vec<_> = settings(&performance.tempos, clip)
@@ -124,7 +168,7 @@ impl MidiExporter {
         track.extend_from_slice(&[0xff, 0x2f, 0]);
         chunk(&mut output, &track)?;
 
-        for part in &performance.tracks {
+        for (index, part) in performance.tracks.iter().enumerate() {
             let channel = if let Some(channel) = part.channel {
                 channel - 1
             } else {
@@ -132,6 +176,9 @@ impl MidiExporter {
                     .next()
                     .ok_or_else(|| invalid("No MIDI channel is available for another part"))?
             };
+            if player.is_some_and(|selected| selected != index) {
+                continue;
+            }
             let mut by_pitch = [0; 128];
             let mut events = Vec::with_capacity(part.notes.len() * 2 + part.programs.len());
             for (time, program) in settings(&part.programs, clip) {
@@ -282,7 +329,7 @@ fn settings<T: Copy>(
 impl Exporter for MidiExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
         let (performance, cue) = player_performance(score)?;
-        let data = Self::encode(&performance, None, cue.as_ref())?;
+        let data = Self::encode(&performance, None, cue.as_ref(), None)?;
         writer
             .write_all(&data)
             .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))

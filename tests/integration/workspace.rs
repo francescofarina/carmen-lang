@@ -3,7 +3,10 @@ use carmen_lang::{
     analysis::{compare_movement_bars, ChangeKind, RhythmScope, ScoreAnalysis, ScoreChanges},
     ast::Statement,
     common::fraction::Fraction,
-    cue_sheet::{cue_points, cue_sheet_csv, CuePointKind},
+    cue_sheet::{
+        compare_cue_timing, cue_points, cue_sheet_csv, cue_timing_csv, CuePointKind,
+        CueTimingStatus,
+    },
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
     interpreter::Value,
     performance::Performance,
@@ -122,6 +125,47 @@ fn included_controls_change_only_the_recipe_that_uses_them() {
 }
 
 #[test]
+fn cli_trials_use_the_included_control_without_writing_source() {
+    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/controls-study/Study.carmen");
+    let settings = entry.with_file_name("Material").join("Settings.carmen");
+    let original = std::fs::read(&settings).unwrap();
+    let project = ProjectSource::load(&entry).unwrap();
+    let Value::Score(trial) = run(&project
+        .source
+        .replace("answer_interval(7,", "answer_interval(3,"))
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let mut expected = Vec::new();
+    MidiExporter.export(&trial, &mut expected).unwrap();
+    let export = |value: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+            .args(["--set", value, "--export", "midi"])
+            .arg(&entry)
+            .output()
+            .unwrap()
+    };
+    let result = export("answer_interval=3");
+    assert!(result.status.success());
+    assert_eq!(result.stdout, expected);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("answer_interval=3"));
+    for (value, reason) in [
+        ("answer_interval=13", "received 13"),
+        ("unknown=1", "Unknown score control"),
+    ] {
+        let result = export(value);
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(reason));
+        if value == "answer_interval=13" {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("Settings.carmen"));
+        }
+    }
+    assert_eq!(std::fs::read(settings).unwrap(), original);
+}
+
+#[test]
 fn cue_sheet_retains_opening_frame_and_recalculates_late_hits() {
     let source = include_str!("../fixtures/workspace/cue-sheet.carmen");
     let evaluate = |source: &str, movement| {
@@ -169,6 +213,44 @@ fn cue_sheet_retains_opening_frame_and_recalculates_late_hits() {
     assert!(cue_sheet_csv(&labels, "Cue", None).contains("\"'=REVIEW\""));
     let fractional = evaluate(&source.replace("1/4 a4;", "1/20 a4;"), None);
     assert_eq!(fractional[3].beat, Fraction::new(7, 5));
+}
+
+#[test]
+fn cue_comparison_matches_mark_identity_and_explains_incomparable_clocks() {
+    let source = include_str!("../fixtures/workspace/cue-sheet.carmen");
+    let evaluate = |source| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected score")
+        };
+        let (performance, movements) = Performance::from_score_with_movements(&score).unwrap();
+        cue_points(&performance, &movements, None).unwrap()
+    };
+    let before = evaluate(source);
+    let changed = source
+        .replace("@tempo 120; @time_signature", "@tempo 80; @time_signature")
+        .replace("Lighting change", "New lighting");
+    let after = evaluate(&changed);
+    let rows = compare_cue_timing(&before, &after);
+    let mark = |name| rows.iter().find(|row| row.mark == name).unwrap();
+    assert_eq!(mark("Cue start").frame_delta(), Some(0));
+    assert_eq!(mark("Cut, camera β").frame_delta(), Some(6));
+    assert_eq!(mark("Lighting change").status, CueTimingStatus::Removed);
+    assert_eq!(mark("New lighting").status, CueTimingStatus::Added);
+    assert_eq!(rows.len(), 5);
+    assert!(cue_timing_csv(&rows, Some(["Approved", "Revised"]))
+        .contains("\"Approved\",\"Revised\",\"M01\",rehearsal,\"Cut, camera β\",shifted,24,86430,01:00:01:06,24,86436,01:00:01:12,6"));
+    let rate_revision = source.replace(", 24,", ", 25,");
+    let different_rate = evaluate(&rate_revision);
+    assert!(compare_cue_timing(&before, &different_rate)
+        .iter()
+        .all(|row| row.status == CueTimingStatus::FrameRateChanged && row.frame_delta().is_none()));
+    let repeated = evaluate(source)
+        .into_iter()
+        .chain(evaluate(source))
+        .collect::<Vec<_>>();
+    assert!(compare_cue_timing(&before, &repeated)
+        .iter()
+        .all(|row| row.status == CueTimingStatus::Ambiguous && row.frame_delta().is_none()));
 }
 
 #[test]
@@ -895,6 +977,55 @@ fn midi_clip_clips_boundary_notes_and_keeps_tempo_pickup_and_trailing_silence() 
     assert_eq!(late.tempos, [(zero, 666_667)]);
     assert!(MidiExporter::clip(&performance, f64::NAN, 1.0).is_err());
     assert!(MidiExporter::clip(&performance, 2.0, 3.0).is_err());
+}
+
+#[test]
+fn player_midi_clip_keeps_routing_shared_clock_and_passage_tail() {
+    let source = r#"score "Replacing a lane" { @tempo 120; timeline {
+        part "Other" { 3/8 ~; @tempo 90; @time_signature 3/4; 1/1 g5; };
+        part "Written name" { @player "Stable lead"; @midi_program 74;
+            1/8 ~; 1/4 c4; 1/8 ~; 1/8 eb4; 1/1 ~;
+        };
+    }; };"#;
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score")
+    };
+    let all = Midi::parse(&MidiExporter::clip_score(&score, 0.25, 0.75).unwrap());
+    let bytes = MidiExporter::clip_player(&score, 0.25, 0.75, "Stable lead").unwrap();
+    let lead = Midi::parse(&bytes);
+    assert_eq!(
+        MidiExporter::clip_player_names(&score).unwrap(),
+        ["Other", "Stable lead"]
+    );
+    assert_eq!(lead.track_names, ["Stable lead"]);
+    assert_eq!(lead.tempos, all.tempos);
+    assert_eq!(lead.meters, all.meters);
+    assert_eq!(lead.track_ends, [Fraction::new(1, 2); 2]);
+    assert_eq!(lead.programs, [(Fraction::new(0, 1), 1, 73)]);
+    assert_eq!(
+        lead.notes,
+        [
+            (60, Fraction::new(0, 1), Fraction::new(1, 8)),
+            (63, Fraction::new(1, 4), Fraction::new(1, 8))
+        ]
+    );
+    assert!(MidiExporter::clip_player(&score, 0.25, 0.75, "Written name").is_err());
+
+    let path =
+        std::env::temp_dir().join(format!("carmen-clip-player-{}.carmen", std::process::id()));
+    std::fs::write(&path, source).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--midi-clip", "--player", "Stable lead", "1/4", "3/4"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.stdout, bytes);
 }
 
 #[test]
