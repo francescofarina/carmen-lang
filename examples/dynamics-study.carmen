@@ -1,0 +1,19 @@
+let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
+let answer = theme |> with_dynamics(["p", "mf", "f"]);
+let pulse = 1/4 [c3, g3, c3, g3] pp;
+
+score "Dynamics Study" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Theme" {
+            @rehearsal "Theme";
+            theme;
+            @rehearsal "Answer";
+            answer;
+            @rehearsal "Return";
+            theme;
+        };
+        part "Pulse" { pulse; pulse; pulse; };
+    };
+};

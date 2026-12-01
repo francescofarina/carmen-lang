@@ -1,0 +1,19 @@
+let theme = [1/4 c4 p, 1/4 (eb4, g4) accent, 1/4 ~, 1/4 f4];
+let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
+let pulse = 1/4 [c3, g3, c3, g3];
+
+score "Rhythm Study" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Theme" {
+            @rehearsal "Theme";
+            theme;
+            @rehearsal "Variation";
+            answer;
+            @rehearsal "Return";
+            theme;
+        };
+        part "Pulse" { pulse; pulse; pulse; };
+    };
+};

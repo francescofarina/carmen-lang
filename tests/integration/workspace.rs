@@ -15,6 +15,179 @@ use carmen_lang::{
 };
 
 #[test]
+fn lists_functions_by_purpose_and_completes_in_incomplete_source() {
+    use carmen_lang::interpreter::builtins::function_completions;
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--functions", "EXPRESSION"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let results = String::from_utf8(output.stdout).unwrap();
+    assert!(results.contains("with_pitches(phrase, pitches)"));
+    assert!(!results.contains("transpose("));
+
+    let source =
+        "// 🎵 def lift_hidden(pitch)\ndef lift_theme(pitches) { pitches; };\nlift_th_old(";
+    let cursor = source.find("lift_th_old").unwrap() + "lift_th".len();
+    let (range, names) = function_completions(source, cursor).unwrap();
+    assert_eq!(&source[range], "lift_th_old");
+    assert_eq!(names, ["lift_theme"]);
+
+    let (range, names) = function_completions("theme |> with_pi", 16).unwrap();
+    assert_eq!(range, 9..16);
+    assert_eq!(names, ["with_pitches"]);
+    for source in ["// with_pi", "score \"with_pi", "@with_pi"] {
+        assert!(function_completions(source, source.len()).is_none());
+    }
+}
+
+#[test]
+fn completes_project_bindings_and_variables_in_the_enclosing_scope() {
+    use carmen_lang::interpreter::builtins::source_completions;
+    let names = |source: &str, prefix: &str| {
+        let cursor = source.rfind(prefix).unwrap() + prefix.len();
+        source_completions(source, cursor, ["included_theme".to_owned()])
+            .unwrap()
+            .1
+    };
+    let source = "let global_theme = 1/4 c4; def shape(root_pitch) { let local_theme = 1/4 d4; local_th; root_pi; }; included_th";
+    assert_eq!(names(source, "local_th"), ["local_theme"]);
+    assert_eq!(names(source, "root_pi"), ["root_pitch"]);
+    assert_eq!(names(source, "included_th"), ["included_theme"]);
+    assert!(names(&format!("{source}; local_th"), "local_th").is_empty());
+}
+
+#[test]
+fn rhythm_study_changes_timing_while_preserving_pitches_and_expression() {
+    let source = include_str!("../../examples/rhythm-study.carmen");
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected a score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    let notes = &performance.tracks[0].notes;
+    let pitch_and_expression = |notes: &[carmen_lang::performance::PerformanceNote]| {
+        notes
+            .iter()
+            .map(|note| (note.pitch.to_note_name(), note.velocity))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pitch_and_expression(&notes[..4]),
+        pitch_and_expression(&notes[4..8])
+    );
+    assert_eq!(
+        notes[4..8]
+            .iter()
+            .map(|note| note.start)
+            .collect::<Vec<_>>(),
+        [8, 9, 9, 13].map(|n| Fraction::new(n, 8))
+    );
+    assert_eq!(performance.tracks[1].notes.len(), 12);
+    assert_eq!(performance.length, Fraction::new(3, 1));
+
+    let nested = "let theme = 1/4 [c4, ~, (eb4, g4)];
+        score { timeline { part { theme |> with_rhythm([1/10, 1/20, 1/5]); }; }; };";
+    let Value::Score(score) = run(nested).unwrap() else {
+        panic!("Expected a score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    assert_eq!(performance.length, Fraction::new(7, 20));
+    assert_eq!(performance.tracks[0].notes[1].start, Fraction::new(3, 20));
+    for invalid in ["[]", "[1/8, 1/8, 1/8, 1/8]", "[1/10, \"bad\", 1/5]"] {
+        assert!(run(&nested.replace("[1/10, 1/20, 1/5]", invalid)).is_err());
+    }
+}
+
+#[test]
+fn dynamics_study_keeps_written_notes_timing_and_articulation() {
+    use carmen_lang::exporter::lilypond::LilyPondExporter;
+    use carmen_lang::interpreter::builtins::function_completions;
+
+    let source = include_str!("../../examples/dynamics-study.carmen");
+    let Value::Score(score) = run_with_source_trace(source).unwrap() else {
+        panic!("Expected a score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    let theme = &performance.tracks[0].notes;
+    let pulse = &performance.tracks[1].notes;
+    let part = |section: usize| &theme[section * 4..(section + 1) * 4];
+    let velocities = |section| {
+        part(section)
+            .iter()
+            .map(|note| note.velocity)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(velocities(0), [64, 64, 64, 64]);
+    assert_eq!(velocities(1), [48, 80, 80, 96]);
+    assert_eq!(velocities(2), velocities(0));
+    assert!(pulse.iter().all(|note| note.velocity == 32));
+    for (original, answer) in part(0).iter().zip(part(1)) {
+        assert_eq!(original.pitch, answer.pitch);
+        assert_eq!(original.start + Fraction::new(1, 1), answer.start);
+        assert_eq!(original.end + Fraction::new(1, 1), answer.end);
+        assert_eq!(
+            original.source.as_ref().unwrap().authored,
+            answer.source.as_ref().unwrap().authored
+        );
+        assert_eq!(
+            answer
+                .source
+                .as_ref()
+                .unwrap()
+                .transformation
+                .unwrap()
+                .start
+                .line,
+            2
+        );
+    }
+    assert_eq!(part(1)[3].start, Fraction::new(7, 4));
+    let mut notation = Vec::new();
+    LilyPondExporter {}.export(&score, &mut notation).unwrap();
+    let notation = String::from_utf8(notation).unwrap();
+    let symbols: Vec<_> = notation.split_whitespace().collect();
+    assert!(symbols.windows(2).any(|tokens| tokens == ["-.", r"\p"]));
+    assert!(symbols.contains(&r"\mf") && symbols.contains(&r"\f"));
+    let partial = "theme |> with_dyn";
+    assert_eq!(
+        function_completions(partial, partial.len()).unwrap().1,
+        ["with_dynamics"]
+    );
+
+    for invalid in [
+        r#"["p"]"#,
+        r#"["p", "pp", "mf", "ff"]"#,
+        r#"["p", "bad", "f"]"#,
+        "[p, 80, mf]",
+    ] {
+        let variant = source.replace(r#"["p", "mf", "f"]"#, invalid);
+        assert!(run(&variant).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn cli_distinguishes_help_from_invalid_usage() {
+    use std::process::Command;
+
+    let cli = env!("CARGO_BIN_EXE_carmen");
+    for flag in ["--help", "-h"] {
+        let output = Command::new(cli).arg(flag).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage:"));
+    }
+    for args in [
+        &["--export"][..],
+        &["--unknown", "score.carmen"],
+        &["--export", "midi", "score.carmen", "score.mid", "extra"],
+    ] {
+        let output = Command::new(cli).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage:"));
+    }
+}
+
+#[test]
 fn named_controls_validate_bounds_and_keep_existing_control_functions() {
     assert_eq!(
         run("control shift(-7, -12, 12); shift + 8;").unwrap(),
@@ -346,6 +519,84 @@ fn seed_reproduces_pitch_groups_with_exact_slots_and_source_origins() {
 }
 
 #[test]
+fn pitch_study_changes_pitch_groups_with_rhythm_mix_and_source_intact() {
+    use carmen_lang::run_with_controls;
+    use std::collections::BTreeMap;
+
+    let source = include_str!("../../examples/pitch-study.carmen");
+    let render = |colour| {
+        let Value::Score(score) =
+            run_with_controls(source, &BTreeMap::from([("colour".into(), colour)])).unwrap()
+        else {
+            panic!("Expected a score")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let before = render(0);
+    let after = render(1);
+    let slots = |performance: &Performance| {
+        performance.tracks[0]
+            .notes
+            .iter()
+            .map(|note| (note.start, note.end, note.velocity))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(slots(&before), slots(&after));
+    assert_eq!(
+        after.tracks[0]
+            .notes
+            .iter()
+            .map(|note| note.pitch.to_note_name())
+            .collect::<Vec<_>>(),
+        ["d4", "f4", "ab4", "db5"]
+    );
+    let pulse = |performance: &Performance| {
+        performance.tracks[1]
+            .notes
+            .iter()
+            .map(|note| (note.midi, note.start, note.end, note.velocity))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pulse(&before), pulse(&after));
+
+    let revised = source.replace("colour(0,", "colour(1,");
+    let Value::Score(score) = run_with_source_trace(&revised).unwrap() else {
+        panic!("Expected a score")
+    };
+    let opened = Performance::from_score(&score).unwrap();
+    assert_eq!(slots(&opened), slots(&after));
+    let trace = opened.tracks[0].notes[0].source.as_ref().unwrap();
+    assert_eq!(trace.authored.start.line, 3);
+    assert_eq!(trace.transformation.unwrap().start.line, 5);
+
+    for (argument, message) in [
+        ("[]", "needs 2 pitch groups"),
+        ("[c4, ~]", "group 2 must be a pitch"),
+    ] {
+        let source = format!("let phrase = 1/20 [c4, ~, d4]; phrase |> with_pitches({argument});");
+        let error = run(&source).unwrap_err();
+        assert!(error.source.to_string().contains(message), "{error}");
+    }
+
+    let Value::Score(uneven) = run("let phrase = 1/20 [c4, ~, d4]; score { timeline { part {
+            phrase |> with_pitches([(d4, ab4), f4]);
+        }; }; };")
+    .unwrap() else {
+        panic!("Expected a score")
+    };
+    let uneven = Performance::from_score(&uneven).unwrap();
+    assert_eq!(
+        uneven.tracks[0]
+            .notes
+            .iter()
+            .map(|note| (note.start, note.end))
+            .collect::<Vec<_>>(),
+        [(0, 1), (0, 1), (2, 3)]
+            .map(|(start, end)| (Fraction::new(start, 20), Fraction::new(end, 20)))
+    );
+}
+
+#[test]
 fn return_project_resolves_nested_sources_and_keeps_its_150_bars() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples/return-project/Return.carmen");
@@ -444,6 +695,69 @@ fn musicxml_import_round_trips_written_and_sounding_transposing_parts() {
     assert!(String::from_utf8(engraving)
         .unwrap()
         .contains("\\transposition bes"));
+}
+
+#[test]
+fn musicxml_import_round_trips_each_staffs_key_signature() {
+    use carmen_lang::musicxml_import::import_musicxml;
+
+    let Value::Score(original) = run(r#"
+        score "Piano" { timeline { part "Piano" {
+            staff 1 { @key_signature "G major"; 1/1 g4; };
+            staff 2 { @key_signature "F major"; 1/1 f3; };
+        }; }; };
+    "#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&original, &mut xml).unwrap();
+    let imported = import_musicxml(&String::from_utf8(xml).unwrap()).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(restored) = run(&imported.source).unwrap() else {
+        panic!("Expected score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&restored, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<key number=\"1\"><fifths>1</fifths><mode>major</mode></key>"));
+    assert!(xml.contains("<key number=\"2\"><fifths>-1</fifths><mode>major</mode></key>"));
+}
+
+#[test]
+fn musicxml_import_places_shared_tempo_without_breaking_a_tied_note() {
+    use carmen_lang::musicxml_import::import_musicxml;
+
+    let Value::Score(score) = run(r#"
+        score { @tempo 100; timeline {
+            part "Cello" { 1/1 c3; };
+            part "Flute" { 1/2 g4; @tempo 60; 1/2 a4; };
+        }; };
+    "#)
+    .unwrap() else {
+        panic!("Expected a score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<tie type=\"start\"/>"));
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(restored) = run(&imported.source).unwrap() else {
+        panic!("Expected a score")
+    };
+    let original = Performance::from_score(&score).unwrap();
+    let restored = Performance::from_score(&restored).unwrap();
+    assert_eq!(restored.tempos, original.tempos);
+    for (restored, original) in restored.tracks.iter().zip(original.tracks) {
+        let notes = |notes: &[carmen_lang::performance::PerformanceNote]| {
+            notes
+                .iter()
+                .map(|note| (note.midi, note.start, note.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(notes(&restored.notes), notes(&original.notes));
+    }
 }
 
 #[test]

@@ -218,7 +218,7 @@ fn read_part(
                                 );
                             }
                         }
-                        if let Some(key) = child(element, "key") {
+                        for key in element.children().filter(|node| node.has_tag_name("key")) {
                             const MAJOR: [&str; 15] = [
                                 "Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E",
                                 "B", "F#", "C#",
@@ -397,6 +397,11 @@ fn read_part(
             .or_default()
             .entry("1".into())
             .or_default();
+    }
+    for staff in part.staves.values_mut() {
+        for events in staff.values_mut() {
+            events.sort_by_key(|event| event.start);
+        }
     }
     Ok(part)
 }
@@ -637,6 +642,20 @@ fn event_line(events: &mut Vec<String>, mut duration: Time, body: &str) -> Resul
     Ok(())
 }
 
+fn change_fits(voices: &Staff, at: Time, preserve_ties: bool) -> bool {
+    voices.values().all(|events| {
+        let index = events.partition_point(|event| event.start < at);
+        let crosses_event = index > 0
+            && at < events[index - 1].end
+            && (!events[index - 1].pitches.is_empty() || !events[index - 1].markings.is_empty());
+        let interrupts_tie = preserve_ties
+            && events
+                .get(index)
+                .is_some_and(|event| event.start == at && event.ties.iter().any(|tie| tie.stop));
+        !crosses_event && !interrupts_tie
+    })
+}
+
 fn write_staff(
     out: &mut String,
     voices: &mut Staff,
@@ -647,7 +666,6 @@ fn write_staff(
 ) -> Result<()> {
     let change_times: BTreeSet<_> = changes.keys().map(|(at, _)| *at).collect();
     for events in voices.values_mut() {
-        events.sort_by_key(|event| event.start);
         join_tied_notes(events, &change_times, warnings, location);
     }
     let mut boundaries = BTreeMap::<Time, Vec<String>>::new();
@@ -805,7 +823,30 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
         .max()
         .filter(|end| *end > ZERO)
         .ok_or("MusicXML has no timed music")?;
-    for (index, part) in parts.iter_mut().enumerate() {
+    for (key, argument) in global {
+        let mut staves = parts.iter().enumerate().flat_map(|(index, part)| {
+            part.staves
+                .iter()
+                .map(move |(&staff, voices)| ((index, staff), voices))
+        });
+        // Prefer a staff where the change leaves both held notes and ties intact.
+        let ((part, staff), _) = staves
+            .clone()
+            .find(|(_, voices)| change_fits(voices, key.0, true))
+            .or_else(|| {
+                staves
+                    .clone()
+                    .find(|(_, voices)| change_fits(voices, key.0, false))
+            })
+            .or_else(|| staves.next())
+            .ok_or("MusicXML has no staffs")?;
+        parts[part]
+            .changes
+            .entry(staff)
+            .or_default()
+            .insert(key, argument);
+    }
+    for part in &mut parts {
         writeln!(source, "    part {} {{", quote(&part.name)).unwrap();
         if let Some((diatonic, chromatic)) = part.transposition {
             writeln!(
@@ -815,13 +856,10 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             .unwrap();
         }
         let shared = part.changes.remove(&0).unwrap_or_default();
-        for (staff_index, (staff, voices)) in part.staves.iter_mut().enumerate() {
+        for (staff, voices) in &mut part.staves {
             writeln!(source, "      staff {staff} {{").unwrap();
             let mut changes = shared.clone();
             changes.extend(part.changes.remove(staff).unwrap_or_default());
-            if index == 0 && staff_index == 0 {
-                changes.append(&mut global);
-            }
             write_staff(&mut source, voices, changes, end, &mut warnings, &part.name)?;
             source.push_str("      };\n");
         }

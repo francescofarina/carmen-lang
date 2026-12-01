@@ -1,0 +1,14 @@
+control colour(0, 0, 1);
+
+let theme = [1/8 c4 p staccato, 1/8 ~, 1/4 (e4, g4) mf, 1/2 c5];
+let darker_pitches = [d4, (f4, ab4), db5];
+let upper = if (colour == 0) { theme; } else { theme |> with_pitches(darker_pitches); };
+
+score "Pitch Study" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Theme" { upper; };
+        part "Pulse" { 1/4 [c3, c3, c3, c3]; };
+    };
+};

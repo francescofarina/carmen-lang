@@ -80,6 +80,10 @@ carmen your_script.carmen
 
 ### Interactive REPL
 
+Press **Tab** to complete names and **Tab** again to list matches with function
+signatures. Use `\functions rhythm` in the REPL or `carmen --functions rhythm`
+from the shell to search built-ins.
+
 Run `carmen` without arguments to experiment in the interactive Read-Eval-Print Loop (REPL), with Carmen syntax highlighting in color terminals.
 
 ```bash

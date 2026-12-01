@@ -611,6 +611,37 @@ let answer = phrase |> shuffle_pitches(7);
 
 The first sounding slot becomes the C5–G5 chord and keeps its piano staccato eighth note. Re-run with seed `11` to try another ordering. Different seeds can produce the same permutation, especially on a short phrase. See the [two-part example](../tests/fixtures/workspace/pitch-shuffle.carmen).
 
+- `with_pitches(phrase, pitches)` puts a new pitch or chord into each sounding slot of a timed event or list of timed events. Give one pitch group per note or chord, in order. Rests, durations, dynamics, and articulations stay in place. Source navigation points to the original rhythmic slot and to the replacement call.
+
+```carmen
+let rhythm = [1/8 c4 p staccato, 1/8 ~, 1/4 (e4, g4) mf, 1/2 c5];
+let revised = rhythm |> with_pitches([d4, (f4, ab4), db5]);
+```
+
+Use the [Pitch Study](../examples/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout with a CLI built from the current source. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
+
+```sh
+carmen --set colour=0 --export midi examples/pitch-study.carmen original.mid
+carmen --set colour=1 --export midi examples/pitch-study.carmen revised.mid
+carmen --set colour=0 --export rhythm-analysis examples/pitch-study.carmen original.csv
+carmen --set colour=1 --export rhythm-analysis examples/pitch-study.carmen revised.csv
+diff original.csv revised.csv
+```
+
+- `with_rhythm(phrase, durations)` changes the exact duration of each note, chord, or rest in order and recalculates the onsets. Give one positive duration per event, including rests. It keeps pitch spelling, dynamics, and articulations. See the [three-section Rhythm Study](../examples/rhythm-study.carmen) for a variation against an unchanged pulse.
+
+```carmen
+let theme = [1/4 c4 p, 1/4 (eb4, g4) accent, 1/4 ~, 1/4 f4];
+let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
+```
+
+- `with_dynamics(phrase, markings)` replaces a phrase’s dynamic markings while keeping its pitches, durations, rests and articulations. Supply one marking per note or chord. A chord shares one marking and rests consume none. Quote names such as `"p"`, `"mf"` and `"f"` in the list. The last marking carries forward in the part until the next marking. See the [three-section Dynamics Study](../examples/dynamics-study.carmen) for an answer that grows louder against an unchanged pulse.
+
+```carmen
+let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
+let answer = theme |> with_dynamics(["p", "mf", "f"]);
+```
+
 - `invert` or `I`: a pitch-class axis accepts pitches, pitch classes and pitch-class sets. A specific pitch axis accepts a single pitch, reflecting its sounding pitch around the axis.
 
   - Chromatic Inversion (around pitch class): Let $I_n$ be the inversion operator around pitch class $n$, then if $y = I_n(x)$ it means that $n - x = y \bmod 12$.
@@ -706,6 +737,11 @@ carmen
 
 You can type Carmen code directly into the REPL and see the results immediately.
 
+Press **Tab** after typing part of a function or variable name. Press **Tab**
+again to list ambiguous matches and see function signatures. Enter
+`\functions` to browse built-ins or `\functions rhythm` to search by name or
+description. From the shell, use `carmen --functions rhythm`.
+
 ### Importing MusicXML
 
 ```sh
@@ -716,7 +752,7 @@ Import an uncompressed UTF-8 partwise MusicXML file to create editable Carmen
 source. The importer retains written pitches, chords, rests, independent
 voices, basic clefs and keys, regular meters, playback tempos and constant
 part transposition. It joins adjacent tied notes and chords when their written
-pitches match. Import messages report partial or interrupted ties and other
+pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
 unsupported notation. Review grace notes, repeats and section layout against
 the original before using the imported score for delivery.
 

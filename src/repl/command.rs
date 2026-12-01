@@ -10,6 +10,8 @@ use super::ui;
 pub enum ReplCommand {
     /// Show help information about available REPL commands
     Help,
+    /// List built-in functions matching a name or description.
+    Functions(String),
     /// Clear the terminal screen and redisplay the welcome message
     Clear,
     /// Exit the REPL
@@ -45,6 +47,9 @@ pub fn read_command<H: Helper, I: History>(editor: &mut Editor<H, I>) -> ReplCom
             } else {
                 match trimmed {
                     "\\help" => ReplCommand::Help,
+                    s if s.split_whitespace().next() == Some("\\functions") => {
+                        ReplCommand::Functions(s["\\functions".len()..].trim().to_owned())
+                    }
                     "\\clear" => ReplCommand::Clear,
                     "\\quit" => ReplCommand::Quit,
                     // Parse \view command with variable name argument

@@ -736,19 +736,9 @@ impl Environment {
             self.define(name, Value::BuiltinFunction(name.clone()));
         }
 
-        // Register aliases
-        self.define("pi", Value::BuiltinFunction("pitch_interval".to_string()));
-        self.define("T", Value::BuiltinFunction("transpose".to_string()));
-        self.define(
-            "pci",
-            Value::BuiltinFunction("pitch_class_interval".to_string()),
-        );
-        self.define("I", Value::BuiltinFunction("invert".to_string()));
-        self.define("ic", Value::BuiltinFunction("interval_class".to_string()));
-        self.define(
-            "ic_vector",
-            Value::BuiltinFunction("interval_class_vector".to_string()),
-        )
+        for (alias, name) in builtins::ALIASES {
+            self.define(alias, Value::BuiltinFunction(name.to_owned()));
+        }
     }
 }
 
@@ -869,6 +859,19 @@ impl Interpreter {
         symbols.sort();
         symbols.dedup();
         symbols
+    }
+
+    pub(crate) fn completion_label(&self, name: &str) -> String {
+        match self.environment.get(name) {
+            Some(Value::BuiltinFunction(builtin)) => {
+                self.environment.builtins.parameters(builtin).map_or_else(
+                    || name.to_owned(),
+                    |parameters| format!("{name}({parameters})"),
+                )
+            }
+            Some(Value::Function { params, .. }) => format!("{name}({})", params.join(", ")),
+            _ => name.to_owned(),
+        }
     }
 
     /// Gets the value of a variable by name.

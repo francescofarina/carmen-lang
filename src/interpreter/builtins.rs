@@ -154,26 +154,7 @@ impl BuiltinFunction for ShufflePitches {
             .with_span(*span));
         }
         let mut output = phrase.clone();
-        let events: &mut [Value] = match &mut output {
-            event @ Value::MusicalEvent(_) => std::slice::from_mut(event),
-            Value::List(events) => events,
-            _ => {
-                return Err(
-                    ErrorSource::Type("shuffle_pitches needs a timed phrase".into())
-                        .with_span(*span),
-                )
-            }
-        };
-        let mut slots = Vec::new();
-        for value in events {
-            let Value::MusicalEvent(event) = value else {
-                return Err(ErrorSource::Type(
-                    "shuffle_pitches needs a list of timed musical events".into(),
-                )
-                .with_span(*span));
-            };
-            pitch_slots(event, &mut slots);
-        }
+        let slots = phrase_pitch_slots(&mut output, self.name(), *span)?;
         let mut pitches: Vec<_> = slots
             .iter()
             .map(|(content, source)| ((*content).clone(), source.as_deref().copied()))
@@ -204,7 +185,239 @@ impl BuiltinFunction for ShufflePitches {
     }
 }
 
+/// Fits a new pitch group to each sounding slot without changing the rhythm.
+pub struct WithPitches;
+impl BuiltinFunction for WithPitches {
+    fn name(&self) -> &'static str {
+        "with_pitches"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([phrase, Value::List(pitches)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "with_pitches needs a timed phrase and a list of pitches or chords".into(),
+            )
+            .with_span(*span));
+        };
+        let mut output = phrase.clone();
+        let slots = phrase_pitch_slots(&mut output, self.name(), *span)?;
+        if slots.len() != pitches.len() {
+            return Err(ErrorSource::Argument(format!(
+                "with_pitches needs {} pitch groups, received {}",
+                slots.len(),
+                pitches.len()
+            ))
+            .with_span(*span));
+        }
+        for (index, ((slot, source), pitch)) in slots.into_iter().zip(pitches).enumerate() {
+            *slot = match pitch {
+                Value::Pitch(note) => EventContent::Note(*note),
+                Value::Chord(chord) if !chord.pitches.is_empty() => {
+                    EventContent::Chord(chord.clone())
+                }
+                _ => {
+                    return Err(ErrorSource::Type(format!(
+                        "with_pitches group {} must be a pitch with an octave or a nonempty chord",
+                        index + 1
+                    ))
+                    .with_span(*span));
+                }
+            };
+            if let Some(source) = source {
+                source.transformation = Some(*span);
+                source.occurrence = None;
+            }
+        }
+        Ok(output)
+    }
+}
+
 type PitchSlot<'a> = (&'a mut EventContent, &'a mut Option<Box<NoteSource>>);
+
+fn timed_values<'a>(phrase: &'a mut Value, name: &str, span: Span) -> Result<&'a mut [Value]> {
+    match phrase {
+        event @ Value::MusicalEvent(_) => Ok(std::slice::from_mut(event)),
+        Value::List(events) => Ok(events),
+        _ => Err(ErrorSource::Type(format!("{name} needs a timed phrase")).with_span(span)),
+    }
+}
+
+fn phrase_pitch_slots<'a>(
+    phrase: &'a mut Value,
+    name: &str,
+    span: Span,
+) -> Result<Vec<PitchSlot<'a>>> {
+    let mut slots = Vec::new();
+    for value in timed_values(phrase, name, span)? {
+        let Value::MusicalEvent(event) = value else {
+            return Err(
+                ErrorSource::Type(format!("{name} needs a list of timed musical events"))
+                    .with_span(span),
+            );
+        };
+        pitch_slots(event, &mut slots);
+    }
+    Ok(slots)
+}
+
+/// Replaces the written dynamics of a phrase, one marking per note or chord.
+pub struct WithDynamics;
+impl BuiltinFunction for WithDynamics {
+    fn name(&self) -> &'static str {
+        "with_dynamics"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([phrase, Value::List(markings)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "with_dynamics needs a timed phrase and a list of dynamic markings".into(),
+            )
+            .with_span(*span));
+        };
+        let dynamics = markings
+            .iter()
+            .map(|marking| match marking {
+                Value::Dynamic(dynamic) => Ok(*dynamic),
+                Value::String(name) => name
+                    .parse::<Dynamic>()
+                    .map_err(|error| error.with_span(*span)),
+                _ => Err(ErrorSource::Type(
+                    "with_dynamics needs dynamic markings such as \"pp\", \"mf\", or \"f\"".into(),
+                )
+                .with_span(*span)),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut dynamics = dynamics.into_iter();
+        let mut output = phrase.clone();
+        let count_error = || {
+            ErrorSource::Argument("with_dynamics needs one marking per note or chord".into())
+                .with_span(*span)
+        };
+        for value in timed_values(&mut output, self.name(), *span)? {
+            let Value::MusicalEvent(event) = value else {
+                return Err(ErrorSource::Type(
+                    "with_dynamics needs a list of timed musical events".into(),
+                )
+                .with_span(*span));
+            };
+            if !replace_dynamics(event, &mut dynamics, *span) {
+                return Err(count_error());
+            }
+        }
+        if dynamics.next().is_some() {
+            return Err(count_error());
+        }
+        Ok(output)
+    }
+}
+
+fn replace_dynamics(
+    event: &mut MusicalEvent,
+    dynamics: &mut impl Iterator<Item = Dynamic>,
+    span: Span,
+) -> bool {
+    event.dynamic = match &mut event.content {
+        EventContent::Sequence(events) => {
+            if !events
+                .iter_mut()
+                .all(|event| replace_dynamics(event, dynamics, span))
+            {
+                return false;
+            }
+            None
+        }
+        EventContent::Rest => None,
+        EventContent::Note(_) | EventContent::Chord(_) => {
+            let Some(dynamic) = dynamics.next() else {
+                return false;
+            };
+            if let Some(source) = &mut event.source {
+                source.transformation = Some(span);
+                source.occurrence = None;
+            }
+            Some(dynamic)
+        }
+    };
+    true
+}
+
+/// Applies one exact duration per note, chord, or rest in a phrase.
+pub struct WithRhythm;
+impl BuiltinFunction for WithRhythm {
+    fn name(&self) -> &'static str {
+        "with_rhythm"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([phrase, Value::List(values)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "with_rhythm needs a timed phrase and a list of durations".into(),
+            )
+            .with_span(*span));
+        };
+        let mut durations = values.iter();
+        let mut output = phrase.clone();
+        let mut offset = crate::common::fraction::Fraction::new(0, 1);
+        for value in timed_values(&mut output, self.name(), *span)? {
+            let Value::MusicalEvent(event) = value else {
+                return Err(ErrorSource::Type(
+                    "with_rhythm needs a list of timed musical events".into(),
+                )
+                .with_span(*span));
+            };
+            event.offset = offset;
+            offset = (offset + retime(event, &mut durations, *span)?).checked(*span)?;
+        }
+        if durations.next().is_some() {
+            return Err(ErrorSource::Argument(
+                "with_rhythm needs one duration per note, chord, or rest".into(),
+            )
+            .with_span(*span));
+        }
+        Ok(output)
+    }
+}
+
+fn retime(
+    event: &mut MusicalEvent,
+    durations: &mut std::slice::Iter<'_, Value>,
+    span: Span,
+) -> Result<crate::common::fraction::Fraction> {
+    use crate::common::fraction::Fraction;
+    let length = match &mut event.content {
+        EventContent::Sequence(events) => {
+            let mut time = Fraction::new(0, 1);
+            for child in events {
+                child.offset = time;
+                time = (time + retime(child, durations, span)?).checked(span)?;
+            }
+            time
+        }
+        _ => match durations.next() {
+            Some(Value::Duration(duration)) if duration.fraction.numerator > 0 => {
+                duration.fraction.checked(span)?
+            }
+            Some(_) => {
+                return Err(ErrorSource::Type(
+                    "with_rhythm needs positive durations such as 1/8".into(),
+                )
+                .with_span(span))
+            }
+            None => {
+                return Err(ErrorSource::Argument(
+                    "with_rhythm needs one duration per note, chord, or rest".into(),
+                )
+                .with_span(span))
+            }
+        },
+    };
+    event.duration.fraction = length;
+    if let Some(source) = &mut event.source {
+        source.transformation = Some(span);
+        source.occurrence = None;
+    }
+    Ok(length)
+}
 
 fn pitch_slots<'a>(event: &'a mut MusicalEvent, slots: &mut Vec<PitchSlot<'a>>) {
     match &mut event.content {
@@ -555,7 +768,114 @@ impl BuiltinFunction for IntervalClassContent {
 /// The registry manages function registration, lookup, and dispatch. It provides
 /// a centralized way to access all builtin functions and their aliases.
 pub struct BuiltinRegistry {
-    functions: std::collections::HashMap<String, Box<dyn BuiltinFunction>>,
+    functions: std::collections::HashMap<String, RegisteredBuiltin>,
+}
+
+pub(super) const ALIASES: [(&str, &str); 6] = [
+    ("pi", "pitch_interval"),
+    ("T", "transpose"),
+    ("pci", "pitch_class_interval"),
+    ("I", "invert"),
+    ("ic", "interval_class"),
+    ("ic_vector", "interval_class_vector"),
+];
+
+#[derive(Clone, Copy)]
+pub struct FunctionHelp {
+    pub name: &'static str,
+    pub parameters: &'static str,
+    pub summary: &'static str,
+}
+
+impl FunctionHelp {
+    pub fn signature(&self) -> String {
+        format!("{}({})", self.name, self.parameters)
+    }
+}
+
+struct RegisteredBuiltin {
+    function: Box<dyn BuiltinFunction>,
+    help: FunctionHelp,
+}
+
+/// Search the built-in functions and aliases by name, parameters, or purpose.
+pub fn search_functions(query: &str) -> Vec<FunctionHelp> {
+    let registry = BuiltinRegistry::new();
+    let query = query.trim().to_lowercase();
+    let mut matches: Vec<_> = registry
+        .functions
+        .values()
+        .map(|entry| entry.help)
+        .chain(
+            ALIASES
+                .into_iter()
+                .filter_map(|(alias, name)| registry.help(alias, name)),
+        )
+        .filter(|help| {
+            query.is_empty()
+                || help.name.to_lowercase().contains(&query)
+                || help.parameters.to_lowercase().contains(&query)
+                || help.summary.to_lowercase().contains(&query)
+        })
+        .collect();
+    matches.sort_unstable_by_key(|help| help.name);
+    matches
+}
+
+/// Find names for an editor cursor, with the byte range of the identifier to replace.
+pub fn source_completions(
+    source: &str,
+    cursor: usize,
+    project_names: impl IntoIterator<Item = String>,
+) -> Option<(std::ops::Range<usize>, Vec<String>)> {
+    use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
+
+    let before = source.get(..cursor)?;
+    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let start = before.trim_end_matches(word).len();
+    let end = source.len() - source[cursor..].trim_start_matches(word).len();
+    let prefix = &source[start..cursor];
+    if source[..start].ends_with(['@', '#'])
+        || source[start..end].starts_with(|ch: char| ch.is_ascii_digit())
+    {
+        return None;
+    }
+    let spans = syntax_spans(source);
+    if spans.iter().any(|span| {
+        matches!(span.kind, SyntaxKind::Comment | SyntaxKind::String)
+            && span.range.start <= cursor
+            && cursor <= span.range.end
+    }) {
+        return None;
+    }
+    let mut names: Vec<_> = search_functions("")
+        .into_iter()
+        .map(|help| help.name.to_owned())
+        .chain(source_bindings(source, Some(cursor)))
+        .chain(project_names)
+        .collect();
+    names.retain(|name| name.starts_with(prefix) && name != &source[start..end]);
+    names.sort_unstable();
+    names.dedup();
+    Some((start..end, names))
+}
+
+/// Find names in the current source without any project bindings.
+pub fn function_completions(
+    source: &str,
+    cursor: usize,
+) -> Option<(std::ops::Range<usize>, Vec<String>)> {
+    source_completions(source, cursor, std::iter::empty())
+}
+
+pub(crate) fn print_functions(query: &str) {
+    let matches = search_functions(query);
+    if matches.is_empty() {
+        println!("No functions match \"{query}\".");
+    }
+    for help in matches {
+        println!("{}  {}", help.signature(), help.summary);
+    }
 }
 
 impl Default for BuiltinRegistry {
@@ -571,17 +891,76 @@ impl BuiltinRegistry {
             functions: std::collections::HashMap::new(),
         };
 
-        registry.register(Box::new(PitchInterval));
-        registry.register(Box::new(Transpose));
-        registry.register(Box::new(ShufflePitches));
-        registry.register(Box::new(Invert));
-        registry.register(Box::new(PitchClassInterval));
-        registry.register(Box::new(NormalForm));
-        registry.register(Box::new(PrimeForm));
-        registry.register(Box::new(IntervalClassVector));
-        registry.register(Box::new(SetClass));
-        registry.register(Box::new(IntervalClass));
-        registry.register(Box::new(IntervalClassContent));
+        registry.register(
+            Box::new(PitchInterval),
+            "pitch1, pitch2, ordered=false",
+            "Measure the distance between two pitches in semitones.",
+        );
+        registry.register(
+            Box::new(Transpose),
+            "object, semitones",
+            "Move pitches or a phrase up or down by semitones.",
+        );
+        registry.register(
+            Box::new(ShufflePitches),
+            "phrase, seed",
+            "Reorder notes and chords reproducibly while keeping their rhythm.",
+        );
+        registry.register(
+            Box::new(WithPitches),
+            "phrase, pitches",
+            "Fit new pitches or chords to the rhythm and expression of a phrase.",
+        );
+        registry.register(
+            Box::new(WithRhythm),
+            "phrase, durations",
+            "Change the rhythm of a phrase while keeping its notes, chords, rests and expression.",
+        );
+        registry.register(
+            Box::new(WithDynamics),
+            "phrase, markings",
+            "Shape a phrase with new dynamics while keeping its pitches, rhythm and articulations.",
+        );
+        registry.register(
+            Box::new(Invert),
+            "object, axis",
+            "Reflect a pitch or pitch-class set around an axis.",
+        );
+        registry.register(
+            Box::new(PitchClassInterval),
+            "class1, class2, ordered=false",
+            "Measure the distance between two pitch classes.",
+        );
+        registry.register(
+            Box::new(NormalForm),
+            "set",
+            "Arrange a pitch-class set in its most compact ordering.",
+        );
+        registry.register(
+            Box::new(PrimeForm),
+            "set",
+            "Find the representative of a pitch-class set under transposition and inversion.",
+        );
+        registry.register(
+            Box::new(IntervalClassVector),
+            "set",
+            "Count the occurrences of each interval class in a pitch-class set.",
+        );
+        registry.register(
+            Box::new(SetClass),
+            "set",
+            "List the transpositions and inversions of a pitch-class set.",
+        );
+        registry.register(
+            Box::new(IntervalClass),
+            "class1, class2",
+            "Find the smallest interval between two pitch classes.",
+        );
+        registry.register(
+            Box::new(IntervalClassContent),
+            "set",
+            "Count pitch-class pairs by interval class, from 1 through 6.",
+        );
 
         registry
     }
@@ -590,9 +969,31 @@ impl BuiltinRegistry {
     ///
     /// # Arguments
     /// * `func` - The function implementation to register
-    fn register(&mut self, func: Box<dyn BuiltinFunction>) {
-        let name = func.name().to_string();
-        self.functions.insert(name, func);
+    fn register(
+        &mut self,
+        function: Box<dyn BuiltinFunction>,
+        parameters: &'static str,
+        summary: &'static str,
+    ) {
+        let name = function.name();
+        let help = FunctionHelp {
+            name,
+            parameters,
+            summary,
+        };
+        self.functions
+            .insert(name.to_owned(), RegisteredBuiltin { function, help });
+    }
+
+    pub(super) fn help(&self, label: &'static str, name: &str) -> Option<FunctionHelp> {
+        self.functions.get(name).map(|entry| FunctionHelp {
+            name: label,
+            ..entry.help
+        })
+    }
+
+    pub(super) fn parameters(&self, name: &str) -> Option<&'static str> {
+        self.functions.get(name).map(|entry| entry.help.parameters)
     }
 
     /// Calls a builtin function by name with the provided arguments.
@@ -620,6 +1021,7 @@ impl BuiltinRegistry {
             .ok_or_else(|| {
                 ErrorSource::Runtime(format!("Unknown builtin function: {name}")).with_span(*span)
             })?
+            .function
             .call(args, kwargs, span)
     }
 

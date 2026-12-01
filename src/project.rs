@@ -119,9 +119,22 @@ impl ProjectSource {
         source: String,
         drafts: &HashMap<PathBuf, String>,
     ) -> Result<Vec<ProjectOutlineFile>, ProjectError> {
+        Self::outline_with_sources(entry, source, drafts, |_, _| {})
+    }
+
+    /// Discover includes and visit the same bounded source files used in the outline.
+    pub fn outline_with_sources(
+        entry: &Path,
+        source: String,
+        drafts: &HashMap<PathBuf, String>,
+        mut visit: impl FnMut(&Path, &str),
+    ) -> Result<Vec<ProjectOutlineFile>, ProjectError> {
         let mut loader = Loader::new(entry, source, drafts)?;
         let mut files = BTreeMap::new();
         loader.outline_file(0, &mut files);
+        for file in &loader.expanded.files {
+            visit(&file.path, &file.text);
+        }
         Ok(files.into_values().collect())
     }
 

@@ -1,6 +1,203 @@
 use super::{Lexer, TokenType};
 use std::ops::Range;
 
+/// Collect declared names from a draft without evaluating it. With a cursor,
+/// also include declarations in the blocks enclosing that position.
+pub fn source_bindings(source: &str, cursor: Option<usize>) -> Vec<String> {
+    let mut cursor = cursor
+        .and_then(|byte| source.get(..byte))
+        .map(|prefix| prefix.chars().count());
+    let mut lexer = Lexer::new(source);
+    let mut scopes = vec![Vec::new()];
+    let mut visible = Vec::new();
+    let mut pending = false;
+    let mut declaring_function = false;
+    let mut parameters = None;
+    while !lexer.is_at_end() {
+        lexer.skip_whitespace();
+        if cursor.is_some_and(|cursor| lexer.position >= cursor) {
+            visible.extend(scopes.iter().skip(1).flatten().cloned());
+            cursor = None;
+        }
+        if lexer.is_at_end() {
+            break;
+        }
+        let Ok(token) = lexer.next_token() else {
+            pending = false;
+            parameters = None;
+            continue;
+        };
+        if matches!(token.token_type, TokenType::Comment(_)) {
+            continue;
+        }
+        let function = token.token_type == TokenType::Def;
+        let declaration = function
+            || matches!(token.token_type, TokenType::Let)
+            || matches!(&token.token_type, TokenType::Identifier(name) if name == "control");
+        match token.token_type {
+            TokenType::Identifier(name) if pending => {
+                scopes.last_mut().unwrap().push(name);
+                parameters = declaring_function.then(Vec::new);
+            }
+            TokenType::Identifier(name) if parameters.is_some() => {
+                parameters.as_mut().unwrap().push(name);
+            }
+            TokenType::LeftParen | TokenType::RightParen | TokenType::Comma => {}
+            TokenType::LeftBrace => scopes.push(parameters.take().unwrap_or_default()),
+            TokenType::RightBrace if scopes.len() > 1 => {
+                scopes.pop();
+                parameters = None;
+            }
+            _ => parameters = None,
+        }
+        pending = declaration;
+        declaring_function = function;
+    }
+    if cursor.is_some() {
+        visible.extend(scopes.iter().skip(1).flatten().cloned());
+    }
+    visible.append(&mut scopes[0]);
+    visible.sort_unstable();
+    visible.dedup();
+    visible
+}
+
+/// Return the replacement range, text and caret offset for an indented editor keystroke.
+/// All positions count UTF-8 bytes. Returning None leaves the keystroke to the editor.
+pub fn source_indentation(
+    source: &str,
+    selection: Range<usize>,
+    typed: char,
+) -> Option<(Range<usize>, String, usize)> {
+    fn leading_space(line: &str) -> &str {
+        &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+    }
+
+    let prefix = source.get(..selection.start)?;
+    let suffix = source.get(selection.end..)?;
+    source.get(selection.clone())?;
+    let line = prefix.rsplit('\n').next()?;
+    let indent = leading_space(line);
+    if typed != '\n' && (!matches!(typed, '}' | ']' | ')') || line != indent) {
+        return None;
+    }
+
+    let mut lexer = Lexer::new(prefix);
+    let mut openers = Vec::new();
+    let mut comment = false;
+    while !lexer.is_at_end() {
+        lexer.skip_whitespace();
+        if lexer.is_at_end() {
+            break;
+        }
+        let first = lexer.peek();
+        let Ok(token) = lexer.next_token() else {
+            if first == '"' && lexer.is_at_end() {
+                return None;
+            }
+            continue;
+        };
+        let line_number = token.span.start.line;
+        let close = match token.token_type {
+            TokenType::LeftBrace => '}',
+            TokenType::LeftBracket => ']',
+            TokenType::LeftParen => ')',
+            TokenType::RightBrace | TokenType::RightBracket | TokenType::RightParen => {
+                if openers.last().is_some_and(|&(close, _)| close == first) {
+                    openers.pop();
+                }
+                continue;
+            }
+            TokenType::Comment(_) => {
+                comment = lexer.is_at_end();
+                continue;
+            }
+            _ => continue,
+        };
+        openers.push((close, line_number));
+    }
+
+    if typed != '\n' {
+        let (close, line_number) = openers.pop()?;
+        let aligned = leading_space(prefix.split('\n').nth(line_number - 1)?);
+        if close != typed || aligned == indent {
+            return None;
+        }
+        let replacement = format!("{aligned}{typed}");
+        let caret = replacement.len();
+        return Some((
+            selection.start - indent.len()..selection.end,
+            replacement,
+            caret,
+        ));
+    }
+
+    let newline = if prefix.contains("\r\n")
+        || suffix
+            .split_once('\n')
+            .is_some_and(|(line, _)| line.ends_with('\r'))
+    {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut replacement = format!("{newline}{indent}");
+    let mut range = selection;
+    if let Some(&(close, _)) = openers
+        .last()
+        .filter(|&&(_, line)| line == lexer.current_position.line)
+    {
+        replacement.push_str(if indent.ends_with('\t') { "\t" } else { "    " });
+        let caret = replacement.len();
+        let after_space = suffix.trim_start_matches([' ', '\t']);
+        if !comment && after_space.starts_with(close) {
+            range.end += suffix.len() - after_space.len();
+            replacement.push_str(newline);
+            replacement.push_str(indent);
+        }
+        return Some((range, replacement, caret));
+    }
+    let caret = replacement.len();
+    Some((range, replacement, caret))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_indentation;
+
+    #[test]
+    fn indents_drafts_without_treating_strings_or_comments_as_code() {
+        fn edit(marked: &str, key: char) -> Option<(String, usize)> {
+            let (before, after) = marked.split_once('§').unwrap();
+            let mut source = format!("{before}{after}");
+            let cursor = before.len();
+            let (range, replacement, caret) = source_indentation(&source, cursor..cursor, key)?;
+            let cursor = range.start + caret;
+            source.replace_range(range, &replacement);
+            Some((source, cursor))
+        }
+
+        assert_eq!(
+            edit("    part \"Écho\" {§  };", '\n'),
+            Some((
+                "    part \"Écho\" {\n        \n    };".into(),
+                "    part \"Écho\" {\n        ".len()
+            ))
+        );
+        assert_eq!(edit("\t[§", '\n'), Some(("\t[\n\t\t".into(), 5)));
+        assert_eq!(edit("[c4,§", '\n'), Some(("[c4,\n    ".into(), 9)));
+        assert_eq!(edit("  // {§", '\n'), Some(("  // {\n  ".into(), 9)));
+        assert_eq!(
+            edit("  let text = \"{\";§", '\n'),
+            Some(("  let text = \"{\";\n  ".into(), 20))
+        );
+        assert_eq!(edit("  let text = \"{§", '\n'), None);
+        assert_eq!(edit("{ // §}", '\n'), Some(("{ // \n    }".into(), 10)));
+        assert_eq!(edit("  [\n      §", ']'), Some(("  [\n  ]".into(), 7)));
+        assert_eq!(edit("  [\n      §", '}'), None);
+    }
+}
+
 /// A category used to color Carmen source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntaxKind {

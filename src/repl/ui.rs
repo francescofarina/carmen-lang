@@ -11,19 +11,21 @@ pub const RESET: &str = "\x1b[0m";
 /// Prints the welcome message when the REPL starts.
 pub fn print_welcome() {
     println!("{BLUE}carmen Language REPL{RESET}");
-    println!("Type '\\help' for help, '\\quit' to quit.");
+    println!("Tab completes names. Type '\\functions' to browse functions or '\\help' for help.");
 }
 
 /// Prints comprehensive help information about available REPL commands and navigation.
 pub fn print_help() {
     println!("{YELLOW}carmen REPL Commands:{RESET}");
     println!("  \\help     - Show this help message");
+    println!("  \\functions [query] - Search built-in functions");
     println!("  \\clear    - Clear the screen");
     println!("  \\quit     - Quit the REPL");
     println!("  \\view     - Visualize a score, part, or timeline");
     println!("  \\inspect  - Inspect a variable's content");
     println!();
     println!("{YELLOW}Navigation:{RESET}");
+    println!("  Tab      - Complete a name. Press Tab again to list matches.");
     println!("  ↑/↓      - Navigate command history");
     println!("  Ctrl+D or Ctrl+C   - Exit REPL");
 }

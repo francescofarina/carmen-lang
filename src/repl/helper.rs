@@ -82,10 +82,17 @@ impl ReplHelper {
         }
 
         // Available REPL commands
-        let commands = ["\\help", "\\clear", "\\quit", "\\view", "\\inspect"];
+        let commands = [
+            "\\help",
+            "\\functions",
+            "\\clear",
+            "\\quit",
+            "\\view",
+            "\\inspect",
+        ];
 
         // Get all variable names from the interpreter
-        let symbols = self.interpreter.borrow().get_all_symbols();
+        let interpreter = self.interpreter.borrow();
 
         // Add matching REPL commands
         for cmd in commands.iter() {
@@ -98,10 +105,10 @@ impl ReplHelper {
         }
 
         // Add matching variable names
-        for symbol in symbols {
+        for symbol in interpreter.get_all_symbols() {
             if symbol.starts_with(word) {
                 completions.push(Pair {
-                    display: symbol.clone(),
+                    display: interpreter.completion_label(&symbol),
                     replacement: symbol,
                 });
             }
@@ -207,5 +214,36 @@ impl Validator for ReplHelper {
     /// for Carmen language constructs in the future.
     fn validate(&self, _ctx: &mut ValidationContext) -> rustyline::Result<ValidationResult> {
         Ok(ValidationResult::Valid(None))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completions_display_signatures_and_insert_only_the_name() {
+        let interpreter = Rc::new(RefCell::new(Interpreter::new()));
+        crate::run_with_interpreter(
+            &mut interpreter.borrow_mut(),
+            "def my_phrase(root) { root; };",
+        )
+        .unwrap();
+        let helper = ReplHelper::new(interpreter);
+        let line = "theme |> with_pi";
+        let (start, prefix) = helper.find_word_to_complete(line, line.len());
+        assert_eq!(&line[start..], "with_pi");
+        let matches = helper.get_completions(prefix);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].display, "with_pitches(phrase, pitches)");
+        assert_eq!(matches[0].replacement, "with_pitches");
+        assert_eq!(
+            helper.get_completions("my_ph")[0].display,
+            "my_phrase(root)"
+        );
+        assert_eq!(
+            helper.get_completions("\\fun")[0].replacement,
+            "\\functions"
+        );
     }
 }

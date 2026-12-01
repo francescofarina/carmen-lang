@@ -98,6 +98,34 @@ fn failed_export_preserves_the_existing_file() {
     assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 2);
 }
 
+#[cfg(unix)]
+#[test]
+fn failed_rhythm_csv_write_preserves_the_existing_file() {
+    let directory = RenderDirectory::new();
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/return-project/Return.carmen");
+    let output = directory.0.join("score.csv");
+    fs::write(&output, "previous export").unwrap();
+
+    let result = Command::new("sh")
+        .args(["-c", "trap '' XFSZ && ulimit -f 1 && exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "rhythm-analysis"])
+        .arg(&source)
+        .arg(&output)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert_eq!(fs::read_to_string(&output).unwrap(), "previous export");
+    assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
+
+    run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "rhythm-analysis"])
+        .arg(source)
+        .arg(&output));
+    assert!(fs::metadata(output).unwrap().len() > 1024);
+}
+
 #[test]
 #[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
 fn rendered_corpus_preserves_notes_and_context() {

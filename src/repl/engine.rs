@@ -1,5 +1,5 @@
 use rustyline::history::DefaultHistory;
-use rustyline::Editor;
+use rustyline::{CompletionType, Config, Editor};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -45,8 +45,11 @@ impl Repl {
     /// - `Ok(Repl)` if initialization succeeds
     /// - `Err(String)` if editor initialization fails
     pub fn new() -> std::result::Result<Self, String> {
+        let config = Config::builder()
+            .completion_type(CompletionType::List)
+            .build();
         let mut editor: Editor<ReplHelper, DefaultHistory> =
-            Editor::new().map_err(|e| format!("Failed to initialize editor: {e}"))?;
+            Editor::with_config(config).map_err(|e| format!("Failed to initialize editor: {e}"))?;
         let history_file = "carmen_history.txt";
         if editor.load_history(history_file).is_err() {
             // History file probably doesn't exist yet, which is fine for first run.
@@ -78,6 +81,9 @@ impl Repl {
             match command::read_command(&mut self.editor) {
                 ReplCommand::Quit => break,
                 ReplCommand::Help => ui::print_help(),
+                ReplCommand::Functions(query) => {
+                    crate::interpreter::builtins::print_functions(&query)
+                }
                 ReplCommand::Clear => {
                     ui::clear_screen();
                     ui::print_welcome();

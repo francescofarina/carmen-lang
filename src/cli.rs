@@ -13,11 +13,11 @@ use crate::analysis::{
 use crate::common::fraction::Fraction;
 use crate::core::Score;
 use crate::cue_sheet::{compare_cue_timing, cue_points, cue_sheet_csv, cue_timing_csv};
-use crate::exporter::midi::MidiExporter;
+use crate::exporter::{midi::MidiExporter, write_export_file};
 use crate::performance::Performance;
 use crate::project::ProjectSource;
 use crate::{
-    errors::{reporter, CarmenError, ErrorSource},
+    errors::{reporter, AddSpan, CarmenError, ErrorSource, Position, Span},
     parse, run, run_with_controls, tokenize, ExportConfig, ExportFormat, ExportManager,
     ExportOutput, Value,
 };
@@ -66,6 +66,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
     args.drain(1..first);
     let supports_controls = match args.get(1).map(String::as_str) {
         Some("--export" | "--midi-clip") => true,
+        Some("-h") => false,
         Some(file) => args.len() == 2 && !file.starts_with("--"),
         None => false,
     };
@@ -145,75 +146,48 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         }
     }
 
-    match args.len() {
-        1 => {
+    match args.as_slice() {
+        [_] => {
             crate::repl::repl();
             Ok(())
         }
-        2 => {
-            let filename = &args[1];
-            run_file(filename, &controls)
+        [program, flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            print_usage(program);
+            Ok(())
         }
-        3 => match args[1].as_str() {
-            "--import-musicxml" => {
-                let xml = std::fs::read_to_string(&args[2])
-                    .map_err(|error| ErrorSource::Cli(format!("{}: {error}", args[2])))?;
-                let imported =
-                    crate::musicxml_import::import_musicxml(&xml).map_err(ErrorSource::Cli)?;
-                for warning in imported.warnings {
-                    eprintln!("MusicXML import: {warning}");
-                }
-                print!("{}", imported.source);
-                Ok(())
+        [_, flag, query @ ..] if flag == "--functions" && query.len() <= 1 => {
+            crate::interpreter::builtins::print_functions(query.first().map_or("", String::as_str));
+            Ok(())
+        }
+        [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
+        [_, flag, input] if flag == "--import-musicxml" => {
+            let xml = std::fs::read_to_string(input)
+                .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+            let imported =
+                crate::musicxml_import::import_musicxml(&xml).map_err(ErrorSource::Cli)?;
+            for warning in imported.warnings {
+                eprintln!("MusicXML import: {warning}");
             }
-            "--parse" => {
-                let filename = &args[2];
-                parse_file(filename)
-            }
-            "--tokenize" => {
-                let filename = &args[2];
-                tokenize_file(filename)
-            }
-            "--inspect" => {
-                let filename = &args[2];
-                inspect_file(filename, None)
-            }
-            _ => {
-                print_usage(&args[0]);
-                Ok(())
-            }
-        },
-        4 => match args[1].as_str() {
-            "--inspect" => {
-                let input_file = &args[2];
-                let output_file = &args[3];
-                inspect_file(input_file, Some(output_file))
-            }
-            "--export" => {
-                let format = &args[2];
-                let input_file = &args[3];
-                export_file(format, input_file, None, None, &controls)
-            }
-            _ => {
-                print_usage(&args[0]);
-                Ok(())
-            }
-        },
-        5 => match args[1].as_str() {
-            "--export" => {
-                let format = &args[2];
-                let input_file = &args[3];
-                let output_file = &args[4];
-                export_file(format, input_file, Some(output_file), None, &controls)
-            }
-            _ => {
-                print_usage(&args[0]);
-                Ok(())
-            }
-        },
+            print!("{}", imported.source);
+            Ok(())
+        }
+        [_, flag, input] if flag == "--parse" => parse_file(input),
+        [_, flag, input] if flag == "--tokenize" => tokenize_file(input),
+        [_, flag, input, output @ ..] if flag == "--inspect" && output.len() <= 1 => {
+            inspect_file(input, output.first().map(String::as_str))
+        }
+        [_, flag, format, input, output @ ..] if flag == "--export" && output.len() <= 1 => {
+            export_file(
+                format,
+                input,
+                output.first().map(String::as_str),
+                None,
+                &controls,
+            )
+        }
         _ => {
             print_usage(&args[0]);
-            Ok(())
+            Err(ErrorSource::Cli("Invalid command arguments".into()))
         }
     }
 }
@@ -223,6 +197,10 @@ fn print_usage(program_name: &str) {
     eprintln!("Usage: {program_name} [options] [file]");
     eprintln!();
     eprintln!("Options:");
+    eprintln!("  -h, --help                  Show this help");
+    eprintln!(
+        "  --functions [query]          Search built-in function signatures and descriptions"
+    );
     eprintln!("  --parse <file>              Parse file and show AST");
     eprintln!("  --tokenize <file>           Tokenize file and show tokens");
     eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
@@ -458,9 +436,17 @@ fn read_score(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Score,
 
 fn write_output(bytes: &[u8], output: Option<&str>) -> Result<(), ErrorSource> {
     match output {
-        Some(path) => std::fs::write(path, bytes)
-            .map(|()| println!("Successfully exported to: {path}"))
-            .map_err(|error| ErrorSource::Cli(format!("{path}: {error}"))),
+        Some(path) => {
+            write_export_file(path, |file| {
+                file.write_all(bytes).map_err(|error| {
+                    ErrorSource::Cli(format!("{path}: {error}"))
+                        .with_span(Span::single(Position::start()))
+                })
+            })
+            .map_err(|error| error.source)?;
+            println!("Successfully exported to: {path}");
+            Ok(())
+        }
         None => io::stdout()
             .lock()
             .write_all(bytes)
