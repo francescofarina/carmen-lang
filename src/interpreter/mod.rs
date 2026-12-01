@@ -1190,6 +1190,11 @@ impl Interpreter {
                 self.environment.define(name, val.clone());
                 Ok(val)
             }
+            Statement::ControlDeclaration { name, value, .. } => {
+                let value = Value::Number(f64::from(value.node));
+                self.environment.define(name, value.clone());
+                Ok(value)
+            }
             Statement::FunctionDeclaration {
                 name, params, body, ..
             } => {

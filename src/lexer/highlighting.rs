@@ -84,6 +84,15 @@ pub fn syntax_spans(source: &str) -> Vec<SyntaxSpan> {
                 | TokenType::LessEqual
                 | TokenType::GreaterEqual
                 | TokenType::Pipe => SyntaxKind::Operator,
+                TokenType::Identifier(ref name)
+                    if name == "control"
+                        && lexer.input[lexer.position..]
+                            .iter()
+                            .find(|c| !c.is_whitespace())
+                            .is_some_and(|c| c.is_ascii_alphabetic() || *c == '_') =>
+                {
+                    SyntaxKind::Keyword
+                }
                 TokenType::Identifier(_)
                     if lexer.input[lexer.position..]
                         .iter()

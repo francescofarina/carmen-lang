@@ -1,0 +1,15 @@
+include "Settings.carmen";
+
+def pitch_answer(theme, distance) {
+    return theme |> transpose(distance);
+};
+
+def measured_pulse(tone, subdivisions) {
+    if (subdivisions == 1) { return 1/4 [tone, tone, tone, tone]; };
+    if (subdivisions == 2) { return 1/8 [tone, ~, tone, ~, tone, ~, tone, ~]; };
+    return 1/12 [tone, ~, tone, tone, ~, tone, tone, ~, tone, tone, ~, tone];
+};
+
+def answer_texture(theme, response) {
+    return theme + [1/4 ~] + response;
+};

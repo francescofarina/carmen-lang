@@ -1,6 +1,7 @@
 use super::midi::Midi;
 use carmen_lang::{
     analysis::{ChangeKind, ScoreAnalysis, ScoreChanges},
+    ast::Statement,
     common::fraction::Fraction,
     cue_sheet::{cue_points, cue_sheet_csv, CuePointKind},
     exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
@@ -9,6 +10,116 @@ use carmen_lang::{
     project::ProjectSource,
     run, run_cancellable, run_with_source_trace, EvaluationCancellation,
 };
+
+#[test]
+fn named_controls_validate_bounds_and_keep_existing_control_functions() {
+    assert_eq!(
+        run("control shift(-7, -12, 12); shift + 8;").unwrap(),
+        Value::Number(1.0)
+    );
+    assert_eq!(
+        run("def control(n) { return n + 1; }; control(4);").unwrap(),
+        Value::Number(5.0)
+    );
+    for (source, message) in [
+        ("control shift(13, -12, 12);", "between -12 and 12"),
+        ("control shift(0, 12, -12);", "minimum above its maximum"),
+        ("control shift(2.5, 0, 12);", "signed 32-bit integer"),
+        ("control shift(2147483648, 0, 12);", "signed 32-bit integer"),
+        (
+            "control shift(1, 0, 12); let shift = 3;",
+            "unique top-level name",
+        ),
+        (
+            "let shift = 3; control shift(1, 0, 12);",
+            "unique top-level name",
+        ),
+        (
+            "control shift(1, 0, 12); control shift(2, 0, 12);",
+            "unique top-level name",
+        ),
+    ] {
+        assert!(
+            run(source)
+                .unwrap_err()
+                .source
+                .to_string()
+                .contains(message),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn included_controls_change_only_the_recipe_that_uses_them() {
+    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/controls-study/Study.carmen");
+    let settings = entry
+        .with_file_name("Material")
+        .join("Settings.carmen")
+        .canonicalize()
+        .unwrap();
+    let original = std::fs::read_to_string(&settings).unwrap();
+    let project = ProjectSource::load(&entry).unwrap();
+    let program = carmen_lang::parse(&project.source).unwrap();
+    let controls: Vec<_> = program
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.node {
+            Statement::ControlDeclaration { name, value, .. } => Some((name.as_str(), value)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!((controls[0].0, controls[0].1.node), ("answer_interval", 7));
+    let (file, offset, in_entry) = project
+        .utf16_line_origin(controls[0].1.span.start.line)
+        .unwrap();
+    assert_eq!(file, settings);
+    assert_eq!(
+        offset,
+        original
+            .split_inclusive('\n')
+            .next()
+            .unwrap()
+            .encode_utf16()
+            .count()
+    );
+    assert!(!in_entry);
+    let notes = |source: &str| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected a score")
+        };
+        Performance::from_score(&score)
+            .unwrap()
+            .tracks
+            .into_iter()
+            .map(|track| {
+                track
+                    .notes
+                    .into_iter()
+                    .map(|note| (note.start, note.end, note.midi))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let variant = |edits: String| {
+        let drafts = std::collections::HashMap::from([(settings.clone(), edits)]);
+        ProjectSource::expand_with_drafts(&entry, std::fs::read_to_string(&entry).unwrap(), &drafts)
+            .unwrap()
+    };
+    let baseline = notes(&project.source);
+    let pitch = notes(&variant(original.replace("(7,", "(3,")).source);
+    assert_eq!(baseline[1], pitch[1]);
+    assert_eq!(&baseline[0][..3], &pitch[0][..3]);
+    assert_eq!(pitch[0][3].2, 63);
+    let rhythm = notes(&variant(original.replace("(2,", "(3,")).source);
+    assert_eq!(baseline[0], rhythm[0]);
+    assert_ne!(baseline[1], rhythm[1]);
+    let bad = variant(original.replace("(7,", "(13,"));
+    let diagnostic = bad.diagnose(run(&bad.source).unwrap_err());
+    assert_eq!(diagnostic.path, settings);
+    assert_eq!(diagnostic.error.span.start.line, 2);
+}
 
 #[test]
 fn cue_sheet_retains_opening_frame_and_recalculates_late_hits() {
