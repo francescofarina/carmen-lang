@@ -223,7 +223,7 @@ pub fn cue_sheet_csv(points: &[CuePoint], score: &str, take: Option<&str>) -> St
     output
 }
 
-fn csv_text(value: &str) -> String {
+pub(crate) fn csv_text(value: &str) -> String {
     // Keep source labels inert when a collaborator opens the CSV in a spreadsheet.
     let prefix = if value.starts_with(['\t', '\r', '\n'])
         || value.trim_start().starts_with(['=', '+', '-', '@'])

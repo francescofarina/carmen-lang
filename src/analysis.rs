@@ -1,13 +1,16 @@
 //! Exact written-score analysis for passage inspection and revision comparison.
 
 use crate::common::fraction::Fraction;
+use crate::common::utils::gcd;
 use crate::core::{
     context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
     Attribute, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent, Score,
 };
+use crate::cue_sheet::csv_text;
 use crate::errors::{Position, Result, Span};
 use crate::performance::invalid;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 use std::ops::Range;
 
 const ZERO: Fraction = Fraction {
@@ -55,9 +58,21 @@ struct WrittenEvent {
 pub struct ScoreAnalysis {
     pub voices: Vec<VoiceAnalysis>,
     pub length: Fraction,
-    sections: usize,
+    movement_names: Vec<String>,
     meters: MeterMap,
     form: Vec<FormSection>,
+}
+
+/// Which evaluated written attacks to include in a rhythm analysis export.
+pub enum RhythmScope {
+    Score,
+    /// A one-based movement number in score order.
+    Movement(usize),
+    /// Two zero-based analysis voices in a half-open display range, in score-global whole notes.
+    Passage {
+        voices: [usize; 2],
+        whole_notes: Range<f64>,
+    },
 }
 
 struct FormSection {
@@ -115,6 +130,71 @@ pub enum ScoreChanges {
     StructureMismatch,
 }
 
+/// Compare a uniquely named movement in each score on its local written bar grid.
+///
+/// # Errors
+/// Reports a missing or repeated movement name or invalid analysis timing.
+pub fn compare_movement_bars(before: &Score, after: &Score, name: &str) -> Result<ScoreChanges> {
+    fn select(score: &Score, name: &str, take: &str) -> Result<Score> {
+        let mut matches = score
+            .timelines()
+            .enumerate()
+            .filter_map(|(index, (_, movement))| {
+                (!name.is_empty() && movement.and_then(|item| item.name.as_deref()) == Some(name))
+                    .then_some(index + 1)
+            });
+        let number = matches
+            .next()
+            .ok_or_else(|| invalid(format!("No movement named '{name}' in {take}")))?;
+        if matches.next().is_some() {
+            return Err(invalid(format!(
+                "Movement name '{name}' is repeated in {take}"
+            )));
+        }
+        score
+            .movement_score(number)
+            .ok_or_else(|| invalid("No movement at that position"))
+    }
+
+    let before = ScoreAnalysis::from_score(&select(before, name, "the first take")?)?;
+    let after = ScoreAnalysis::from_score(&select(after, name, "the second take")?)?;
+    before.changed_bars(&after)
+}
+
+/// Format written bar changes as CSV. Bar offsets are in movement-local whole notes.
+pub fn changed_bars_csv(changes: &[BarChange], movement: Option<&str>) -> String {
+    let mut output = String::from(
+        "movement,bar,part,part_name,staff,voice,bar_start_whole_notes,bar_end_whole_notes,change\r\n",
+    );
+    let movement = csv_text(movement.unwrap_or(""));
+    for change in changes {
+        let address = &change.voice;
+        let part = csv_text(&address.name);
+        let staff = address
+            .staff
+            .map_or_else(String::new, |staff| staff.to_string());
+        for kind in &change.kinds {
+            let kind = match kind {
+                ChangeKind::Rhythm => "rhythm",
+                ChangeKind::Pitch => "pitch",
+                ChangeKind::Spelling => "spelling",
+                ChangeKind::Markings => "markings",
+            };
+            write!(
+                output,
+                "{movement},{},{},{part},{staff},{},{},{},{kind}\r\n",
+                change.bar,
+                address.part + 1,
+                address.voice + 1,
+                change.range.start,
+                change.range.end,
+            )
+            .unwrap();
+        }
+    }
+    output
+}
+
 impl ScoreAnalysis {
     /// Collect written events and attack times while preserving voice boundaries.
     ///
@@ -124,11 +204,12 @@ impl ScoreAnalysis {
         let mut analysis = Self {
             voices: Vec::new(),
             length: ZERO,
-            sections: 0,
+            movement_names: Vec::new(),
             meters: BTreeMap::new(),
             form: Vec::new(),
         };
         for (timeline, movement) in score.timelines() {
+            let movement_index = analysis.movement_names.len();
             let offset = analysis.length;
             let context: Vec<_> = score
                 .context_changes
@@ -142,7 +223,7 @@ impl ScoreAnalysis {
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| {
                     if movement.is_some() {
-                        format!("Movement {}", analysis.sections + 1)
+                        format!("Movement {}", movement_index + 1)
                     } else {
                         "Score".to_owned()
                     }
@@ -152,7 +233,7 @@ impl ScoreAnalysis {
             let mut openings = marks.keys().copied().chain([length]).peekable();
             if let Some(&first) = openings.peek().filter(|&&first| first > ZERO) {
                 analysis.form.push(FormSection {
-                    movement: analysis.sections,
+                    movement: movement_index,
                     name: name.clone(),
                     label: None,
                     span: offset..(offset + first).checked(SPAN)?,
@@ -166,7 +247,7 @@ impl ScoreAnalysis {
                 let span = (offset + *at).checked(SPAN)?..(offset + end).checked(SPAN)?;
                 for label in labels {
                     analysis.form.push(FormSection {
-                        movement: analysis.sections,
+                        movement: movement_index,
                         name: name.clone(),
                         label: Some(label.clone()),
                         span: span.clone(),
@@ -197,7 +278,7 @@ impl ScoreAnalysis {
                     .unwrap_or_else(|| format!("Part {}", index + 1));
                 let mut add = |staff, voice, events: &[MusicalEvent]| -> Result<()> {
                     let address = VoiceAddress {
-                        movement: analysis.sections,
+                        movement: movement_index,
                         part: index,
                         name: name.clone(),
                         staff,
@@ -230,7 +311,7 @@ impl ScoreAnalysis {
                 }
             }
             analysis.length = (offset + length).checked(SPAN)?;
-            analysis.sections += 1;
+            analysis.movement_names.push(name);
         }
         Ok(analysis)
     }
@@ -245,6 +326,91 @@ impl ScoreAnalysis {
                 .copied()
                 .collect(),
         )
+    }
+
+    /// Export distinct written attacks at exact, score-global offsets.
+    ///
+    /// Passage exports include lane, shared-attack status and display bounds. A chord
+    /// has one attack and a rest has none. An empty selection produces a header only.
+    /// # Errors
+    /// Reports a nonexistent movement or voice, or invalid passage bounds.
+    pub fn rhythm_csv(&self, scope: RhythmScope, take: Option<&str>) -> Result<String> {
+        match &scope {
+            RhythmScope::Movement(number) if !(1..=self.movement_names.len()).contains(number) => {
+                return Err(invalid(format!("No movement numbered {number}")));
+            }
+            RhythmScope::Passage {
+                voices,
+                whole_notes,
+            } => {
+                if voices.iter().any(|index| *index >= self.voices.len()) {
+                    return Err(invalid("Rhythm analysis voice no longer exists"));
+                }
+                if !whole_notes.start.is_finite()
+                    || !whole_notes.end.is_finite()
+                    || whole_notes.start < 0.0
+                    || whole_notes.start >= whole_notes.end
+                {
+                    return Err(invalid("Rhythm analysis needs an increasing passage range"));
+                }
+            }
+            _ => {}
+        }
+        let mut output = String::from(
+            "take,movement,movement_name,part,part_name,staff,voice,lane,whole_note_offset,quarter_beat_offset,shared,range_start_whole_notes,range_end_whole_notes\r\n",
+        );
+        let take = csv_text(take.unwrap_or(""));
+        for (index, voice) in self.voices.iter().enumerate() {
+            let address = &voice.address;
+            let movement = address.movement + 1;
+            let (lane, other, range) = match &scope {
+                RhythmScope::Movement(number) if *number != movement => continue,
+                RhythmScope::Passage {
+                    voices,
+                    whole_notes,
+                } => {
+                    let Some(index_in_pair) = voices.iter().position(|selected| *selected == index)
+                    else {
+                        continue;
+                    };
+                    let other =
+                        (voices[0] != voices[1]).then(|| &self.voices[voices[1 - index_in_pair]]);
+                    (
+                        if index_in_pair == 0 { "upper" } else { "lower" },
+                        other,
+                        Some(whole_notes),
+                    )
+                }
+                _ => ("", None, None),
+            };
+            let movement_name = csv_text(&self.movement_names[address.movement]);
+            let part_name = csv_text(&address.name);
+            let staff = address
+                .staff
+                .map_or_else(String::new, |staff| staff.to_string());
+            let bounds = range.map_or_else(
+                || ",".to_owned(),
+                |range| format!("{},{}", range.start, range.end),
+            );
+            for at in &voice.attacks {
+                if range.is_some_and(|range| !range.contains(&at.to_f64())) {
+                    continue;
+                }
+                let factor = gcd(at.denominator, 4);
+                let quarter_beats = u64::from(at.numerator) * u64::from(4 / factor);
+                let shared = other.map_or("", |other| {
+                    if other.attacks.contains(at) {
+                        "true"
+                    } else {
+                        "false"
+                    }
+                });
+                write!(output, "{take},{movement},{movement_name},{},{part_name},{staff},{},{lane},{at},{quarter_beats}/{},{shared},{bounds}\r\n",
+                    address.part + 1, address.voice + 1, at.denominator / factor,
+                ).unwrap();
+            }
+        }
+        Ok(output)
     }
 
     /// Match movements and rehearsal sections by name, then compare written events relative to each opening.
@@ -340,8 +506,8 @@ impl ScoreAnalysis {
     /// # Errors
     /// Reports unrepresentable bar boundaries or an analysis larger than 10,000 bars.
     pub fn changed_bars(&self, other: &Self) -> Result<ScoreChanges> {
-        if self.sections != 1
-            || other.sections != 1
+        if self.movement_names.len() != 1
+            || other.movement_names.len() != 1
             || !self
                 .voices
                 .iter()

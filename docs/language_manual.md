@@ -776,6 +776,31 @@ Export reports unsupported meters and conflicting channel assignments.
 
 MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
 
+### Comparing written bars and exporting exact attacks
+
+These commands are available when building Carmen from `main`.
+
+```sh
+carmen --compare-bars --movement "Return" before.carmen after.carmen > changes.csv
+carmen --export rhythm-analysis --movement 3 after.carmen attacks.csv
+```
+
+`--compare-bars` matches a uniquely named movement in each score even when its
+position changes. Both versions of that movement need matching parts, voices,
+bar counts and meter maps. Omit `--movement` to compare two single-timeline
+scores. The CSV has one row per change type and voice, with one-based bars,
+parts and voices, the declared staff number when present, and exact bar bounds
+in movement-local whole notes. A respelling such as B-sharp 4 to C5 is a
+`spelling` change even when the two notes produce the same MIDI.
+
+`rhythm-analysis` emits one row per written attack in each voice. Chords count
+as single attacks and rests and releases add no rows. Omit `--movement` to
+analyse all movements. The CSV keeps the original score's movement numbers and
+exact offsets in whole notes and quarter-note beats from score start. Studio
+uses the same format for its two visible lanes, with the take name, passage
+bounds and shared-attack status. The CLI leaves those Studio-specific fields
+empty.
+
 ### Inspecting and Debugging
 
 Carmen provides several tools to help you inspect your code and debug issues.
