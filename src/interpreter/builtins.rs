@@ -130,6 +130,104 @@ impl BuiltinFunction for Transpose {
     }
 }
 
+/// Reorders sounding pitch groups without moving their rhythmic slots.
+pub struct ShufflePitches;
+impl BuiltinFunction for ShufflePitches {
+    fn name(&self) -> &'static str {
+        "shuffle_pitches"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([phrase, Value::Number(seed)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "shuffle_pitches needs a timed phrase and a signed 32-bit integer seed".into(),
+            )
+            .with_span(*span));
+        };
+        if !seed.is_finite()
+            || seed.fract() != 0.0
+            || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(seed)
+        {
+            return Err(ErrorSource::Argument(
+                "shuffle_pitches seed must be a signed 32-bit integer".into(),
+            )
+            .with_span(*span));
+        }
+        let mut output = phrase.clone();
+        let events: &mut [Value] = match &mut output {
+            event @ Value::MusicalEvent(_) => std::slice::from_mut(event),
+            Value::List(events) => events,
+            _ => {
+                return Err(
+                    ErrorSource::Type("shuffle_pitches needs a timed phrase".into())
+                        .with_span(*span),
+                )
+            }
+        };
+        let mut slots = Vec::new();
+        for value in events {
+            let Value::MusicalEvent(event) = value else {
+                return Err(ErrorSource::Type(
+                    "shuffle_pitches needs a list of timed musical events".into(),
+                )
+                .with_span(*span));
+            };
+            pitch_slots(event, &mut slots);
+        }
+        let mut pitches: Vec<_> = slots
+            .iter()
+            .map(|(content, source)| ((*content).clone(), source.as_deref().copied()))
+            .collect();
+        let mut state = u64::from(*seed as i32 as u32);
+        for i in (1..pitches.len()).rev() {
+            let bound = (i + 1) as u64;
+            let threshold = bound.wrapping_neg() % bound;
+            let choice = loop {
+                let word = shuffle_word(&mut state);
+                if word >= threshold {
+                    break (word % bound) as usize;
+                }
+            };
+            pitches.swap(i, choice);
+        }
+        for ((slot, origin), (pitch, source)) in slots.into_iter().zip(pitches) {
+            *slot = pitch;
+            *origin = source.map(|source| {
+                Box::new(NoteSource {
+                    transformation: Some(*span),
+                    occurrence: None,
+                    ..source
+                })
+            });
+        }
+        Ok(output)
+    }
+}
+
+type PitchSlot<'a> = (&'a mut EventContent, &'a mut Option<Box<NoteSource>>);
+
+fn pitch_slots<'a>(event: &'a mut MusicalEvent, slots: &mut Vec<PitchSlot<'a>>) {
+    match &mut event.content {
+        EventContent::Sequence(events) => {
+            for event in events {
+                pitch_slots(event, slots);
+            }
+        }
+        content @ (EventContent::Note(_) | EventContent::Chord(_)) => {
+            slots.push((content, &mut event.source));
+        }
+        EventContent::Rest => {}
+    }
+}
+
+// SplitMix64 with an explicit word size keeps saved scores reproducible.
+fn shuffle_word(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e3779b97f4a7c15);
+    let word = (*state ^ (*state >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    let word = (word ^ (word >> 27)).wrapping_mul(0x94d049bb133111eb);
+    word ^ (word >> 31)
+}
+
 /// Inverts musical objects around a specified axis pitch class.
 ///
 /// Inversion reflects pitches or pitch classes around an axis, preserving
@@ -475,6 +573,7 @@ impl BuiltinRegistry {
 
         registry.register(Box::new(PitchInterval));
         registry.register(Box::new(Transpose));
+        registry.register(Box::new(ShufflePitches));
         registry.register(Box::new(Invert));
         registry.register(Box::new(PitchClassInterval));
         registry.register(Box::new(NormalForm));
