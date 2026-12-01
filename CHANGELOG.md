@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/francescofarina/carmen-lang/compare/v0.2.1...v0.3.0) - 2026-12-01
+
+### Added
+
+- support long-score movement workflows ([#22](https://github.com/francescofarina/carmen-lang/pull/22))
+- add exact rhythm and written score analysis ([#21](https://github.com/francescofarina/carmen-lang/pull/21))
+- [**breaking**] retain note source locations for Studio navigation ([#19](https://github.com/francescofarina/carmen-lang/pull/19))
+
+### Other
+
+- Refresh Carmen language reference and CLI examples ([#33](https://github.com/francescofarina/carmen-lang/pull/33))
+- Add bounded named score controls and reusable recipe study ([#32](https://github.com/francescofarina/carmen-lang/pull/32))
+- Export evaluated cue and rehearsal sheets ([#31](https://github.com/francescofarina/carmen-lang/pull/31))
+- Add reproducible pitch shuffling for timed phrases ([#30](https://github.com/francescofarina/carmen-lang/pull/30))
+- Expose nested project sources and evaluate unsaved include drafts ([#29](https://github.com/francescofarina/carmen-lang/pull/29))
+- Add the 150-bar Return as a multi-file example ([#28](https://github.com/francescofarina/carmen-lang/pull/28))
+- Retain sustained MusicXML notes through simple ties ([#27](https://github.com/francescofarina/carmen-lang/pull/27))
+- Support structural revision, player parts, and timed cue delivery ([#26](https://github.com/francescofarina/carmen-lang/pull/26))
+- Import editable MusicXML with written instrument transposition ([#25](https://github.com/francescofarina/carmen-lang/pull/25))
+- Retain rehearsal marks and recurring MIDI players across movements ([#24](https://github.com/francescofarina/carmen-lang/pull/24))
+- Support portable Carmen projects with shared source ([#23](https://github.com/francescofarina/carmen-lang/pull/23))
+
 ## [0.2.1](https://github.com/francescofarina/carmen-lang/compare/v0.2.0...v0.2.1) - 2026-11-29
 
 ### Added
