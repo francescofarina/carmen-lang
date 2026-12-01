@@ -1,6 +1,6 @@
 use super::midi::Midi;
 use carmen_lang::{
-    analysis::{ChangeKind, ScoreAnalysis, ScoreChanges},
+    analysis::{compare_movement_bars, ChangeKind, RhythmScope, ScoreAnalysis, ScoreChanges},
     ast::Statement,
     common::fraction::Fraction,
     cue_sheet::{cue_points, cue_sheet_csv, CuePointKind},
@@ -630,6 +630,97 @@ fn rhythm_alignment_preserves_exact_voice_attacks_and_ignores_sustains_and_rests
         [quarter]
     );
     assert!(sustain.shared_attacks(0, 1).unwrap().is_empty());
+}
+
+#[test]
+fn rhythm_csv_exports_exact_attacks_and_the_selected_passage() {
+    let source = include_str!("../fixtures/workspace/interference.carmen");
+    let take = |name: &str, source: &str| {
+        written_analysis(source)
+            .rhythm_csv(
+                RhythmScope::Passage {
+                    voices: [0, 1],
+                    whole_notes: 0.0..0.25,
+                },
+                Some(name),
+            )
+            .unwrap()
+    };
+    let before = take("Original", source);
+    let after = take("=Revised", &source.replace("1/20", "1/24"));
+    assert_eq!(before.lines().count(), 10);
+    assert_eq!(after.lines().count(), 10);
+    assert!(before.contains(",upper,1/20,1/5,false,0,0.25"));
+    assert!(before.contains(",lower,1/8,1/2,false,0,0.25"));
+    assert!(after.contains(",upper,1/8,1/2,true,0,0.25"));
+    assert!(after.contains(",lower,1/8,1/2,true,0,0.25"));
+    assert!(after
+        .lines()
+        .skip(1)
+        .all(|line| line.starts_with("\"'=Revised\",")));
+    assert!(!after.contains("\"Reeds\""));
+
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/workspace/cue-sheet.carmen");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "rhythm-analysis", "--movement", "2"])
+        .arg(fixture)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let csv = String::from_utf8(output.stdout).unwrap();
+    assert!(csv.lines().count() > 1);
+    assert!(csv.lines().skip(1).all(|line| line.starts_with("\"\",2,")));
+}
+
+#[test]
+fn compares_written_bars_by_movement_name_after_an_earlier_insertion_and_reordering() {
+    let opening = r#"movement "I" { timeline { part "Pulse" { 1/1 g4; }; }; };"#;
+    let middle = r#"movement "II" { timeline { part "Pulse" { 1/1 e4; }; }; };"#;
+    let target = r#"movement "III" { timeline { part "Clarinet" { staff 1 { 1/1 c4; 1/1 b#4; }; };
+        part "Pulse" { 1/1 g3; 1/1 g3; }; }; };"#;
+    let a = format!("score \"Reading\" {{ {opening} {middle} {target} }};");
+    let revised_opening = opening.replace("1/1 g4;", "1/1 g4; 1/1 ~;");
+    let revised_target = target.replace("b#4", "c5");
+    let b = format!("score \"Reading\" {{ {revised_target} {revised_opening} {middle} }};");
+    let score = |source: &str| match run(source).unwrap() {
+        Value::Score(score) => score,
+        _ => panic!("Expected a score"),
+    };
+    let ScoreChanges::Bars(changes) = compare_movement_bars(&score(&a), &score(&b), "III").unwrap()
+    else {
+        panic!("Expected aligned bars within Movement III");
+    };
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].bar, 2);
+    assert_eq!(changes[0].range.start, Fraction::new(1, 1));
+    assert_eq!(changes[0].voice.name, "Clarinet");
+    assert_eq!(changes[0].kinds, [ChangeKind::Spelling]);
+    let duplicate = format!("score \"Other\" {{ {target} {revised_target} }};");
+    let error = compare_movement_bars(&score(&a), &score(&duplicate), "III").unwrap_err();
+    assert!(error
+        .source
+        .to_string()
+        .contains("repeated in the second take"));
+    assert!(compare_movement_bars(&score(&a), &score(&b), "Missing").is_err());
+
+    let folder =
+        std::env::temp_dir().join(format!("carmen-written-changes-{}", std::process::id()));
+    std::fs::create_dir(&folder).unwrap();
+    let before = folder.join("before.carmen");
+    let after = folder.join("after.carmen");
+    std::fs::write(&before, a).unwrap();
+    std::fs::write(&after, b).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--compare-bars", "--movement", "III"])
+        .args([before, after])
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let result = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(result.lines().count(), 2);
+    assert!(result.ends_with("\"III\",2,1,\"Clarinet\",1,1,1/1,2/1,spelling\r\n"));
 }
 
 #[test]

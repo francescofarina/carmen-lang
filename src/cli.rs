@@ -7,6 +7,10 @@
 //! - AST inspection
 //! - Exporting scores to various formats (text, LilyPond)
 
+use crate::analysis::{
+    changed_bars_csv, compare_movement_bars, RhythmScope, ScoreAnalysis, ScoreChanges,
+};
+use crate::core::Score;
 use crate::cue_sheet::{cue_points, cue_sheet_csv};
 use crate::performance::Performance;
 use crate::project::ProjectSource;
@@ -37,6 +41,20 @@ pub fn run_cli() {
 /// - 3+ args: Inspect with output file or export operations
 fn run_cli_app() -> Result<(), ErrorSource> {
     let args: Vec<String> = std::env::args().collect();
+
+    if let [_, flag, rest @ ..] = args.as_slice() {
+        if flag == "--compare-bars" {
+            return match rest {
+                [before, after] if before != "--movement" => compare_bars(before, after, None),
+                [selector, name, before, after] if selector == "--movement" => {
+                    compare_bars(before, after, Some(name))
+                }
+                _ => Err(ErrorSource::Cli(
+                    "Usage: --compare-bars [--movement <name>] <before> <after>".into(),
+                )),
+            };
+        }
+    }
 
     if let [_, action, format, selector, rest @ ..] = args.as_slice() {
         if action == "--export" && selector == "--movement" {
@@ -147,6 +165,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
+    eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
     eprintln!("  --export <format> <file>    Export to stdout");
     eprintln!("  --export <format> <file> <output>  Export to file");
     eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
@@ -157,6 +176,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  midi, mid                   Standard MIDI with named part tracks");
     eprintln!("  musicxml, xml               Editable MusicXML notation");
     eprintln!("  cue-sheet                   Cue and rehearsal points as CSV");
+    eprintln!("  rhythm-analysis             Exact written voice attacks as CSV");
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {program_name} script.carmen             Run carmen script");
@@ -288,12 +308,13 @@ fn export_file(
     movement: Option<usize>,
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
-    let format = match format_str.to_lowercase().as_str() {
+    let format_name = format_str.to_lowercase();
+    let format = match format_name.as_str() {
         "text" => Some(ExportFormat::Text),
         "lilypond" | "ly" => Some(ExportFormat::LilyPond),
         "midi" | "mid" => Some(ExportFormat::Midi),
         "musicxml" | "xml" => Some(ExportFormat::MusicXml),
-        "cue-sheet" => None,
+        "cue-sheet" | "rhythm-analysis" => None,
         _ => {
             return Err(ErrorSource::Cli(format!(
                 "Unsupported export format '{format_str}'"
@@ -301,36 +322,22 @@ fn export_file(
         }
     };
 
-    // Read the source file
-    let source = read_file_source(input_file)?;
-
-    // Interpret the source code and extract the resulting score
-    let mut interpreter = crate::Interpreter::new();
-    let score = match crate::run_with_interpreter(&mut interpreter, &source.source) {
-        Ok(Value::Score(score)) => score,
-        Ok(other_value) => {
-            return Err(ErrorSource::Cli(format!(
-                "Input does not produce a score, got: {}",
-                other_value.type_name()
-            )));
-        }
-        Err(error) => return Err(report_file_error(&source, error)),
-    };
+    let score = read_score(input_file)?;
     let Some(format) = format else {
+        if format_name == "rhythm-analysis" {
+            let analysis = ScoreAnalysis::from_score(&score).map_err(|error| error.source)?;
+            let scope = movement.map_or(RhythmScope::Score, RhythmScope::Movement);
+            let csv = analysis
+                .rhythm_csv(scope, None)
+                .map_err(|error| error.source)?;
+            return write_csv(&csv, output_file);
+        }
         let (performance, movements) =
             Performance::from_score_with_movements(&score).map_err(|error| error.source)?;
         let points =
             cue_points(&performance, &movements, movement).map_err(|error| error.source)?;
         let csv = cue_sheet_csv(&points, score.name.as_deref().unwrap_or("Score"), None);
-        return match output_file {
-            Some(path) => std::fs::write(path, csv)
-                .map(|()| println!("Successfully exported to: {path}"))
-                .map_err(|error| ErrorSource::Cli(format!("{path}: {error}"))),
-            None => io::stdout()
-                .lock()
-                .write_all(csv.as_bytes())
-                .map_err(|error| ErrorSource::Cli(error.to_string())),
-        };
+        return write_csv(&csv, output_file);
     };
     let score = if let Some(number) = movement {
         score
@@ -363,4 +370,51 @@ fn export_file(
     }
 
     Ok(())
+}
+
+fn read_score(filename: &str) -> Result<Score, ErrorSource> {
+    let source = read_file_source(filename)?;
+    let mut interpreter = crate::Interpreter::new();
+    match crate::run_with_interpreter(&mut interpreter, &source.source) {
+        Ok(Value::Score(score)) => Ok(score),
+        Ok(other_value) => Err(ErrorSource::Cli(format!(
+            "Input does not produce a score, got: {}",
+            other_value.type_name()
+        ))),
+        Err(error) => Err(report_file_error(&source, error)),
+    }
+}
+
+fn write_csv(csv: &str, output: Option<&str>) -> Result<(), ErrorSource> {
+    match output {
+        Some(path) => std::fs::write(path, csv)
+            .map(|()| println!("Successfully exported to: {path}"))
+            .map_err(|error| ErrorSource::Cli(format!("{path}: {error}"))),
+        None => io::stdout()
+            .lock()
+            .write_all(csv.as_bytes())
+            .map_err(|error| ErrorSource::Cli(error.to_string())),
+    }
+}
+
+fn compare_bars(before: &str, after: &str, movement: Option<&str>) -> Result<(), ErrorSource> {
+    let before = read_score(before)?;
+    let after = read_score(after)?;
+    let changes = (|| {
+        if let Some(name) = movement {
+            compare_movement_bars(&before, &after, name)
+        } else {
+            ScoreAnalysis::from_score(&before)?.changed_bars(&ScoreAnalysis::from_score(&after)?)
+        }
+    })()
+    .map_err(|error| error.source)?;
+    match changes {
+        ScoreChanges::Bars(changes) => write_csv(&changed_bars_csv(&changes, movement), None),
+        ScoreChanges::MeterMismatch(at) => Err(ErrorSource::Cli(format!(
+            "Meter maps diverge at {at} whole notes from the movement start"
+        ))),
+        ScoreChanges::StructureMismatch => Err(ErrorSource::Cli(
+            "Compare one movement with matching parts, voices, and bar counts. Use --movement <name> for multi-movement scores.".into(),
+        )),
+    }
 }
