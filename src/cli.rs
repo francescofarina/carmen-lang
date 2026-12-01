@@ -7,12 +7,14 @@
 //! - AST inspection
 //! - Exporting scores to various formats (text, LilyPond)
 
+use crate::cue_sheet::{cue_points, cue_sheet_csv};
+use crate::performance::Performance;
 use crate::project::ProjectSource;
 use crate::{
     errors::{reporter, CarmenError, ErrorSource},
     parse, run, tokenize, ExportConfig, ExportFormat, ExportManager, ExportOutput, Value,
 };
-use std::io::{self};
+use std::io::{self, Write};
 use std::path::Path;
 
 /// Main CLI entry point that handles all command-line operations.
@@ -154,6 +156,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  lilypond, ly                LilyPond notation format");
     eprintln!("  midi, mid                   Standard MIDI with named part tracks");
     eprintln!("  musicxml, xml               Editable MusicXML notation");
+    eprintln!("  cue-sheet                   Cue and rehearsal points as CSV");
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {program_name} script.carmen             Run carmen script");
@@ -286,10 +289,11 @@ fn export_file(
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
     let format = match format_str.to_lowercase().as_str() {
-        "text" => ExportFormat::Text,
-        "lilypond" | "ly" => ExportFormat::LilyPond,
-        "midi" | "mid" => ExportFormat::Midi,
-        "musicxml" | "xml" => ExportFormat::MusicXml,
+        "text" => Some(ExportFormat::Text),
+        "lilypond" | "ly" => Some(ExportFormat::LilyPond),
+        "midi" | "mid" => Some(ExportFormat::Midi),
+        "musicxml" | "xml" => Some(ExportFormat::MusicXml),
+        "cue-sheet" => None,
         _ => {
             return Err(ErrorSource::Cli(format!(
                 "Unsupported export format '{format_str}'"
@@ -311,6 +315,22 @@ fn export_file(
             )));
         }
         Err(error) => return Err(report_file_error(&source, error)),
+    };
+    let Some(format) = format else {
+        let (performance, movements) =
+            Performance::from_score_with_movements(&score).map_err(|error| error.source)?;
+        let points =
+            cue_points(&performance, &movements, movement).map_err(|error| error.source)?;
+        let csv = cue_sheet_csv(&points, score.name.as_deref().unwrap_or("Score"), None);
+        return match output_file {
+            Some(path) => std::fs::write(path, csv)
+                .map(|()| println!("Successfully exported to: {path}"))
+                .map_err(|error| ErrorSource::Cli(format!("{path}: {error}"))),
+            None => io::stdout()
+                .lock()
+                .write_all(csv.as_bytes())
+                .map_err(|error| ErrorSource::Cli(error.to_string())),
+        };
     };
     let score = if let Some(number) = movement {
         score

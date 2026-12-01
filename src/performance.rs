@@ -47,7 +47,7 @@ pub struct PerformanceMovement {
     /// Named form locations in whole notes from the start of this movement.
     pub rehearsal_marks: BTreeMap<Fraction, Vec<String>>,
     pub cue: Option<Cue>,
-    meter: MeterMap,
+    pub(crate) meter: MeterMap,
 }
 
 impl PerformanceMovement {

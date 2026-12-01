@@ -378,6 +378,10 @@ a picture reference. The movement's MIDI file carries the SMPTE start, and
 Studio includes the timecode and the WAV placement sample in the delivery
 manifest. Whole-score MIDI follows the score's movement order.
 
+Use `@rehearsal "Door closes";` at a musical position to give the event a name.
+The cue sheet lists the cue start and each rehearsal mark. A movement with
+rehearsal marks alone still produces a sheet with musical and elapsed timing.
+
 ##### A minimal score
 Use an explicit score block for export.
 
@@ -704,6 +708,7 @@ carmen --export <format> <input_file> [output_file]
     - `lilypond` or `ly`: The LilyPond sheet music format.
     - `midi` or `mid`: A Type 1 MIDI file with named part tracks, tempo, and meter.
     - `musicxml` or `xml`: Editable MusicXML 4.0 notation for a single movement.
+    - `cue-sheet`: CSV with cue starts, rehearsal marks, exact musical positions, elapsed time, and picture timecode where defined.
 - `<input_file>`: The Carmen script that generates the score.
 - `[output_file]`: (Optional) The path to save the exported file. If omitted, the output will be printed to the standard output.
 
@@ -725,7 +730,15 @@ carmen --export musicxml my_score.carmen my_score.musicxml
 # Deliver one movement from a multi-movement score
 carmen --export musicxml --movement 2 my_score.carmen movement-2.musicxml
 carmen --export midi --movement 2 my_score.carmen movement-2.mid
+carmen --export cue-sheet --movement 2 my_score.carmen movement-2.cues.csv
 ```
+
+The cue sheet keeps the movement number and score-wide position when you
+filter by movement. Bar and beat are one-based and use the movement's
+evaluated meter. The beat and both whole-note offsets are exact fractions.
+Elapsed seconds use the MIDI tempo clock. With a picture cue, each row also
+contains its cue ID, revision, frame rate, absolute non-drop frame index and
+timecode. A mark inside a frame uses its containing frame.
 
 MIDI uses 20,160 ticks per quarter note. Times that fall between ticks round to the nearest tick. Each part has its own MIDI channel, and overlapping notes of the same pitch in one part require separate channels. Export reports unsupported meters or channel assignments.
 
