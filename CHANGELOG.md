@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1](https://github.com/francescofarina/carmen-lang/compare/v0.3.0...v0.3.1) - 2026-12-01
+
+### Added
+
+- trial score controls and export focused revisions ([#36](https://github.com/francescofarina/carmen-lang/pull/36))
+- compare named movements and export exact rhythm ([#34](https://github.com/francescofarina/carmen-lang/pull/34))
+
+### Other
+
+- Add phrase variation, function discovery, and export fixes
+
 ## [0.3.0](https://github.com/francescofarina/carmen-lang/compare/v0.2.1...v0.3.0) - 2026-12-01
 
 ### Added
