@@ -618,7 +618,7 @@ let rhythm = [1/8 c4 p staccato, 1/8 ~, 1/4 (e4, g4) mf, 1/2 c5];
 let revised = rhythm |> with_pitches([d4, (f4, ab4), db5]);
 ```
 
-Use the [Pitch Study](../examples/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout with a CLI built from the current source. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
+Use the [Pitch Study](../examples/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout with Carmen 0.3.1 or later. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
 
 ```sh
 carmen --set colour=0 --export midi examples/pitch-study.carmen original.mid
@@ -814,7 +814,7 @@ MusicXML preserves written spelling, chords, rests, clefs, standard key signatur
 
 ### Comparing written bars and exporting exact attacks
 
-These commands are available when building Carmen from `main`.
+These commands are available in Carmen 0.3.1 and later.
 
 ```sh
 carmen --compare-bars --movement "Return" before.carmen after.carmen > changes.csv
@@ -839,7 +839,7 @@ empty.
 
 ### Trialling named controls and preparing a revised handoff
 
-These commands are available when building Carmen from `main`.
+These commands are available in Carmen 0.3.1 and later.
 
 ```sh
 carmen --set answer_interval=3 --export midi examples/controls-study/Study.carmen answer-3.mid
