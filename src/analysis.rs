@@ -49,6 +49,7 @@ pub struct VoiceAnalysis {
     /// Distinct attacks, in whole notes. A chord has one attack.
     pub attacks: BTreeSet<Fraction>,
     events: Vec<WrittenEvent>,
+    sounding_shift: i32,
     notation: StaffNotation,
 }
 
@@ -86,6 +87,78 @@ struct FormSection {
     name: String,
     label: Option<String>,
     span: Range<Fraction>,
+}
+
+/// Register and simultaneous written voices over a rehearsal section or movement.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TextureSection {
+    pub movement: usize,
+    pub name: String,
+    pub rehearsal: Option<String>,
+    pub range: Range<Fraction>,
+    pub peak_voices: usize,
+    pub parts: Vec<TexturePart>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TexturePart {
+    pub part: usize,
+    pub name: String,
+    /// Minimum and maximum transposed chromatic pitches, in MIDI note coordinates.
+    pub sounding_range: std::ops::RangeInclusive<i32>,
+    pub peak_voices: usize,
+}
+
+/// Export sounding register and simultaneous voice counts for each section and part.
+pub fn texture_csv(sections: &[TextureSection]) -> String {
+    let mut output = String::from("movement,movement_name,rehearsal,start_whole_notes,end_whole_notes,ensemble_peak_voices,part,part_name,lowest_midi,highest_midi,part_peak_voices\r\n");
+    for section in sections {
+        let name = csv_text(&section.name);
+        let rehearsal = csv_text(section.rehearsal.as_deref().unwrap_or(""));
+        let row = format!(
+            "{},{name},{rehearsal},{},{},{}",
+            section.movement, section.range.start, section.range.end, section.peak_voices
+        );
+        if section.parts.is_empty() {
+            write!(output, "{row},,,,,\r\n").unwrap();
+        }
+        for part in &section.parts {
+            write!(
+                output,
+                "{row},{},{},{},{},{}\r\n",
+                part.part,
+                csv_text(&part.name),
+                part.sounding_range.start(),
+                part.sounding_range.end(),
+                part.peak_voices
+            )
+            .unwrap();
+        }
+    }
+    output
+}
+
+#[derive(Default)]
+struct TextureTotals {
+    pitches: Option<(i32, i32)>,
+    boundaries: BTreeMap<Fraction, i32>,
+}
+
+impl TextureTotals {
+    fn peak(&self) -> usize {
+        let mut active = 0;
+        let mut peak = 0;
+        for delta in self.boundaries.values() {
+            active += delta;
+            peak = peak.max(active);
+        }
+        peak as usize
+    }
+
+    fn add_voice(&mut self, span: &Range<Fraction>) {
+        *self.boundaries.entry(span.start).or_default() += 1;
+        *self.boundaries.entry(span.end).or_default() -= 1;
+    }
 }
 
 #[derive(PartialEq)]
@@ -328,6 +401,9 @@ impl ScoreAnalysis {
                         address,
                         attacks,
                         events: written,
+                        sounding_shift: part
+                            .instrument_transposition()
+                            .map_or(0, |(_, shift)| i32::from(shift)),
                         notation,
                     });
                     Ok(())
@@ -375,6 +451,114 @@ impl ScoreAnalysis {
         )
     }
 
+    /// Attacks shared by at least two distinct selected voices. Coincidences are exact.
+    pub fn coincident_attacks(&self, lanes: &[usize]) -> Option<Vec<Fraction>> {
+        let mut seen = BTreeSet::new();
+        let mut shared = BTreeSet::new();
+        for index in lanes.iter().copied().collect::<BTreeSet<_>>() {
+            for &at in &self.voices.get(index)?.attacks {
+                if !seen.insert(at) {
+                    shared.insert(at);
+                }
+            }
+        }
+        Some(shared.into_iter().collect())
+    }
+
+    /// Exact sounding register and peak number of active voices within each section.
+    /// A chord counts as one active voice. Releases at the next attack do not overlap.
+    pub fn texture_sections(&self) -> Vec<TextureSection> {
+        let mut totals = Vec::with_capacity(self.form.len());
+        totals.resize_with(self.form.len(), BTreeMap::new);
+        for voice in &self.voices {
+            let mut last_end = ZERO;
+            let ends: Vec<_> = voice
+                .events
+                .iter()
+                .map(|event| {
+                    last_end = last_end.max(event.time.end);
+                    last_end
+                })
+                .collect();
+            for (section, parts) in self
+                .form
+                .iter()
+                .zip(&mut totals)
+                .filter(|(section, _)| section.movement == voice.address.movement)
+            {
+                let start = ends.partition_point(|end| *end <= section.span.start);
+                let events = voice.events[start..]
+                    .iter()
+                    .take_while(|event| event.time.start < section.span.end);
+                let mut active: Option<Range<Fraction>> = None;
+                for event in events.filter(|event| {
+                    !event.pitches.is_empty() && event.time.end > section.span.start
+                }) {
+                    let span = event.time.start.max(section.span.start)
+                        ..event.time.end.min(section.span.end);
+                    if span.is_empty() {
+                        continue;
+                    }
+                    let (_, totals): &mut (&str, TextureTotals) = parts
+                        .entry(voice.address.part)
+                        .or_insert_with(|| (voice.address.name.as_str(), TextureTotals::default()));
+                    let low = event.pitches[0].0 + voice.sounding_shift;
+                    let high = event.pitches[event.pitches.len() - 1].0 + voice.sounding_shift;
+                    totals.pitches = Some(
+                        totals
+                            .pitches
+                            .map_or((low, high), |(a, b)| (a.min(low), b.max(high))),
+                    );
+                    if let Some(previous) = active
+                        .as_mut()
+                        .filter(|previous| previous.end >= span.start)
+                    {
+                        previous.end = previous.end.max(span.end);
+                    } else if let Some(previous) = active.replace(span) {
+                        totals.add_voice(&previous);
+                    }
+                }
+                if let Some(span) = active {
+                    parts
+                        .get_mut(&voice.address.part)
+                        .unwrap()
+                        .1
+                        .add_voice(&span);
+                }
+            }
+        }
+        self.form
+            .iter()
+            .zip(totals)
+            .map(|(section, parts)| {
+                let mut ensemble = TextureTotals::default();
+                let parts = parts
+                    .into_iter()
+                    .filter_map(|(part, (name, totals))| {
+                        for (&at, &delta) in &totals.boundaries {
+                            *ensemble.boundaries.entry(at).or_default() += delta;
+                        }
+                        let (low, high) = totals.pitches?;
+                        Some(TexturePart {
+                            part: part + 1,
+                            name: name.into(),
+                            sounding_range: low..=high,
+                            peak_voices: totals.peak(),
+                        })
+                    })
+                    .collect();
+                TextureSection {
+                    movement: section.movement + 1,
+                    name: section.name.clone(),
+                    rehearsal: section.label.clone(),
+                    range: section.span.clone(),
+                    peak_voices: ensemble.peak(),
+                    parts,
+                }
+            })
+            .collect()
+    }
+
     /// Export distinct written attacks at exact, score-global offsets.
     ///
     /// Passage exports include lane, shared-attack status and display bounds. A chord
@@ -382,53 +566,72 @@ impl ScoreAnalysis {
     /// # Errors
     /// Reports a nonexistent movement or voice, or invalid passage bounds.
     pub fn rhythm_csv(&self, scope: RhythmScope, take: Option<&str>) -> Result<String> {
-        match &scope {
-            RhythmScope::Movement(number) if !(1..=self.movement_names.len()).contains(number) => {
-                return Err(invalid(format!("No movement numbered {number}")));
-            }
+        match scope {
+            RhythmScope::Score => self.write_rhythm_csv(None, None, take),
+            RhythmScope::Movement(number) => self.write_rhythm_csv(Some(number), None, take),
             RhythmScope::Passage {
                 voices,
                 whole_notes,
-            } => {
-                if voices.iter().any(|index| *index >= self.voices.len()) {
-                    return Err(invalid("Rhythm analysis voice no longer exists"));
-                }
-                if !whole_notes.start.is_finite()
-                    || !whole_notes.end.is_finite()
-                    || whole_notes.start < 0.0
-                    || whole_notes.start >= whole_notes.end
-                {
-                    return Err(invalid("Rhythm analysis needs an increasing passage range"));
-                }
-            }
-            _ => {}
+            } => self.write_rhythm_csv(None, Some((&voices, &whole_notes, true)), take),
         }
+    }
+
+    /// Export numbered voices in selection order, with exact written coincidences.
+    pub fn rhythm_lanes_csv(
+        &self,
+        voices: &[usize],
+        range: Range<f64>,
+        take: Option<&str>,
+    ) -> Result<String> {
+        self.write_rhythm_csv(None, Some((voices, &range, false)), take)
+    }
+
+    fn write_rhythm_csv(
+        &self,
+        movement: Option<usize>,
+        passage: Option<(&[usize], &Range<f64>, bool)>,
+        take: Option<&str>,
+    ) -> Result<String> {
+        if let Some(number) =
+            movement.filter(|number| !(1..=self.movement_names.len()).contains(number))
+        {
+            return Err(invalid(format!("No movement numbered {number}")));
+        }
+        let shared = if let Some((voices, range, _)) = passage {
+            if !range.start.is_finite()
+                || !range.end.is_finite()
+                || range.start < 0.0
+                || range.start >= range.end
+            {
+                return Err(invalid("Rhythm analysis needs an increasing passage range"));
+            }
+            self.coincident_attacks(voices)
+                .ok_or_else(|| invalid("Rhythm analysis voice no longer exists"))?
+        } else {
+            Vec::new()
+        };
         let mut output = String::from(
             "take,movement,movement_name,part,part_name,staff,voice,lane,whole_note_offset,quarter_beat_offset,shared,range_start_whole_notes,range_end_whole_notes\r\n",
         );
         let take = csv_text(take.unwrap_or(""));
         for (index, voice) in self.voices.iter().enumerate() {
             let address = &voice.address;
-            let movement = address.movement + 1;
-            let (lane, other, range) = match &scope {
-                RhythmScope::Movement(number) if *number != movement => continue,
-                RhythmScope::Passage {
-                    voices,
-                    whole_notes,
-                } => {
-                    let Some(index_in_pair) = voices.iter().position(|selected| *selected == index)
-                    else {
-                        continue;
-                    };
-                    let other =
-                        (voices[0] != voices[1]).then(|| &self.voices[voices[1 - index_in_pair]]);
-                    (
-                        if index_in_pair == 0 { "upper" } else { "lower" },
-                        other,
-                        Some(whole_notes),
-                    )
-                }
-                _ => ("", None, None),
+            let number = address.movement + 1;
+            if movement.is_some_and(|movement| movement != number) {
+                continue;
+            }
+            let (lane, show_shared, range) = if let Some((voices, range, legacy)) = passage {
+                let Some(lane) = voices.iter().position(|&selected| selected == index) else {
+                    continue;
+                };
+                let label = if legacy {
+                    if lane == 0 { "upper" } else { "lower" }.into()
+                } else {
+                    (lane + 1).to_string()
+                };
+                (label, !legacy || voices[0] != voices[1], Some(range))
+            } else {
+                (String::new(), false, None)
             };
             let movement_name = csv_text(&self.movement_names[address.movement]);
             let part_name = csv_text(&address.name);
@@ -445,14 +648,14 @@ impl ScoreAnalysis {
                 }
                 let factor = gcd(at.denominator, 4);
                 let quarter_beats = u64::from(at.numerator) * u64::from(4 / factor);
-                let shared = other.map_or("", |other| {
-                    if other.attacks.contains(at) {
-                        "true"
-                    } else {
-                        "false"
-                    }
-                });
-                write!(output, "{take},{movement},{movement_name},{},{part_name},{staff},{},{lane},{at},{quarter_beats}/{},{shared},{bounds}\r\n",
+                let shared = if !show_shared {
+                    ""
+                } else if shared.binary_search(at).is_ok() {
+                    "true"
+                } else {
+                    "false"
+                };
+                write!(output, "{take},{number},{movement_name},{},{part_name},{staff},{},{lane},{at},{quarter_beats}/{},{shared},{bounds}\r\n",
                     address.part + 1, address.voice + 1, at.denominator / factor,
                 ).unwrap();
             }

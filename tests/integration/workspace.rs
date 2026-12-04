@@ -15,6 +15,65 @@ use carmen_lang::{
 };
 
 #[test]
+fn texture_resolves_sounding_register_held_chords_and_simultaneous_voices() {
+    let Value::Score(score) = run(r#"score { timeline {
+        part "Reeds" { @transpose_instrument (-1, -2); @rehearsal "Opening";
+          1/2 d4; @rehearsal "Answer"; 1/2 e4; };
+        part "Strings" { staff 1 { (1 (c4, e4), [1/2 ~, 1/2 g4]); }; };
+    }; };"#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let analysis = ScoreAnalysis::from_score(&score).unwrap();
+    let sections = analysis.texture_sections();
+    assert_eq!(sections[0].rehearsal.as_deref(), Some("Opening"));
+    assert_eq!(sections[0].parts[0].sounding_range, 60..=60);
+    assert_eq!(sections[0].parts[1].sounding_range, 60..=64);
+    assert_eq!(sections[0].peak_voices, 2);
+    assert_eq!(sections[1].parts[0].sounding_range, 62..=62);
+    assert_eq!(sections[1].parts[1].sounding_range, 60..=67);
+    assert_eq!(sections[1].parts[1].peak_voices, 2);
+    assert_eq!(sections[1].peak_voices, 3);
+    assert_eq!(
+        analysis.coincident_attacks(&[0, 1, 2]).unwrap(),
+        [Fraction::new(0, 1), Fraction::new(1, 2)]
+    );
+    assert!(analysis.coincident_attacks(&[0, 0]).unwrap().is_empty());
+    let csv = analysis
+        .rhythm_lanes_csv(&[2, 1, 0], 0.0..1.0, Some("Revised"))
+        .unwrap();
+    assert!(csv.contains(",3,0/1,0/1,true,0,1"));
+}
+
+#[test]
+fn source_uses_follow_transformed_notes_but_ignore_an_unrelated_equal_pitch() {
+    let input = "// 🎼\nlet motif = 1/4 c4; score { timeline { part { motif; motif |> transpose(7); 1/4 c4; }; }; };";
+    let Value::Score(score) = run_with_source_trace(input).unwrap() else {
+        panic!("Expected score")
+    };
+    let authored = input[..input.find("c4").unwrap()].chars().count();
+    let performance = Performance::from_score(&score).unwrap();
+    assert_eq!(
+        performance
+            .source_uses(|span| span.start.offset == authored)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_ne!(
+        performance.tracks[0].notes[0]
+            .source
+            .as_ref()
+            .unwrap()
+            .occurrence,
+        performance.tracks[0].notes[1]
+            .source
+            .as_ref()
+            .unwrap()
+            .occurrence
+    );
+}
+
+#[test]
 fn lists_functions_by_purpose_and_completes_in_incomplete_source() {
     use carmen_lang::interpreter::builtins::function_completions;
 
@@ -977,6 +1036,69 @@ fn musicxml_preserves_pickup_and_refuses_unsupported_composite_meter() {
     assert!(written.contains("<measure number=\"0\" implicit=\"yes\">"));
     assert!(written.contains("<measure number=\"1\">"));
     assert!(!written.contains("<tie"));
+}
+
+#[test]
+fn musicxml_import_preserves_metronome_and_standalone_sound_tempos() {
+    use carmen_lang::musicxml_import::import_musicxml;
+    let xml = r#"<score-partwise>
+      <part-list><score-part id="P1"><part-name>Cello</part-name></score-part></part-list>
+      <part id="P1"><measure number="1">
+        <attributes><divisions>1</divisions></attributes>
+        <direction><direction-type><metronome><beat-unit>quarter</beat-unit><beat-unit-dot/>
+          <per-minute>60</per-minute></metronome></direction-type></direction>
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>1</duration></note>
+        <sound tempo="75"/>
+        <note><pitch><step>G</step><octave>3</octave></pitch><duration>1</duration></note>
+        <direction><direction-type><metronome><beat-unit>half</beat-unit><per-minute>60</per-minute>
+          </metronome></direction-type><sound tempo="100"/></direction>
+        <note><pitch><step>C</step><octave>3</octave></pitch><duration>2</duration></note>
+      </measure></part></score-partwise>"#;
+    let imported = import_musicxml(xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(score) = run(&imported.source).unwrap() else {
+        panic!("Expected a score")
+    };
+    assert_eq!(
+        Performance::from_score(&score).unwrap().tempos,
+        [
+            (Fraction::new(0, 1), 666_667),
+            (Fraction::new(1, 4), 800_000),
+            (Fraction::new(1, 2), 600_000),
+        ]
+        .into()
+    );
+}
+
+#[test]
+fn musicxml_round_trip_preserves_the_part_program() {
+    use carmen_lang::musicxml_import::import_musicxml;
+    let Value::Score(original) = run(r#"score { timeline { part "Choir & strings" {
+        @midi_program 53; 1 c4;
+    }; }; };"#)
+    .unwrap() else {
+        panic!("Expected a score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&original, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<instrument-name>Choir &amp; strings</instrument-name>"));
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(restored) = run(&imported.source).unwrap() else {
+        panic!("Expected a score")
+    };
+    let midi = |score: &_| {
+        let mut output = Vec::new();
+        MidiExporter.export(score, &mut output).unwrap();
+        output
+    };
+    assert_eq!(midi(&original), midi(&restored));
+
+    let invalid = import_musicxml(&xml.replace("<midi-program>53", "<midi-program>129")).unwrap();
+    assert!(invalid.warnings[0]
+        .contains("Unsupported or ambiguous MIDI program (1, first in Choir & strings)"));
+    assert!(!invalid.source.contains("@midi_program"));
 }
 
 #[test]

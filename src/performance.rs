@@ -86,6 +86,25 @@ pub(crate) fn invalid(message: impl Into<String>) -> CarmenError {
 }
 
 impl Performance {
+    /// Find rendered notes authored at source spans selected by the caller.
+    /// Indices follow the flattened performance track and note order. Callers can
+    /// read each note's use site and transformation without guessing from its pitch.
+    pub fn source_uses<'a>(
+        &'a self,
+        contains: impl Fn(Span) -> bool + 'a,
+    ) -> impl Iterator<Item = usize> + 'a {
+        self.tracks
+            .iter()
+            .flat_map(|track| &track.notes)
+            .enumerate()
+            .filter_map(move |(index, note)| {
+                note.source
+                    .as_deref()
+                    .filter(|origin| contains(origin.authored))
+                    .map(|_| index)
+            })
+    }
+
     pub fn from_score(score: &Score) -> Result<Self> {
         Ok(Self::from_score_with_movements(score)?.0)
     }
