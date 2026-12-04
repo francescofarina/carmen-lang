@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0](https://github.com/francescofarina/carmen-lang/compare/v0.3.1...v0.4.0) - 2026-12-04
+
+### Added
+
+- [**breaking**] add score revision tools and editor integrations ([#37](https://github.com/francescofarina/carmen-lang/pull/37))
+
 - Add list length, indexing, integer ranges, seeded draws, and timed phrase inversion and retrograde.
 - Offer scope-aware completion, built-in hover help, and draft syntax diagnostics over the language server protocol.
 - Add local MCP tools for function lookup, score validation, and written-score comparison.
