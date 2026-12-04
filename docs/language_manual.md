@@ -746,7 +746,7 @@ Open a Carmen file and press `K` over a built-in such as `range` to open its hel
 
 ### LLM integration
 
-Use a preview build of Carmen to add a local MCP server to your AI client.
+Connect a compatible AI client to Carmen’s local MCP server.
 Choose its standard input and output transport, set the command to the path to
 your `carmen` executable, and pass `--mcp` as the only argument. Studio includes
 the executable at `Contents/MacOS/carmen` inside its app bundle.

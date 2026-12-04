@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bound project expansion and account for string copies in the evaluation limit.
 - Add Countercurrent and its saved two-take comparison as Studio examples.
 
+### Compatibility
+
+- Update exhaustive Rust matches on the public score metadata and analysis enums to cover the new variants.
+- Add a pitch anchor to positional corrections when the written pitch repeats in the selected section.
+
 ## [0.3.1](https://github.com/francescofarina/carmen-lang/compare/v0.3.0...v0.3.1) - 2026-12-01
 
 ### Added
