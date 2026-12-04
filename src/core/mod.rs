@@ -462,6 +462,8 @@ pub struct MusicalEvent {
     pub offset: Fraction,           // Timing offset from the expected position
     /// Editor navigation spans, when evaluated with source tracing enabled.
     pub source: Option<Box<NoteSource>>,
+    /// A source label identifying this occurrence for written corrections.
+    pub anchor: Option<Box<str>>,
 }
 
 /// Locations within the source that produced a sounding note.
@@ -491,6 +493,7 @@ impl MusicalEvent {
             attributes: Vec::new(),
             offset: Fraction::new(0, 1),
             source: None,
+            anchor: None,
         }
     }
 
@@ -604,6 +607,7 @@ impl MusicalEvent {
             attributes: self.attributes.clone(),
             offset: self.offset,
             source,
+            anchor: self.anchor.clone(),
         }
     }
 }
@@ -626,6 +630,7 @@ impl Invert<PitchClass> for MusicalEvent {
             attributes: self.attributes.clone(),
             offset: self.offset,
             source: self.source.clone(),
+            anchor: self.anchor.clone(),
         }
     }
 }
@@ -648,6 +653,7 @@ impl Invert<Pitch> for MusicalEvent {
             attributes: self.attributes.clone(),
             offset: self.offset,
             source: self.source.clone(),
+            anchor: self.anchor.clone(),
         }
     }
 }
@@ -723,6 +729,7 @@ pub enum MetadataKey {
     Copyright,
     Tempo,
     TimeSignature,
+    Pickup,
     KeySignature,
     Clef,
     Instrument,
@@ -744,6 +751,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Copyright => write!(f, "copyright"),
             MetadataKey::Tempo => write!(f, "tempo"),
             MetadataKey::TimeSignature => write!(f, "time_signature"),
+            MetadataKey::Pickup => write!(f, "pickup"),
             MetadataKey::KeySignature => write!(f, "key_signature"),
             MetadataKey::Clef => write!(f, "clef"),
             MetadataKey::Instrument => write!(f, "instrument"),
@@ -768,6 +776,7 @@ pub enum MetadataValue {
     String(String),
     Number(f64),
     TimeSignature(u32, u32),
+    Pickup(Fraction),
     KeySignature(KeySignature),
     Clef(Clef),
 }
@@ -778,15 +787,21 @@ impl std::fmt::Display for MetadataValue {
             MetadataValue::Cue(cue) => {
                 write!(f, "{} {} at {}", cue.id, cue.revision, cue.timecode())
             }
-            MetadataValue::PitchOverride(edit) => {
-                write!(f, "{} in {} at {}", edit.player, edit.section, edit.offset)
-            }
+            MetadataValue::PitchOverride(edit) => match &edit.target {
+                PitchTarget::Offset(offset) => {
+                    write!(f, "{} in {} at {offset}", edit.player, edit.section)
+                }
+                PitchTarget::Anchor(label) => {
+                    write!(f, "{} in {} at anchor {label}", edit.player, edit.section)
+                }
+            },
             MetadataValue::InstrumentTransposition(diatonic, chromatic) => {
                 write!(f, "({diatonic}, {chromatic})")
             }
             MetadataValue::String(s) => write!(f, "\"{s}\""),
             MetadataValue::Number(n) => write!(f, "{n}"),
             MetadataValue::TimeSignature(num, den) => write!(f, "{num}/{den}"),
+            MetadataValue::Pickup(length) => write!(f, "{length}"),
             MetadataValue::KeySignature(ks) => write!(f, "{ks}"),
             MetadataValue::Clef(c) => write!(f, "{c}"),
         }
@@ -797,9 +812,15 @@ impl std::fmt::Display for MetadataValue {
 pub struct PitchOverride {
     pub player: String,
     pub section: String,
-    pub offset: Fraction,
+    pub target: PitchTarget,
     pub from: Pitch,
     pub to: Pitch,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum PitchTarget {
+    Offset(Fraction),
+    Anchor(String),
 }
 
 /// A movement's placement on a non-drop picture timeline.
@@ -1336,7 +1357,8 @@ impl Score {
         self
     }
 
-    pub(crate) fn timelines(&self) -> impl Iterator<Item = (&Timeline, Option<&Movement>)> + Clone {
+    /// Iterate the standalone timeline, if present, and then the named or unnamed movements.
+    pub fn timelines(&self) -> impl Iterator<Item = (&Timeline, Option<&Movement>)> + Clone {
         self.timeline.iter().map(|timeline| (timeline, None)).chain(
             self.movements
                 .iter()

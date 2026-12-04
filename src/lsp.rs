@@ -1,0 +1,304 @@
+//! The stdio transport for Carmen's editor services.
+
+use crate::editor::{source_completions, source_hover};
+use crate::errors::{CarmenError, Position};
+use crate::lexer::source_bindings;
+use crate::project::ProjectSource;
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
+use percent_encoding::percent_decode_str;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::error::Error;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+pub(crate) fn run() -> Result<(), Box<dyn Error>> {
+    let (connection, threads) = Connection::stdio();
+    connection.initialize(json!({
+        "positionEncoding": "utf-16",
+        "textDocumentSync": {"openClose": true, "change": 1},
+        "completionProvider": {},
+        "hoverProvider": true
+    }))?;
+    let mut documents = HashMap::new();
+    for message in &connection.receiver {
+        match message {
+            Message::Request(request) => {
+                if connection.handle_shutdown(&request)? {
+                    break;
+                }
+                connection.sender.send(answer(request, &documents).into())?;
+            }
+            Message::Notification(notification) => {
+                if notification.method == "exit" {
+                    return Err("Language server received exit before shutdown".into());
+                }
+                if let Some(uri) = update_document(notification, &mut documents) {
+                    let drafts = project_drafts(&documents);
+                    for (key, doc) in &documents {
+                        if *key == uri || doc.text.contains("include") {
+                            publish_diagnostics(&connection, key, Some(doc), &drafts)?;
+                        }
+                    }
+                    if !documents.contains_key(&uri) {
+                        publish_diagnostics(&connection, &uri, None, &drafts)?;
+                    }
+                }
+            }
+            Message::Response(_) => {}
+        }
+    }
+    drop(connection);
+    threads.join()?;
+    Ok(())
+}
+
+struct Document {
+    text: String,
+    version: i64,
+    path: Option<PathBuf>,
+}
+
+type Documents = HashMap<String, Document>;
+type Drafts = HashMap<PathBuf, String>;
+
+fn update_document(notification: Notification, docs: &mut Documents) -> Option<String> {
+    let params = notification.params;
+    let document = &params["textDocument"];
+    let uri = document["uri"].as_str()?;
+    match notification.method.as_str() {
+        "textDocument/didOpen" => {
+            docs.insert(
+                uri.to_owned(),
+                Document {
+                    text: document["text"].as_str()?.to_owned(),
+                    version: document["version"].as_i64()?,
+                    path: file_path(uri),
+                },
+            );
+        }
+        "textDocument/didChange" => {
+            let doc = docs.get_mut(uri)?;
+            let version = document["version"].as_i64()?;
+            let changes = params["contentChanges"].as_array()?;
+            if version <= doc.version || changes.iter().any(|change| change.get("range").is_some())
+            {
+                return None;
+            }
+            doc.text = changes.last()?.get("text")?.as_str()?.to_owned();
+            doc.version = version;
+        }
+        "textDocument/didClose" => {
+            docs.remove(uri);
+        }
+        _ => return None,
+    }
+    Some(uri.to_owned())
+}
+
+fn answer(request: Request, docs: &Documents) -> Response {
+    let method = request.method.as_str();
+    if !matches!(method, "textDocument/completion" | "textDocument/hover") {
+        return Response::new_err(
+            request.id,
+            ErrorCode::MethodNotFound as i32,
+            "Unknown Carmen language server method".into(),
+        );
+    }
+    let params = &request.params;
+    let document = params["textDocument"]["uri"]
+        .as_str()
+        .and_then(|uri| docs.get(uri));
+    let position = &params["position"];
+    let (Some(line), Some(column)) = (position["line"].as_u64(), position["character"].as_u64())
+    else {
+        return Response::new_err(
+            request.id,
+            ErrorCode::InvalidParams as i32,
+            "Expected a document position".into(),
+        );
+    };
+    let result = document.and_then(|doc| {
+        let cursor = byte_offset(&doc.text, line, column)?;
+        let names = | | include_names(doc, docs);
+        if method == "textDocument/completion" {
+            let (range, candidates) = source_completions(&doc.text, cursor, names())?;
+            let range = text_range(&doc.text, range);
+            let items = candidates.into_iter().map(|label| {
+                json!({"label": label, "textEdit": {"range": range, "newText": label}})
+            }).collect::<Vec<_>>();
+            Some(json!(items))
+        } else {
+            let (range, help) = source_hover(&doc.text, cursor, names())?;
+            Some(json!({
+                "range": text_range(&doc.text, range),
+                "contents": {"kind": "plaintext", "value": format!("{}\n{}", help.signature(), help.summary)}
+            }))
+        }
+    });
+    Response::new_ok(request.id, result)
+}
+
+fn file_path(uri: &str) -> Option<PathBuf> {
+    let path = uri.strip_prefix("file:")?;
+    let path = match path.strip_prefix("//") {
+        Some(authority) if authority.starts_with('/') => authority,
+        Some(authority) => {
+            let (host, _) = authority.split_once('/')?;
+            if !host.eq_ignore_ascii_case("localhost") {
+                return None;
+            }
+            &authority[host.len()..]
+        }
+        None => path,
+    };
+    if !path.starts_with('/') || path.contains(['?', '#']) {
+        return None;
+    }
+    let decoded = percent_decode_str(path).decode_utf8().ok()?;
+    #[cfg(windows)]
+    let decoded = decoded.strip_prefix('/').unwrap_or(&decoded);
+    let path = PathBuf::from(decoded.as_ref());
+    path.is_absolute()
+        .then(|| path.canonicalize().unwrap_or(path))
+}
+
+fn project_drafts(docs: &Documents) -> Drafts {
+    docs.values()
+        .filter_map(|doc| Some((doc.path.clone()?, doc.text.clone())))
+        .collect()
+}
+
+fn include_names(document: &Document, docs: &Documents) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(path) = document
+        .path
+        .as_ref()
+        .filter(|_| document.text.contains("include"))
+    {
+        let _ = ProjectSource::outline_with_sources(
+            path,
+            document.text.clone(),
+            &project_drafts(docs),
+            |source_path, text| {
+                if source_path != path {
+                    names.extend(source_bindings(text, None));
+                }
+            },
+        );
+    }
+    names
+}
+
+fn publish_diagnostics(
+    connection: &Connection,
+    uri: &str,
+    document: Option<&Document>,
+    drafts: &Drafts,
+) -> Result<(), Box<dyn Error>> {
+    let diagnostics: Vec<_> = document
+        .and_then(|doc| diagnostic(doc, drafts))
+        .into_iter()
+        .collect();
+    let mut params = json!({"uri": uri, "diagnostics": diagnostics});
+    if let Some(doc) = document {
+        params["version"] = json!(doc.version);
+    }
+    connection
+        .sender
+        .send(Notification::new("textDocument/publishDiagnostics".into(), params).into())?;
+    Ok(())
+}
+
+fn diagnostic(doc: &Document, drafts: &Drafts) -> Option<Value> {
+    if let Some(path) = doc.path.as_ref().filter(|_| doc.text.contains("include")) {
+        match ProjectSource::expand_with_drafts(path, doc.text.clone(), drafts) {
+            Ok(project) => {
+                let diagnostic = project.diagnose(crate::parse(&project.source).err()?);
+                Some(diagnostic_value(
+                    doc,
+                    path,
+                    diagnostic.path,
+                    diagnostic.error,
+                ))
+            }
+            Err(error) => Some(diagnostic_value(doc, path, &error.path, error.error)),
+        }
+    } else {
+        let error = crate::parse(&doc.text).err()?;
+        Some(diagnostic_value(doc, Path::new(""), Path::new(""), error))
+    }
+}
+
+fn diagnostic_value(doc: &Document, entry: &Path, origin: &Path, error: CarmenError) -> Value {
+    let (range, message) = if entry == origin {
+        let start = parser_offset(&doc.text, error.span.start);
+        let end = parser_offset(&doc.text, error.span.end).max(start);
+        (start..end, error.source.to_string())
+    } else {
+        (
+            0..0,
+            format!(
+                "{}:{}: {}",
+                origin.display(),
+                error.span.start,
+                error.source
+            ),
+        )
+    };
+    json!({"range": text_range(&doc.text, range), "severity": 1, "source": "carmen", "message": message})
+}
+
+fn line_start(source: &str, line: u64) -> Option<usize> {
+    let mut lines = source.split_inclusive('\n');
+    let mut offset = 0;
+    for _ in 0..line {
+        let previous = lines.next()?;
+        if !previous.ends_with('\n') {
+            return None;
+        }
+        offset += previous.len();
+    }
+    Some(offset)
+}
+
+fn byte_offset(source: &str, line: u64, column: u64) -> Option<usize> {
+    let start = line_start(source, line)?;
+    let text = source[start..].split('\n').next()?;
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let mut units = 0;
+    for (offset, character) in text.char_indices() {
+        if units == column {
+            return Some(start + offset);
+        }
+        units += character.len_utf16() as u64;
+        if units > column {
+            return None;
+        }
+    }
+    Some(start + text.len())
+}
+
+fn parser_offset(source: &str, position: Position) -> usize {
+    let Some(start) = line_start(source, position.line.saturating_sub(1) as u64) else {
+        return source.len();
+    };
+    let text = source[start..].split('\n').next().unwrap();
+    start
+        + text
+            .char_indices()
+            .nth(position.column.saturating_sub(1))
+            .map_or(text.len(), |(offset, _)| offset)
+}
+
+fn text_range(source: &str, range: Range<usize>) -> Value {
+    let position = |offset| {
+        let before = &source[..offset];
+        let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
+        json!({
+            "line": before.bytes().filter(|&byte| byte == b'\n').count(),
+            "character": before[line_start..].encode_utf16().count()
+        })
+    };
+    json!({"start": position(range.start), "end": position(range.end)})
+}

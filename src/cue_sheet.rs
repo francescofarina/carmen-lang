@@ -229,6 +229,7 @@ pub fn cue_points(
         let grid = measures(
             movement.range.end - movement.range.start,
             &movement.meter,
+            movement.pickup,
             "Cue sheets are limited to 10,000 bars per movement",
         )?;
         let opening = movement

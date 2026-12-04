@@ -18,5 +18,12 @@ name = "carmen_lang"
 path = "src/lib.rs"
 
 [dependencies]
+lsp-server = "0.7"
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"], optional = true }
 roxmltree = "0.21.1"
 rustyline = "16.0.0"
+serde_json = "1"
+
+[features]
+studio-help = ["dep:pulldown-cmark"]

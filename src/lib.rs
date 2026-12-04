@@ -17,10 +17,15 @@ pub mod cli;
 pub mod common;
 pub mod core;
 pub mod cue_sheet;
+#[cfg(feature = "studio-help")]
+pub mod documentation;
+pub mod editor;
 pub mod errors;
 pub mod exporter;
 pub mod interpreter;
 pub mod lexer;
+mod lsp;
+mod mcp;
 pub mod musicxml_import;
 pub mod parser;
 pub mod performance;

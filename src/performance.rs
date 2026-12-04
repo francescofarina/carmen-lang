@@ -48,6 +48,7 @@ pub struct PerformanceMovement {
     pub rehearsal_marks: BTreeMap<Fraction, Vec<String>>,
     pub cue: Option<Cue>,
     pub(crate) meter: MeterMap,
+    pub pickup: Option<Fraction>,
 }
 
 impl PerformanceMovement {
@@ -62,6 +63,7 @@ impl PerformanceMovement {
         let grid = measures(
             self.range.end - self.range.start,
             &self.meter,
+            self.pickup,
             "Navigation is limited to 10,000 bars per movement",
         )?;
         let first = grid
@@ -215,6 +217,7 @@ impl Performance {
                 tracks: first_track..output.tracks.len(),
                 rehearsal_marks: rehearsal_marks(timeline, &ctx)?,
                 cue,
+                pickup: crate::core::context::timeline_pickup(timeline, &ctx, &meters)?,
                 meter: meters,
             });
         }
@@ -287,13 +290,11 @@ pub fn audition_score(value: &Value) -> Option<Score> {
             Timeline::default().with_part(Part::default().with_staff(staff.clone()))
         }
         value => {
-            let events = match value {
-                Value::List(values) if !values.is_empty() => values
-                    .iter()
-                    .map(note_or_event)
-                    .collect::<Option<Vec<_>>>()?,
-                value => vec![note_or_event(value)?],
-            };
+            let mut events = Vec::new();
+            collect_audition_events(value, &mut events)?;
+            if events.is_empty() {
+                return None;
+            }
             let mut part = Part::new(Some("Selection".into()));
             let mut offset = ZERO;
             for event in events {
@@ -305,6 +306,17 @@ pub fn audition_score(value: &Value) -> Option<Score> {
         }
     };
     Some(Score::default().with_timeline(timeline))
+}
+
+fn collect_audition_events(value: &Value, events: &mut Vec<MusicalEvent>) -> Option<()> {
+    if let Value::List(items) = value {
+        items
+            .iter()
+            .try_for_each(|item| collect_audition_events(item, events))?;
+    } else {
+        events.push(note_or_event(value)?);
+    }
+    Some(())
 }
 
 fn note_or_event(value: &Value) -> Option<MusicalEvent> {

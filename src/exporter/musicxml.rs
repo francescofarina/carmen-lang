@@ -4,7 +4,9 @@ use crate::common::{
     utils::gcd,
 };
 use crate::core::{
-    context::{measures, rehearsal_marks, timeline_settings, Measure},
+    context::{
+        measures, rehearsal_marks, timeline_pickup, timeline_settings, Measure, StaffNotation,
+    },
     Attribute, Clef, ContextChange, Dynamic, EventContent, KeySignature, MetadataKey,
     MetadataValue, MusicalEvent, Part, Score,
 };
@@ -70,29 +72,28 @@ impl Staff {
         name: &str,
         grid: &mut u32,
     ) -> Result<Self> {
-        let mut clefs = BTreeMap::from([(ZERO, Clef::Treble)]);
+        let StaffNotation {
+            mut clefs,
+            keys: written_keys,
+        } = StaffNotation::from_context(context)?;
+        clefs.entry(ZERO).or_insert(Clef::Treble);
         let mut keys = BTreeMap::new();
-        for (change, shift) in context {
-            let at = checked(change.time_offset + shift)?;
-            match (&change.key, &change.value) {
-                (MetadataKey::Clef, MetadataValue::Clef(clef)) => {
-                    clefs.insert(at, *clef);
+        for (at, key) in written_keys {
+            let (index, mode) = match key {
+                KeySignature::Major(n) => (n, "major"),
+                KeySignature::Minor(n) => (n, "minor"),
+                KeySignature::Custom(_) => {
+                    return Err(invalid(format!(
+                        "MusicXML does not support the custom key in {name} at {at} whole notes"
+                    )))
                 }
-                (MetadataKey::KeySignature, MetadataValue::KeySignature(key)) => {
-                    let (index, mode) = match key {
-                        KeySignature::Major(n) => (*n, "major"),
-                        KeySignature::Minor(n) => (*n, "minor"),
-                        KeySignature::Custom(_) => return Err(invalid(format!("MusicXML does not support the custom key in {name} at {at} whole notes"))),
-                    };
-                    let fifths = if index < 8 {
-                        i16::from(index)
-                    } else {
-                        7 - i16::from(index)
-                    };
-                    keys.insert(at, (fifths, mode));
-                }
-                _ => {}
-            }
+            };
+            let fifths = if index < 8 {
+                i16::from(index)
+            } else {
+                7 - i16::from(index)
+            };
+            keys.insert(at, (fifths, mode));
         }
         for &at in clefs.keys().chain(keys.keys()) {
             include_denominator(grid, at)?;
@@ -555,9 +556,11 @@ impl MusicXmlExporter {
         if length == ZERO || timeline.parts.is_empty() {
             return Err(invalid("MusicXML needs a score with timed material"));
         }
+        let pickup = timeline_pickup(timeline, &global, &meter)?;
         let measures = measures(
             length,
             &meter,
+            pickup,
             "MusicXML export is limited to 10,000 measures",
         )?;
         let mut grid = 4;
@@ -626,7 +629,8 @@ impl MusicXmlExporter {
             writeln!(out, "<part id=\"P{}\">", index + 1).unwrap();
             for (bar_index, bar) in measures.iter().enumerate() {
                 let implicit = if bar.partial { " implicit=\"yes\"" } else { "" };
-                writeln!(out, "<measure number=\"{}\"{implicit}>", bar_index + 1).unwrap();
+                let bar_number = bar_index + usize::from(pickup.is_none());
+                writeln!(out, "<measure number=\"{bar_number}\"{implicit}>").unwrap();
                 write_initial_context(&mut out, staves, bar, grid, *transposition);
                 if index == 0 {
                     for (&at, labels) in rehearsal.range(bar.start..bar.end) {

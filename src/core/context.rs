@@ -1,14 +1,46 @@
 use super::{
-    ContextChange, EventContent, MetadataKey, MetadataValue, MusicalEvent, Pitch, PitchOverride,
-    Timeline,
+    Clef, ContextChange, EventContent, KeySignature, MetadataKey, MetadataValue, MusicalEvent,
+    PitchOverride, PitchTarget, Timeline,
 };
 use crate::common::fraction::Fraction;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::ops::Range;
 
 pub(crate) type MeterMap = BTreeMap<Fraction, (u32, u32)>;
 pub(crate) type RehearsalMarks = BTreeMap<Fraction, Vec<String>>;
+
+#[derive(Default)]
+pub(crate) struct StaffNotation {
+    pub clefs: BTreeMap<Fraction, Clef>,
+    pub keys: BTreeMap<Fraction, KeySignature>,
+}
+
+impl StaffNotation {
+    pub fn from_context<'a>(
+        context: impl Iterator<Item = (&'a ContextChange, Fraction)>,
+    ) -> Result<Self> {
+        let mut notation = Self::default();
+        let span = Span::single(Position::start());
+        for (change, shift) in context {
+            match (&change.key, &change.value) {
+                (MetadataKey::Clef, MetadataValue::Clef(clef)) => {
+                    notation
+                        .clefs
+                        .insert((change.time_offset + shift).checked(span)?, *clef);
+                }
+                (MetadataKey::KeySignature, MetadataValue::KeySignature(key)) => {
+                    notation
+                        .keys
+                        .insert((change.time_offset + shift).checked(span)?, key.clone());
+                }
+                _ => {}
+            }
+        }
+        Ok(notation)
+    }
+}
 
 pub(crate) fn apply_pitch_overrides(timeline: &mut Timeline, span: Span) -> Result<()> {
     let overrides: Vec<_> = timeline
@@ -26,20 +58,24 @@ pub(crate) fn apply_pitch_overrides(timeline: &mut Timeline, span: Span) -> Resu
     for edit in overrides {
         let unresolved = |reason| {
             ErrorSource::Music(format!(
-            "Pitch override for {} in {} at {} is {reason}. Update the target or remove the override.",
-            edit.player, edit.section, edit.offset
-        )).with_span(span)
+            "Pitch override for {} in {} is {reason}. Update the target or remove the override.",
+            edit.player, edit.section
+        ))
+            .with_span(span)
         };
         let (&start, _) = marks
             .iter()
             .find(|(_, labels)| labels.contains(&edit.section))
             .ok_or_else(|| unresolved("missing its rehearsal mark"))?;
-        let target = (start + edit.offset).checked(span)?;
         let end = marks
             .range((Bound::Excluded(start), Bound::Unbounded))
             .next()
             .map_or_else(|| timeline.total_duration(), |(&next, _)| next);
-        if target >= end {
+        let target = match &edit.target {
+            PitchTarget::Offset(offset) => Some((start + *offset).checked(span)?),
+            PitchTarget::Anchor(_) => None,
+        };
+        if target.is_some_and(|target| target >= end) {
             return Err(unresolved("past the end of the section"));
         }
         let mut parts = timeline
@@ -52,11 +88,32 @@ pub(crate) fn apply_pitch_overrides(timeline: &mut Timeline, span: Span) -> Resu
         if parts.next().is_some() {
             return Err(unresolved("ambiguous across player parts"));
         }
-        let mut count = replace_pitch(&mut part.events, part.offset, target, &edit, span)?;
-        for voice in part.staves.iter_mut().flat_map(|staff| &mut staff.voices) {
-            count += replace_pitch(&mut voice.events, part.offset, target, &edit, span)?;
+        let mut matches = PitchMatches {
+            section: start..end,
+            target,
+            candidates: 0,
+            replaced: 0,
+        };
+        for events in std::iter::once(&mut part.events).chain(
+            part.staves
+                .iter_mut()
+                .flat_map(|staff| &mut staff.voices)
+                .map(|voice| &mut voice.events),
+        ) {
+            matches.replace(events, part.offset, &edit, span)?;
         }
-        match count {
+        if matches.candidates > 1 {
+            return Err(unresolved(match edit.target {
+                PitchTarget::Anchor(_) => "ambiguous because the anchor is used more than once",
+                PitchTarget::Offset(_) => {
+                    "ambiguous because the written pitch repeats in the section; use anchor(...)"
+                }
+            }));
+        }
+        if matches.candidates == 0 && matches.target.is_none() {
+            return Err(unresolved("missing its named anchor"));
+        }
+        match matches.replaced {
             1 => {}
             0 => return Err(unresolved("missing its written pitch")),
             _ => return Err(unresolved("ambiguous across matching notes")),
@@ -65,36 +122,65 @@ pub(crate) fn apply_pitch_overrides(timeline: &mut Timeline, span: Span) -> Resu
     Ok(())
 }
 
-fn replace_pitch(
-    events: &mut [MusicalEvent],
-    offset: Fraction,
-    at: Fraction,
-    edit: &PitchOverride,
-    span: Span,
-) -> Result<usize> {
-    let mut count = 0;
-    let replace = |pitch: &mut Pitch| {
-        if pitch.written() == edit.from.written() {
-            *pitch = edit.to;
-            1
-        } else {
-            0
-        }
-    };
-    for event in events {
-        let start = (offset + event.offset).checked(span)?;
-        match &mut event.content {
-            EventContent::Sequence(inner) if start <= at => {
-                count += replace_pitch(inner, start, at, edit, span)?
+struct PitchMatches {
+    section: Range<Fraction>,
+    target: Option<Fraction>,
+    candidates: usize,
+    replaced: usize,
+}
+
+impl PitchMatches {
+    fn replace(
+        &mut self,
+        events: &mut [MusicalEvent],
+        offset: Fraction,
+        edit: &PitchOverride,
+        span: Span,
+    ) -> Result<()> {
+        for event in events {
+            let start = (offset + event.offset).checked(span)?;
+            if start >= self.section.end {
+                continue;
             }
-            EventContent::Note(pitch) if start == at => count += replace(pitch),
-            EventContent::Chord(chord) if start == at => {
-                count += chord.pitches.iter_mut().map(replace).sum::<usize>()
+            let pitches = match &mut event.content {
+                EventContent::Sequence(inner) => {
+                    self.replace(inner, start, edit, span)?;
+                    continue;
+                }
+                EventContent::Note(pitch) => std::slice::from_mut(pitch),
+                EventContent::Chord(chord) => &mut chord.pitches,
+                EventContent::Rest => continue,
+            };
+            if start < self.section.start {
+                continue;
             }
-            _ => {}
+            let at = match &edit.target {
+                PitchTarget::Anchor(label) => {
+                    if event.anchor.as_deref() != Some(label) {
+                        continue;
+                    }
+                    self.candidates += 1;
+                    true
+                }
+                PitchTarget::Offset(_) => self.target == Some(start),
+            };
+            let mut found = false;
+            for pitch in pitches
+                .iter_mut()
+                .filter(|pitch| pitch.written() == edit.from.written())
+            {
+                found = true;
+                if at {
+                    *pitch = edit.to;
+                    self.replaced += 1;
+                }
+            }
+            if self.target.is_some() && found {
+                self.candidates += 1;
+            }
         }
+        Ok(())
     }
-    Ok(count)
 }
 
 pub(crate) fn rehearsal_marks(
@@ -149,6 +235,7 @@ pub(crate) struct Measure {
 pub(crate) fn measures(
     length: Fraction,
     meter: &MeterMap,
+    pickup: Option<Fraction>,
     limit_message: &str,
 ) -> Result<Vec<Measure>> {
     let span = Span::single(Position::start());
@@ -171,7 +258,14 @@ pub(crate) fn measures(
             .range((Bound::Excluded(start), Bound::Unbounded))
             .next()
             .map_or(nominal, |(&at, _)| at);
-        let end = nominal.min(change).min(length);
+        let end = nominal
+            .min(change)
+            .min(length)
+            .min(if start.numerator == 0 {
+                pickup.unwrap_or(nominal)
+            } else {
+                nominal
+            });
         result.push(Measure {
             start,
             end,
@@ -181,6 +275,38 @@ pub(crate) fn measures(
         start = end;
     }
     Ok(result)
+}
+
+pub(crate) fn timeline_pickup(
+    timeline: &Timeline,
+    context: &[ContextChange],
+    meter: &MeterMap,
+) -> Result<Option<Fraction>> {
+    let mut pickups = timeline_settings(
+        timeline,
+        context,
+        "pickup durations",
+        |change| match change.value {
+            MetadataValue::Pickup(length) => Some(length),
+            _ => None,
+        },
+    )?;
+    let zero = Fraction::new(0, 1);
+    let pickup = pickups.remove(&zero);
+    let (beats, unit) = meter.get(&zero).copied().unwrap_or((4, 4));
+    if !pickups.is_empty()
+        || pickup.is_some_and(|pickup| {
+            pickup == zero
+                || unit == 0
+                || pickup >= Fraction::new(beats, unit)
+                || pickup > timeline.total_duration()
+                || meter.keys().any(|&at| zero < at && at < pickup)
+        })
+    {
+        return Err(ErrorSource::Music("A pickup must start the movement, fit its opening meter, and end before any meter change".into())
+            .with_span(Span::single(Position::start())));
+    }
+    Ok(pickup)
 }
 
 pub(crate) fn timeline_settings<T: Copy + PartialEq + std::fmt::Debug>(

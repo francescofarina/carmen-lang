@@ -176,6 +176,14 @@ fn cli_distinguishes_help_from_invalid_usage() {
         assert!(output.status.success(), "{output:?}");
         assert!(String::from_utf8_lossy(&output.stderr).contains("Usage:"));
     }
+    for flag in ["--version", "-V"] {
+        let output = Command::new(cli).arg(flag).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            concat!("carmen ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    }
     for args in [
         &["--export"][..],
         &["--unknown", "score.carmen"],
@@ -885,6 +893,171 @@ fn pitch_override_follows_rehearsal_label_and_reports_a_missing_target() {
             .to_string()
             .contains("missing its written pitch")
     );
+}
+
+#[test]
+fn anchored_pitch_override_keeps_its_note_after_a_same_pitch_insertion() {
+    let legacy = r#"
+        let ending = 1/4 g4;
+        score "Rehearsal" { timeline {
+            @replace_pitch ("Lead", "Coda", 1/2, g4, eb4);
+            part "Clarinet" { @player "Lead"; @rehearsal "Coda"; 1/4 c4; 1/4 d4; 1/4 g4; ending; };
+        }; };
+    "#;
+    assert!(run(legacy)
+        .unwrap_err()
+        .to_string()
+        .contains("written pitch repeats"));
+    let anchored = legacy
+        .replace("1/2, g4", "\"ending\", g4")
+        .replace("ending; };", "ending |> anchor(\"ending\"); };");
+    let Value::Score(score) = run(&anchored).unwrap() else {
+        panic!("Expected a score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    let notes: Vec<_> = performance.tracks[0]
+        .notes
+        .iter()
+        .map(|note| note.midi)
+        .collect();
+    assert_eq!(notes, [60, 62, 67, 63]);
+    let unlinked = anchored.replace("ending |> anchor(\"ending\")", "ending");
+    assert!(run(&unlinked)
+        .unwrap_err()
+        .to_string()
+        .contains("missing its named anchor"));
+    let duplicate = anchored.replace("1/4 g4; ending", "ending |> anchor(\"ending\"); ending");
+    assert!(run(&duplicate)
+        .unwrap_err()
+        .to_string()
+        .contains("anchor is used more than once"));
+}
+
+#[test]
+fn musicxml_preserves_pickup_and_refuses_unsupported_composite_meter() {
+    use carmen_lang::{exporter::lilypond::LilyPondExporter, musicxml_import::import_musicxml};
+    let xml = r#"<score-partwise version="4.0">
+      <part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list>
+      <part id="P1">
+        <measure number="0" implicit="yes"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+        <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure>
+        <measure number="1"><note><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration></note></measure>
+      </part></score-partwise>"#;
+    let composite = xml.replace(
+        "<beats>4</beats><beat-type>4</beat-type>",
+        "<beats>3</beats><beat-type>8</beat-type><beats>2</beats><beat-type>4</beat-type>",
+    );
+    let error = import_musicxml(&composite).err().unwrap();
+    assert!(error.contains("Flute, measure 0") && error.contains("Composite"));
+    let irregular = xml
+        .replace("number=\"1\"", "number=\"2\"")
+        .replace("number=\"0\" implicit=\"yes\"", "number=\"1\"");
+    let irregular = import_musicxml(&irregular).unwrap();
+    assert!(irregular.warnings.iter().any(|warning| warning.contains(
+        "Irregular measure boundaries will change in Carmen (1, first in Flute, measure at position 1)"
+    )));
+    let imported = import_musicxml(xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(score) = run(&imported.source).unwrap() else {
+        panic!("Expected a score")
+    };
+    let (_, movements) = Performance::from_score_with_movements(&score).unwrap();
+    assert_eq!(
+        movements[0].bar_range(2..=2).unwrap(),
+        Fraction::new(1, 4)..Fraction::new(5, 4)
+    );
+    let mut lilypond = Vec::new();
+    LilyPondExporter {}.export(&score, &mut lilypond).unwrap();
+    assert!(String::from_utf8(lilypond)
+        .unwrap()
+        .contains("\\partial 1*1/4"));
+    let mut written = Vec::new();
+    MusicXmlExporter.export(&score, &mut written).unwrap();
+    let written = String::from_utf8(written).unwrap();
+    assert!(written.contains("<measure number=\"0\" implicit=\"yes\">"));
+    assert!(written.contains("<measure number=\"1\">"));
+    assert!(!written.contains("<tie"));
+}
+
+#[test]
+fn musicxml_round_trip_preserves_named_dynamics_on_their_voices() {
+    use carmen_lang::musicxml_import::import_musicxml;
+    let source = include_str!("../../examples/dynamics-study.carmen");
+    let evaluate = |source| match run(source).unwrap() {
+        Value::Score(score) => score,
+        _ => panic!("Expected a score"),
+    };
+    let score = evaluate(source);
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert_eq!(xml.matches("<dynamics>").count(), 8);
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let notes = |source: &_| {
+        Performance::from_score(source)
+            .unwrap()
+            .tracks
+            .into_iter()
+            .map(|track| {
+                track
+                    .notes
+                    .iter()
+                    .map(|note| (note.start, note.end, note.midi, note.velocity))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(notes(&score), notes(&evaluate(&imported.source)));
+}
+
+#[test]
+fn changed_bars_reports_key_and_staff_clef_changes() {
+    let evaluate = |key, clef| {
+        match run(&format!(
+        "score {{ @key_signature \"{key}\"; timeline {{ part \"Lead\" {{ staff 1 {{ 1 c4; @clef \"{clef}\"; 1 d4; }}; }}; }}; }};"
+    )).unwrap() {
+        Value::Score(score) => ScoreAnalysis::from_score(&score).unwrap(),
+        _ => panic!("Expected a score"),
+    }
+    };
+    let ScoreChanges::Bars(changes) = evaluate("C major", "treble")
+        .changed_bars(&evaluate("G major", "bass"))
+        .unwrap()
+    else {
+        panic!("Expected changed bars")
+    };
+    assert_eq!(
+        changes
+            .iter()
+            .map(|change| (change.bar, change.kinds.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            (1, &[ChangeKind::KeySignature][..]),
+            (2, &[ChangeKind::Clef][..])
+        ]
+    );
+}
+
+#[test]
+fn selected_explicit_midi_channel_is_independent_of_full_score_player_budget() {
+    let others = (0..16)
+        .map(|index| {
+            format!("movement \"M{index}\" {{ timeline {{ part \"P{index}\" {{ 1 c4; }}; }}; }};")
+        })
+        .collect::<String>();
+    let Value::Score(score) = run(&format!(
+        "score {{ movement \"Cue\" {{ @tempo 96; @time_signature 3/4; timeline {{ part \"Reeds\" {{ @player \"reeds\"; @channel 6; @midi_program 72; 1/2 g4; 1/4 ~; }}; }}; }}; {others} }};"
+    )).unwrap() else { panic!("Expected a score") };
+    assert!(MidiExporter.export(&score, &mut Vec::new()).is_err());
+    let clip = MidiExporter::clip_player(&score, 0.25, 0.75, "reeds").unwrap();
+    assert_eq!(&clip[8..12], &[0, 0, 0, 1]);
+    let midi = Midi::parse(&clip);
+    assert_eq!(midi.programs, [(Fraction::new(0, 1), 5, 71)]);
+    assert_eq!(midi.notes, [(67, Fraction::new(0, 1), Fraction::new(1, 4))]);
+    assert_eq!(midi.track_ends, [Fraction::new(1, 2)]);
+    assert_eq!(midi.tempos, [(Fraction::new(0, 1), 625_000)]);
+    assert_eq!(midi.meters, [(Fraction::new(0, 1), 3, 4)]);
 }
 
 #[test]

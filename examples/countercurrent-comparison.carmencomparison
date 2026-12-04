@@ -1,0 +1,23 @@
+{
+  "a": {
+    "name": "Original",
+    "source": "let theme = [1/4 g4 p, 1/4 a4, 1/4 c5, 1/4 b4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\nlet pulse = 1/4 [c3, g3, c3, g3];\n\nscore \"Countercurrent\" {\n    @tempo 96;\n    @time_signature 4/4;\n    timeline {\n        part \"Flute\" {\n            @rehearsal \"Opening\";\n            theme; theme; theme; theme;\n            @rehearsal \"Answer\";\n            answer; answer; answer; answer;\n            @rehearsal \"Return\";\n            theme; theme; theme; theme;\n        };\n        part \"Cello\" {\n            @clef \"bass\";\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n        };\n    };\n};\n"
+  },
+  "b": {
+    "name": "Revised",
+    "source": "let theme = [1/4 g4 p, 1/4 a4, 1/4 c5, 1/4 b4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\nlet answer_revision = theme |> with_rhythm([1/16, 7/16, 1/16, 7/16]);\nlet pulse = 1/4 [c3, g3, c3, g3];\n\nscore \"Countercurrent\" {\n    @tempo 96;\n    @time_signature 4/4;\n    timeline {\n        part \"Flute\" {\n            @rehearsal \"Opening\";\n            theme; theme; theme; theme;\n            @rehearsal \"Answer\";\n            answer_revision; answer_revision; answer; answer;\n            @rehearsal \"Return\";\n            theme; theme; theme; theme;\n        };\n        part \"Cello\" {\n            @clef \"bass\";\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n        };\n    };\n};\n"
+  },
+  "draft": "let theme = [1/4 g4 p, 1/4 a4, 1/4 c5, 1/4 b4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\nlet answer_revision = theme |> with_rhythm([1/16, 7/16, 1/16, 7/16]);\nlet pulse = 1/4 [c3, g3, c3, g3];\n\nscore \"Countercurrent\" {\n    @tempo 96;\n    @time_signature 4/4;\n    timeline {\n        part \"Flute\" {\n            @rehearsal \"Opening\";\n            theme; theme; theme; theme;\n            @rehearsal \"Answer\";\n            answer_revision; answer_revision; answer; answer;\n            @rehearsal \"Return\";\n            theme; theme; theme; theme;\n        };\n        part \"Cello\" {\n            @clef \"bass\";\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n        };\n    };\n};\n",
+  "evaluatedDraft": "let theme = [1/4 g4 p, 1/4 a4, 1/4 c5, 1/4 b4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\nlet answer_revision = theme |> with_rhythm([1/16, 7/16, 1/16, 7/16]);\nlet pulse = 1/4 [c3, g3, c3, g3];\n\nscore \"Countercurrent\" {\n    @tempo 96;\n    @time_signature 4/4;\n    timeline {\n        part \"Flute\" {\n            @rehearsal \"Opening\";\n            theme; theme; theme; theme;\n            @rehearsal \"Answer\";\n            answer_revision; answer_revision; answer; answer;\n            @rehearsal \"Return\";\n            theme; theme; theme; theme;\n        };\n        part \"Cello\" {\n            @clef \"bass\";\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n            pulse; pulse; pulse; pulse;\n        };\n    };\n};\n",
+  "scope": {
+    "bars": {
+      "first": 5,
+      "last": 6,
+      "movement": 1,
+      "name": "Countercurrent"
+    },
+    "loop": false,
+    "muted": []
+  },
+  "version": 1
+}

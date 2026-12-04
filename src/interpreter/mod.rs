@@ -409,6 +409,7 @@ impl fmt::Display for Value {
 impl Value {
     fn clone_work(&self) -> usize {
         let children = match self {
+            Self::String(value) => value.len(),
             Self::List(values) | Self::Tuple(values) | Self::Set(values) => {
                 values.iter().map(Self::clone_work).sum()
             }
@@ -602,6 +603,7 @@ impl TryFrom<Value> for MetadataKey {
                 "copyright" => Ok(MetadataKey::Copyright),
                 "tempo" => Ok(MetadataKey::Tempo),
                 "time_signature" => Ok(MetadataKey::TimeSignature),
+                "pickup" => Ok(MetadataKey::Pickup),
                 "key_signature" => Ok(MetadataKey::KeySignature),
                 "clef" => Ok(MetadataKey::Clef),
                 "instrument" => Ok(MetadataKey::Instrument),
@@ -791,6 +793,8 @@ enum EvalExit {
 
 type EvalResult<T> = std::result::Result<T, EvalExit>;
 
+const WORK_LIMIT: usize = 1_000_000;
+
 impl From<CarmenError> for EvalExit {
     fn from(error: CarmenError) -> Self {
         Self::Error(error)
@@ -886,7 +890,7 @@ impl Interpreter {
     /// Executes all statements in sequence and returns the value of the last
     /// expression statement, or the returned value if a return statement is encountered.
     pub fn interpret(&mut self, program: &Program) -> Result<Value> {
-        self.remaining_work = 1_000_000;
+        self.remaining_work = WORK_LIMIT;
         match self.execute_block(&program.statements) {
             Ok(value) => Ok(value),
             Err(EvalExit::Return(value)) => Ok(*value),
@@ -971,25 +975,32 @@ impl Interpreter {
                     if let [Value::String(player), Value::String(section), time, Value::Pitch(from), Value::Pitch(to)] =
                         values.as_slice()
                     {
-                        let offset = match time {
-                            Value::Duration(duration) => Some(duration.fraction),
-                            Value::Number(n) if *n == 0.0 => Some(Fraction::new(0, 1)),
+                        let target = match time {
+                            Value::Duration(duration) => {
+                                Some(PitchTarget::Offset(duration.fraction))
+                            }
+                            Value::Number(n) if *n == 0.0 => {
+                                Some(PitchTarget::Offset(Fraction::new(0, 1)))
+                            }
+                            Value::String(label) if !label.trim().is_empty() => {
+                                Some(PitchTarget::Anchor(label.trim().to_owned()))
+                            }
                             _ => None,
                         };
-                        if let Some(offset) = offset
+                        if let Some(target) = target
                             .filter(|_| !player.trim().is_empty() && !section.trim().is_empty())
                         {
                             return Ok(MetadataValue::PitchOverride(PitchOverride {
                                 player: player.trim().to_owned(),
                                 section: section.trim().to_owned(),
-                                offset,
+                                target,
                                 from: *from,
                                 to: *to,
                             }));
                         }
                     }
                 }
-                Err(ErrorSource::Music("Use @replace_pitch (player, rehearsal label, duration or 0, written pitch, new pitch)".into()).with_span(*span))
+                Err(ErrorSource::Music("Use @replace_pitch (player, rehearsal label, anchor name or offset, written pitch, new pitch)".into()).with_span(*span))
             }
             MetadataKey::Cue => {
                 if let Value::Tuple(values) = value {
@@ -1105,6 +1116,15 @@ impl Interpreter {
                     ErrorSource::Type(format!("Expected number for metadata key '{key}'"))
                         .with_span(*span),
                 ),
+            },
+            MetadataKey::Pickup => match value {
+                Value::Duration(duration) if duration.fraction.numerator > 0 => {
+                    Ok(MetadataValue::Pickup(duration.fraction))
+                }
+                _ => Err(ErrorSource::Music(
+                    "Use @pickup with a positive duration, such as 1/4".into(),
+                )
+                .with_span(*span)),
             },
             MetadataKey::TimeSignature => match value {
                 Value::Tuple(l) if l.len() == 2 => {
@@ -1237,17 +1257,16 @@ impl Interpreter {
     /// Builds a musical voice from a sequence of musical events.
     ///
     /// Calculates timing offsets for each event based on their durations.
-    fn build_voice(events: Vec<Value>) -> Voice {
+    fn build_voice(events: Value, span: Span) -> Result<Voice> {
         let mut voice = Voice::new();
         let mut voice_time_offset = Fraction::new(0, 1);
-        for event_val in events {
-            if let Value::MusicalEvent(mut event) = event_val {
-                event.offset = voice_time_offset;
-                voice_time_offset += event.total_duration();
-                voice.add_event(event);
-            }
-        }
-        voice
+        visit_sequential_events(events, &mut |mut event| {
+            event.offset = voice_time_offset;
+            voice_time_offset = (voice_time_offset + event.total_duration()).checked(span)?;
+            voice.add_event(event);
+            Ok(())
+        })?;
+        Ok(voice)
     }
 
     /// Builds a musical staff from tuple elements representing voices.
@@ -1270,22 +1289,13 @@ impl Interpreter {
     ) -> Result<Vec<Voice>> {
         let mut voices = Vec::with_capacity(elements.len());
         for voice_val in elements {
-            let events_for_voice = match voice_val {
-                Value::List(events) => events,
-                Value::MusicalEvent(event) => match event.content {
-                    EventContent::Sequence(events) => {
-                        events.into_iter().map(Value::MusicalEvent).collect()
-                    }
-                    _ => vec![Value::MusicalEvent(event)],
-                },
-                _ => {
-                    return Err(ErrorSource::Runtime(format!(
-                        "Tuples in a {container} must contain lists or musical events."
-                    ))
-                    .with_span(*span));
-                }
-            };
-            voices.push(Self::build_voice(events_for_voice));
+            if !matches!(voice_val, Value::List(_) | Value::MusicalEvent(_)) {
+                return Err(ErrorSource::Runtime(format!(
+                    "Tuples in a {container} must contain lists or musical events."
+                ))
+                .with_span(*span));
+            }
+            voices.push(Self::build_voice(voice_val, *span)?);
         }
         Ok(voices)
     }
@@ -1309,8 +1319,9 @@ impl Interpreter {
         span: &crate::errors::Span,
     ) -> Result<()> {
         let voices = match value {
-            event @ Value::MusicalEvent(_) => vec![Self::build_voice(vec![event])],
-            Value::List(events) => vec![Self::build_voice(events)],
+            events @ (Value::MusicalEvent(_) | Value::List(_)) => {
+                vec![Self::build_voice(events, *span)?]
+            }
             Value::Tuple(elements) => Self::build_tuple_voices(elements, span, "staff")?,
             Value::ContextChange(change) => {
                 staff.add_context_change(change);
@@ -1346,11 +1357,16 @@ impl Interpreter {
     fn evaluate_expression(&mut self, expression: &SpannedExpression) -> EvalResult<Value> {
         self.charge(1, expression.span)?;
         match &expression.node {
-            Expression::Literal(literal) => Ok(SpannedLiteral {
-                node: literal.clone(),
-                span: expression.span,
+            Expression::Literal(literal) => {
+                if let Literal::String(value) = literal {
+                    self.charge(value.len(), expression.span)?;
+                }
+                Ok(SpannedLiteral {
+                    node: literal.clone(),
+                    span: expression.span,
+                }
+                .try_into()?)
             }
-            .try_into()?),
             Expression::Identifier(name) => {
                 Ok(self.environment.get(name).cloned().ok_or_else(|| {
                     ErrorSource::Runtime(format!("Undefined variable '{name}'"))
@@ -1363,6 +1379,11 @@ impl Interpreter {
                 right,
             } => {
                 let left_val = self.evaluate_expression(left)?;
+                match (operator, &left_val) {
+                    (BinaryOp::And, Value::Boolean(false))
+                    | (BinaryOp::Or, Value::Boolean(true)) => return Ok(left_val),
+                    _ => {}
+                }
                 let right_val = self.evaluate_expression(right)?;
                 Ok(self.evaluate_binary_op(&left_val, operator, &right_val, &expression.span)?)
             }
@@ -1654,6 +1675,7 @@ impl Interpreter {
                     attributes: Vec::new(),
                     offset: Fraction::new(0, 1),
                     source,
+                    anchor: None,
                 };
 
                 if let Some(dyn_expr) = dynamic {
@@ -1715,12 +1737,10 @@ impl Interpreter {
                             }
                             part.add_context_change(change);
                         }
-                        Value::List(items) => {
-                            for item in items {
-                                if let Value::MusicalEvent(event) = item {
-                                    this.append_part_event(&mut part, event, span)?;
-                                }
-                            }
+                        events @ Value::List(_) => {
+                            visit_sequential_events(events, &mut |event| {
+                                this.append_part_event(&mut part, event, span)
+                            })?;
                         }
                         Value::Tuple(elements) => {
                             part.add_staff(Self::build_staff_from_tuple(
@@ -1887,10 +1907,14 @@ impl Interpreter {
                     Ok(Value::Number(a / b))
                 }
             }
+            (Value::Number(_), BinaryOp::Modulo, Value::Number(b)) if *b == 0.0 => {
+                Err(ErrorSource::Runtime("Modulo by zero".into()).with_span(*span))
+            }
             (Value::Number(a), BinaryOp::Modulo, Value::Number(b)) => Ok(Value::Number(a % b)),
 
             // String concatenation
             (Value::String(a), BinaryOp::Add, Value::String(b)) => {
+                self.charge(a.len() + b.len(), *span)?;
                 Ok(Value::String(format!("{a}{b}")))
             }
 
@@ -1902,6 +1926,12 @@ impl Interpreter {
                 Ok(Value::List(result))
             }
             (Value::List(a), BinaryOp::Multiply, Value::Number(n)) => {
+                if *n < 0.0 || n.fract() != 0.0 {
+                    return Err(ErrorSource::Argument(
+                        "List repetition count must be a non-negative integer".into(),
+                    )
+                    .with_span(*span));
+                }
                 let n = *n as usize;
                 if a.is_empty() {
                     return Ok(Value::List(Vec::new()));
@@ -1936,18 +1966,18 @@ impl Interpreter {
 
             // Pitch transposition
             (Value::Pitch(p), BinaryOp::Add, Value::Number(n)) => {
-                Ok(Value::Pitch(p.transpose(*n as i32)))
+                Ok(Value::Pitch(p.transpose(semitone_count(*n, *span)?)))
             }
             (Value::Pitch(p), BinaryOp::Subtract, Value::Number(n)) => {
-                Ok(Value::Pitch(p.transpose(-(*n as i32))))
+                Ok(Value::Pitch(p.transpose(semitone_count(-n, *span)?)))
             }
 
             // Pitch class transposition
             (Value::PitchClass(pc), BinaryOp::Add, Value::Number(n)) => {
-                Ok(Value::PitchClass(pc.transpose(*n as i32)))
+                Ok(Value::PitchClass(pc.transpose(semitone_count(*n, *span)?)))
             }
             (Value::PitchClass(pc), BinaryOp::Subtract, Value::Number(n)) => {
-                Ok(Value::PitchClass(pc.transpose(-(*n as i32))))
+                Ok(Value::PitchClass(pc.transpose(semitone_count(-n, *span)?)))
             }
 
             // Pitch class set transposition
@@ -1959,12 +1989,12 @@ impl Interpreter {
             }
 
             // Pitch class set transposition
-            (Value::PitchClassSet(pcs), BinaryOp::Add, Value::Number(n)) => {
-                Ok(Value::PitchClassSet(pcs.transpose(*n as i32)))
-            }
-            (Value::PitchClassSet(pcs), BinaryOp::Subtract, Value::Number(n)) => {
-                Ok(Value::PitchClassSet(pcs.transpose(-(*n as i32))))
-            }
+            (Value::PitchClassSet(pcs), BinaryOp::Add, Value::Number(n)) => Ok(
+                Value::PitchClassSet(pcs.transpose(semitone_count(*n, *span)?)),
+            ),
+            (Value::PitchClassSet(pcs), BinaryOp::Subtract, Value::Number(n)) => Ok(
+                Value::PitchClassSet(pcs.transpose(semitone_count(-n, *span)?)),
+            ),
 
             // Comparison operations
             (Value::Number(a), BinaryOp::Equal, Value::Number(b)) => Ok(Value::Boolean(a == b)),
@@ -2034,6 +2064,13 @@ impl Interpreter {
     ) -> EvalResult<Value> {
         match function {
             Value::Function { params, body, .. } => {
+                if !kwargs.is_empty() {
+                    return Err(ErrorSource::Argument(
+                        "User-defined functions take positional arguments".into(),
+                    )
+                    .with_span(*span)
+                    .into());
+                }
                 if args.len() != params.len() {
                     return Err(ErrorSource::Runtime(format!(
                         "Expected {} arguments, got {}",
@@ -2061,17 +2098,38 @@ impl Interpreter {
                     result => result,
                 }
             }
-            Value::BuiltinFunction(name) => Ok(call_builtin_function(
-                name,
-                args,
-                kwargs,
-                span,
-                &self.environment.builtins,
-            )?),
+            Value::BuiltinFunction(name) => {
+                let value = self.environment.builtins.call(name, args, kwargs, span)?;
+                self.charge(value.clone_work(), *span)?;
+                Ok(value)
+            }
             _ => Err(ErrorSource::Runtime("Not a function".into())
                 .with_span(*span)
                 .into()),
         }
+    }
+}
+
+fn semitone_count(number: f64, span: Span) -> Result<i32> {
+    if number.fract() != 0.0 || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&number) {
+        return Err(
+            ErrorSource::Argument("Transposition must be a signed 32-bit integer".into())
+                .with_span(span),
+        );
+    }
+    Ok(number as i32)
+}
+
+fn visit_sequential_events(
+    value: Value,
+    visit: &mut impl FnMut(MusicalEvent) -> Result<()>,
+) -> Result<()> {
+    match value {
+        Value::MusicalEvent(event) => visit(event),
+        Value::List(items) => items
+            .into_iter()
+            .try_for_each(|item| visit_sequential_events(item, visit)),
+        _ => Ok(()),
     }
 }
 
@@ -2106,6 +2164,14 @@ fn visit_note_occurrences(value: &mut Value, span: Span) {
 /// Updates the `last_octave` tracker based on pitches encountered,
 /// and converts pitch classes to pitches when an octave is available.
 fn process_value_octaves(value: &mut Value, last_octave: &mut Option<i8>) {
+    fn last_event_octave(event: &MusicalEvent) -> Option<i8> {
+        match &event.content {
+            EventContent::Note(pitch) => Some(pitch.octave),
+            EventContent::Chord(chord) => chord.pitches.last().map(|pitch| pitch.octave),
+            EventContent::Sequence(events) => events.iter().rev().find_map(last_event_octave),
+            EventContent::Rest => None,
+        }
+    }
     match value {
         Value::Pitch(p) => {
             *last_octave = Some(p.octave);
@@ -2124,34 +2190,15 @@ fn process_value_octaves(value: &mut Value, last_octave: &mut Option<i8>) {
             }
         }
         Value::MusicalEvent(event) => {
-            // Update current_time_offset based on the event's duration
-            *last_octave = match &event.content {
-                EventContent::Note(p) => Some(p.octave),
-                EventContent::Chord(c) => c.pitches.last().map(|p| p.octave),
-                EventContent::Sequence(events) => events.last().and_then(|e| match &e.content {
-                    EventContent::Note(p) => Some(p.octave),
-                    EventContent::Chord(c) => c.pitches.last().map(|p| p.octave),
-                    _ => None,
-                }),
-                _ => None,
-            };
+            *last_octave = last_event_octave(event).or(*last_octave);
         }
-        Value::ContextChange(_) => {
-            // Context changes don't affect octave propagation
+        Value::Chord(chord) => {
+            *last_octave = chord
+                .pitches
+                .last()
+                .map(|pitch| pitch.octave)
+                .or(*last_octave);
         }
         _ => {}
     }
-}
-
-/// Calls a builtin function through the registry.
-///
-/// This is a convenience wrapper around the registry's call method.
-fn call_builtin_function(
-    name: &str,
-    args: &[Value],
-    kwargs: &[(String, Value)],
-    span: &crate::errors::Span,
-    registry: &BuiltinRegistry,
-) -> Result<Value> {
-    registry.call(name, args, kwargs, span)
 }

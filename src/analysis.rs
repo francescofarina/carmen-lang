@@ -3,8 +3,12 @@
 use crate::common::fraction::Fraction;
 use crate::common::utils::gcd;
 use crate::core::{
-    context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
-    Attribute, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent, Score,
+    context::{
+        measures, rehearsal_marks, timeline_pickup, timeline_settings, Measure, MeterMap,
+        StaffNotation,
+    },
+    Attribute, Clef, Dynamic, EventContent, KeySignature, MetadataKey, MetadataValue, MusicalEvent,
+    Score,
 };
 use crate::cue_sheet::csv_text;
 use crate::errors::{Position, Result, Span};
@@ -45,6 +49,7 @@ pub struct VoiceAnalysis {
     /// Distinct attacks, in whole notes. A chord has one attack.
     pub attacks: BTreeSet<Fraction>,
     events: Vec<WrittenEvent>,
+    notation: StaffNotation,
 }
 
 #[derive(PartialEq)]
@@ -60,6 +65,7 @@ pub struct ScoreAnalysis {
     pub length: Fraction,
     movement_names: Vec<String>,
     meters: MeterMap,
+    pickups: Vec<Option<Fraction>>,
     form: Vec<FormSection>,
 }
 
@@ -113,6 +119,21 @@ pub enum ChangeKind {
     Pitch,
     Spelling,
     Markings,
+    KeySignature,
+    Clef,
+}
+
+impl ChangeKind {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Rhythm => "rhythm",
+            Self::Pitch => "pitch",
+            Self::Spelling => "spelling",
+            Self::Markings => "markings",
+            Self::KeySignature => "key signature",
+            Self::Clef => "clef",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,13 +194,7 @@ pub fn changed_bars_csv(changes: &[BarChange], movement: Option<&str>) -> String
         let staff = address
             .staff
             .map_or_else(String::new, |staff| staff.to_string());
-        for kind in &change.kinds {
-            let kind = match kind {
-                ChangeKind::Rhythm => "rhythm",
-                ChangeKind::Pitch => "pitch",
-                ChangeKind::Spelling => "spelling",
-                ChangeKind::Markings => "markings",
-            };
+        for kind in change.kinds.iter().map(|kind| kind.label()) {
             write!(
                 output,
                 "{movement},{},{},{part},{staff},{},{},{},{kind}\r\n",
@@ -206,6 +221,7 @@ impl ScoreAnalysis {
             length: ZERO,
             movement_names: Vec::new(),
             meters: BTreeMap::new(),
+            pickups: Vec::new(),
             form: Vec::new(),
         };
         for (timeline, movement) in score.timelines() {
@@ -263,6 +279,9 @@ impl ScoreAnalysis {
                 }
             })?;
             meters.entry(ZERO).or_insert((4, 4));
+            analysis
+                .pickups
+                .push(timeline_pickup(timeline, &context, &meters)?);
             for (at, meter) in meters {
                 if meter.0 == 0 || meter.1 == 0 {
                     return Err(invalid("Invalid analysis meter"));
@@ -276,7 +295,16 @@ impl ScoreAnalysis {
                     .clone()
                     .or_else(|| part.instrument.clone())
                     .unwrap_or_else(|| format!("Part {}", index + 1));
-                let mut add = |staff, voice, events: &[MusicalEvent]| -> Result<()> {
+                let parent = context.iter().map(|change| (change, ZERO)).chain(
+                    part.context_changes
+                        .iter()
+                        .map(|change| (change, part.offset)),
+                );
+                let mut add = |staff,
+                               voice,
+                               events: &[MusicalEvent],
+                               mut notation: StaffNotation|
+                 -> Result<()> {
                     let address = VoiceAddress {
                         movement: movement_index,
                         part: index,
@@ -294,19 +322,38 @@ impl ScoreAnalysis {
                         .filter(|event| !event.pitches.is_empty())
                         .map(|event| event.time.start)
                         .collect();
+                    notation.clefs.entry(ZERO).or_insert(Clef::Treble);
+                    notation.keys.entry(ZERO).or_insert(KeySignature::Major(0));
                     analysis.voices.push(VoiceAnalysis {
                         address,
                         attacks,
                         events: written,
+                        notation,
                     });
                     Ok(())
                 };
                 if !part.events.is_empty() || part.staves.is_empty() {
-                    add(None, 0, &part.events)?;
+                    add(
+                        None,
+                        0,
+                        &part.events,
+                        StaffNotation::from_context(parent.clone())?,
+                    )?;
                 }
                 for staff in &part.staves {
                     for (voice, content) in staff.voices.iter().enumerate() {
-                        add(Some(staff.number), voice, &content.events)?;
+                        let context = parent.clone().chain(
+                            staff
+                                .context_changes
+                                .iter()
+                                .map(|change| (change, part.offset)),
+                        );
+                        add(
+                            Some(staff.number),
+                            voice,
+                            &content.events,
+                            StaffNotation::from_context(context)?,
+                        )?;
                     }
                 }
             }
@@ -516,6 +563,9 @@ impl ScoreAnalysis {
         {
             return Ok(ScoreChanges::StructureMismatch);
         }
+        if self.pickups != other.pickups {
+            return Ok(ScoreChanges::MeterMismatch(ZERO));
+        }
         if self.meters != other.meters {
             let at = self
                 .meters
@@ -530,6 +580,7 @@ impl ScoreAnalysis {
         let bars = measures(
             self.length.max(other.length),
             &self.meters,
+            self.pickups[0],
             "Analysis is limited to 10,000 bars",
         )?;
         if bars
@@ -543,22 +594,66 @@ impl ScoreAnalysis {
             let before = by_bar(a, &bars);
             let after = by_bar(b, &bars);
             let keys: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+            let mut kinds_by_bar = BTreeMap::new();
             for bar in keys {
                 let first = before.get(&bar).map_or(&[][..], Vec::as_slice);
                 let second = after.get(&bar).map_or(&[][..], Vec::as_slice);
-                let kinds = change_kinds(first, second);
-                if !kinds.is_empty() {
-                    changes.push(BarChange {
-                        voice: a.address.clone(),
-                        bar: bar + 1,
-                        range: bars[bar].start..bars[bar].end,
-                        kinds,
-                    });
-                }
+                kinds_by_bar.insert(bar, change_kinds(first, second));
             }
+            if a.address.voice == 0 {
+                compare_notation(
+                    &a.notation.keys,
+                    &b.notation.keys,
+                    &bars,
+                    ChangeKind::KeySignature,
+                    &mut kinds_by_bar,
+                );
+                compare_notation(
+                    &a.notation.clefs,
+                    &b.notation.clefs,
+                    &bars,
+                    ChangeKind::Clef,
+                    &mut kinds_by_bar,
+                );
+            }
+            changes.extend(kinds_by_bar.into_iter().filter_map(|(bar, kinds)| {
+                (!kinds.is_empty()).then(|| BarChange {
+                    voice: a.address.clone(),
+                    bar: bar + 1,
+                    range: bars[bar].start..bars[bar].end,
+                    kinds,
+                })
+            }));
         }
         changes.sort_by_key(|change| change.bar);
         Ok(ScoreChanges::Bars(changes))
+    }
+}
+
+fn compare_notation<T: PartialEq>(
+    first: &BTreeMap<Fraction, T>,
+    second: &BTreeMap<Fraction, T>,
+    bars: &[Measure],
+    kind: ChangeKind,
+    changes: &mut BTreeMap<usize, Vec<ChangeKind>>,
+) {
+    let times: BTreeSet<_> = first.keys().chain(second.keys()).copied().collect();
+    let mut previous = (None, None);
+    for at in times {
+        let effective = (
+            first.range(..=at).next_back().map(|(_, v)| v),
+            second.range(..=at).next_back().map(|(_, v)| v),
+        );
+        if effective.0 != effective.1 && effective != previous {
+            let bar = bars.partition_point(|range| range.end <= at);
+            if bar < bars.len() {
+                let kinds = changes.entry(bar).or_default();
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+        }
+        previous = effective;
     }
 }
 
@@ -574,7 +669,7 @@ fn collect(
                 let index = written.len();
                 collect(inner, start, written)?;
                 if let Some(first) = written.get_mut(index) {
-                    first.dynamic = event.dynamic.or(first.dynamic);
+                    first.dynamic = first.dynamic.or(event.dynamic);
                     first.attributes.extend(&event.attributes);
                     normalize_attributes(&mut first.attributes);
                 }

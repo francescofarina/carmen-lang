@@ -5,6 +5,7 @@ use crate::lexer::TokenType;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const MAX_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
@@ -76,7 +77,7 @@ impl ProjectSource {
     /// # Errors
     /// Reports I/O, invalid include syntax, cycles and dependencies outside the entry folder.
     pub fn load(entry: &Path) -> Result<Self, ProjectError> {
-        let source = fs::read_to_string(entry)
+        let source = read_source(entry, MAX_EXPANDED_BYTES)
             .map_err(|error| problem(entry, start(), error.to_string()))?;
         Self::expand(entry, source)
     }
@@ -99,6 +100,13 @@ impl ProjectSource {
         source: String,
         drafts: &HashMap<PathBuf, String>,
     ) -> Result<Self, ProjectError> {
+        if source.len() > MAX_EXPANDED_BYTES {
+            return Err(problem(
+                entry,
+                start(),
+                "Project source exceeds 16 MiB".into(),
+            ));
+        }
         if !source.contains("include") {
             let mut project = Self::entry(entry, source);
             project.source = project.files[0].text.clone();
@@ -190,6 +198,7 @@ struct Loader<'a> {
     files: HashMap<PathBuf, usize>,
     drafts: &'a HashMap<PathBuf, String>,
     loaded_bytes: usize,
+    remaining_expansion: usize,
     expanded: ProjectSource,
 }
 
@@ -200,6 +209,13 @@ impl<'a> Loader<'a> {
         drafts: &'a HashMap<PathBuf, String>,
     ) -> Result<Self, ProjectError> {
         let loaded_bytes = source.len();
+        if loaded_bytes > MAX_EXPANDED_BYTES {
+            return Err(problem(
+                entry,
+                start(),
+                "Project source exceeds 16 MiB".into(),
+            ));
+        }
         let parent = entry
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
@@ -217,6 +233,7 @@ impl<'a> Loader<'a> {
             files: HashMap::from([(identity, 0)]),
             drafts,
             loaded_bytes,
+            remaining_expansion: MAX_EXPANDED_BYTES,
             expanded: ProjectSource::entry(entry, source),
         })
     }
@@ -250,9 +267,21 @@ impl<'a> Loader<'a> {
     }
 
     fn file(&mut self, index: usize) -> Result<(), ProjectError> {
+        let file = &self.expanded.files[index];
+        // Include-only files still take work even when they produce no expanded text.
+        self.remaining_expansion = self
+            .remaining_expansion
+            .checked_sub(file.text.len())
+            .ok_or_else(|| {
+                problem(
+                    &file.path,
+                    start(),
+                    "Expanded project exceeds 16 MiB".into(),
+                )
+            })?;
         self.active.push(index);
-        let text = self.expanded.files[index].text.clone();
-        let path = self.expanded.files[index].path.clone();
+        let text = file.text.clone();
+        let path = file.path.clone();
         let includes = directives(&path, &text)?;
         let mut utf16_start = 0;
         for (line_index, line) in text.split_inclusive('\n').enumerate() {
@@ -347,18 +376,19 @@ impl<'a> Loader<'a> {
             return Err(problem(from, span, "Include a regular source file".into()));
         }
         let exceeds_limit = || problem(from, span, "Project source exceeds 16 MiB".into());
+        let remaining = MAX_EXPANDED_BYTES - self.loaded_bytes;
         let text = if let Some(draft) = self.drafts.get(&path) {
-            draft.clone()
-        } else {
-            if metadata.len() > MAX_EXPANDED_BYTES.saturating_sub(self.loaded_bytes) as u64 {
+            if draft.len() > remaining {
                 return Err(exceeds_limit());
             }
-            fs::read_to_string(&path).map_err(unreadable)?
+            draft.clone()
+        } else {
+            if metadata.len() > remaining as u64 {
+                return Err(exceeds_limit());
+            }
+            read_source(&path, remaining).map_err(unreadable)?
         };
         self.loaded_bytes += text.len();
-        if self.loaded_bytes > MAX_EXPANDED_BYTES {
-            return Err(exceeds_limit());
-        }
         let index = self.expanded.files.len();
         self.expanded.files.push(SourceFile {
             path: path.clone(),
@@ -427,6 +457,20 @@ fn start() -> Span {
     Span::single(Position::start())
 }
 
+fn read_source(path: &Path, limit: usize) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Project source exceeds 16 MiB",
+        ));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 fn problem(path: &Path, span: Span, message: String) -> ProjectError {
     ProjectError {
         path: path.into(),
@@ -437,6 +481,30 @@ fn problem(path: &Path, span: Span, message: String) -> ProjectError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expansion_counts_each_visit_to_include_only_source() {
+        let entry =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/return-project/Return.carmen");
+        let sections = entry
+            .with_file_name("Material")
+            .join("Sections.carmen")
+            .canonicalize()
+            .unwrap();
+        let nested = "include \"Phrases.carmen\";".to_owned();
+        let source = "include \"Material/Sections.carmen\";\n".repeat(2);
+        let drafts = HashMap::from([
+            (sections.clone(), nested.clone()),
+            (sections.with_file_name("Phrases.carmen"), String::new()),
+        ]);
+        let budget = source.len() + nested.len();
+        let mut loader = Loader::new(&entry, source, &drafts).unwrap();
+        loader.remaining_expansion = budget;
+        let error = loader.file(0).unwrap_err();
+        assert_eq!(error.path, sections);
+        assert!(error.to_string().contains("Expanded project exceeds"));
+        assert!(loader.expanded.source.is_empty());
+    }
 
     #[test]
     fn outline_keeps_nested_links_and_reports_missing_and_cyclic_sources() {
@@ -511,6 +579,15 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("outside the entry folder"));
+        fs::File::create(&entry)
+            .unwrap()
+            .set_len(MAX_EXPANDED_BYTES as u64 + 1)
+            .unwrap();
+        assert!(ProjectSource::load(&entry)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Project source exceeds 16 MiB"));
         fs::remove_file(outside).unwrap();
         fs::remove_dir_all(folder).unwrap();
     }
