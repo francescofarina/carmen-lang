@@ -5,12 +5,14 @@
 //! set theory analysis, transposition, inversion, and other music-theoretical
 //! computations.
 
-use super::Value;
+use super::{semitone_count, Value};
 use crate::core::traits::{Invert as CoreInvert, Transpose as CoreTranspose};
 use crate::core::*;
 use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
+
+mod sequence;
 
 /// Trait defining the interface for builtin functions.
 ///
@@ -48,8 +50,9 @@ impl BuiltinFunction for PitchInterval {
     }
 
     fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        check_interval_pair(args, *span)?;
         let (p1, p2) = extract_two!(args, span, Pitch);
-        let ordered = extract_kwarg(kwargs, "ordered", false);
+        let ordered = ordered_argument(kwargs, *span)?;
         let interval = crate::core::pitch_interval(&p1, &p2, ordered);
         Ok(Value::Number(interval as f64))
     }
@@ -68,10 +71,37 @@ impl BuiltinFunction for PitchClassInterval {
     }
 
     fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        check_interval_pair(args, *span)?;
         let (pc1, pc2) = extract_two!(args, span, PitchClass);
-        let ordered = extract_kwarg(kwargs, "ordered", false);
+        let ordered = ordered_argument(kwargs, *span)?;
         let interval = crate::core::pitch_class_interval(&pc1, &pc2, ordered);
         Ok(Value::Number(interval as f64))
+    }
+}
+
+fn check_interval_pair(args: &[Value], span: Span) -> Result<()> {
+    let count = match args {
+        [Value::Tuple(values)] => values.len(),
+        [Value::Chord(chord)] => chord.pitches.len(),
+        args => args.len(),
+    };
+    if count != 2 {
+        return Err(
+            ErrorSource::Argument("Expected exactly two pitches or pitch classes".into())
+                .with_span(span),
+        );
+    }
+    Ok(())
+}
+
+fn ordered_argument(kwargs: &[(String, Value)], span: Span) -> Result<bool> {
+    match kwargs {
+        [] => Ok(false),
+        [(name, Value::Boolean(ordered))] if name == "ordered" => Ok(*ordered),
+        _ => Err(
+            ErrorSource::Argument("Expected a single boolean 'ordered' argument".into())
+                .with_span(span),
+        ),
     }
 }
 
@@ -89,44 +119,38 @@ impl BuiltinFunction for Transpose {
         "transpose"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
-        let values = extract_mixed_args(args, span)?;
-
-        if values.len() < 2 {
-            return Err(
-                ErrorSource::Argument("transpose requires 2 arguments".to_string())
-                    .with_span(*span),
-            );
-        }
-
-        let semitones = match <Value as ValueExtractor<f64>>::extract(&values[1]) {
-            Some(n) => n as i32,
-            None => {
-                return Err(
-                    ErrorSource::Argument("Second argument must be a number".to_string())
-                        .with_span(*span),
-                )
-            }
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let args = match args {
+            [Value::Tuple(values)] => values.as_slice(),
+            args => args,
         };
+        let ([object, Value::Number(semitones)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "transpose needs a musical object and a signed 32-bit integer".into(),
+            )
+            .with_span(*span));
+        };
+        transpose_value(object, semitone_count(*semitones, *span)?, *span)
+    }
+}
 
-        match &values[0] {
-            Value::Pitch(p) => Ok(Value::Pitch(p.transpose(semitones))),
-            Value::PitchClass(pc) => Ok(Value::PitchClass(pc.transpose(semitones))),
-            Value::PitchClassSet(pcs) => Ok(Value::PitchClassSet(pcs.transpose(semitones))),
-            Value::Chord(chord) => Ok(Value::Chord(chord.transpose(semitones))),
-            Value::MusicalEvent(event) => Ok(Value::MusicalEvent(
-                event.transposed(semitones, Some(*span)),
-            )),
-            Value::Rest => Ok(Value::Rest),
-            Value::List(events) => {
-                let transposed: Result<Vec<Value>> = events
-                    .iter()
-                    .map(|event| self.call(&[event.clone(), values[1].clone()], &[], span))
-                    .collect();
-                Ok(Value::List(transposed?))
-            }
-            _ => Err(ErrorSource::Type("Cannot transpose this type".to_string()).with_span(*span)),
+fn transpose_value(object: &Value, semitones: i32, span: Span) -> Result<Value> {
+    match object {
+        Value::Pitch(p) => Ok(Value::Pitch(p.transpose(semitones))),
+        Value::PitchClass(pc) => Ok(Value::PitchClass(pc.transpose(semitones))),
+        Value::PitchClassSet(pcs) => Ok(Value::PitchClassSet(pcs.transpose(semitones))),
+        Value::Chord(chord) => Ok(Value::Chord(chord.transpose(semitones))),
+        Value::MusicalEvent(event) => {
+            Ok(Value::MusicalEvent(event.transposed(semitones, Some(span))))
         }
+        Value::Rest => Ok(Value::Rest),
+        Value::List(events) => {
+            let events = events
+                .iter()
+                .map(|event| transpose_value(event, semitones, span));
+            Ok(Value::List(events.collect::<Result<_>>()?))
+        }
+        _ => Err(ErrorSource::Type("Cannot transpose this type".into()).with_span(span)),
     }
 }
 
@@ -144,44 +168,49 @@ impl BuiltinFunction for ShufflePitches {
             )
             .with_span(*span));
         };
-        if !seed.is_finite()
-            || seed.fract() != 0.0
-            || !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(seed)
-        {
-            return Err(ErrorSource::Argument(
-                "shuffle_pitches seed must be a signed 32-bit integer".into(),
-            )
-            .with_span(*span));
-        }
+        let mut state = seed_state(*seed, *span)?;
         let mut output = phrase.clone();
         let slots = phrase_pitch_slots(&mut output, self.name(), *span)?;
         let mut pitches: Vec<_> = slots
             .iter()
             .map(|(content, source)| ((*content).clone(), source.as_deref().copied()))
             .collect();
-        let mut state = u64::from(*seed as i32 as u32);
         for i in (1..pitches.len()).rev() {
-            let bound = (i + 1) as u64;
-            let threshold = bound.wrapping_neg() % bound;
-            let choice = loop {
-                let word = shuffle_word(&mut state);
-                if word >= threshold {
-                    break (word % bound) as usize;
-                }
-            };
+            let choice = sample_below(&mut state, (i + 1) as u64) as usize;
             pitches.swap(i, choice);
         }
         for ((slot, origin), (pitch, source)) in slots.into_iter().zip(pitches) {
             *slot = pitch;
-            *origin = source.map(|source| {
-                Box::new(NoteSource {
-                    transformation: Some(*span),
-                    occurrence: None,
-                    ..source
-                })
-            });
+            *origin = source.map(Box::new);
+            mark_transformed(origin, *span);
         }
         Ok(output)
+    }
+}
+
+/// Identifies a specific written occurrence for a pitch correction.
+struct Anchor;
+impl BuiltinFunction for Anchor {
+    fn name(&self) -> &'static str {
+        "anchor"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        if let ([Value::MusicalEvent(event), Value::String(label)], []) = (args, kwargs) {
+            if matches!(
+                event.content,
+                EventContent::Note(_) | EventContent::Chord(_)
+            ) && !label.trim().is_empty()
+            {
+                let mut event = event.clone();
+                event.anchor = Some(label.trim().into());
+                return Ok(Value::MusicalEvent(event));
+            }
+        }
+        Err(ErrorSource::Argument(
+            "anchor needs one timed note or chord and a nonempty name".into(),
+        )
+        .with_span(*span))
     }
 }
 
@@ -223,10 +252,7 @@ impl BuiltinFunction for WithPitches {
                     .with_span(*span));
                 }
             };
-            if let Some(source) = source {
-                source.transformation = Some(*span);
-                source.occurrence = None;
-            }
+            mark_transformed(source, *span);
         }
         Ok(output)
     }
@@ -247,16 +273,29 @@ fn phrase_pitch_slots<'a>(
     name: &str,
     span: Span,
 ) -> Result<Vec<PitchSlot<'a>>> {
-    let mut slots = Vec::new();
-    for value in timed_values(phrase, name, span)? {
-        let Value::MusicalEvent(event) = value else {
-            return Err(
-                ErrorSource::Type(format!("{name} needs a list of timed musical events"))
-                    .with_span(span),
-            );
-        };
-        pitch_slots(event, &mut slots);
+    fn collect<'a>(
+        value: &'a mut Value,
+        slots: &mut Vec<PitchSlot<'a>>,
+        name: &str,
+        span: Span,
+    ) -> Result<()> {
+        match value {
+            Value::MusicalEvent(event) => pitch_slots(event, slots),
+            Value::List(items) => {
+                for item in items {
+                    collect(item, slots, name, span)?;
+                }
+            }
+            _ => {
+                return Err(
+                    ErrorSource::Type(format!("{name} needs a timed phrase")).with_span(span)
+                )
+            }
+        }
+        Ok(())
     }
+    let mut slots = Vec::new();
+    collect(phrase, &mut slots, name, span)?;
     Ok(slots)
 }
 
@@ -433,6 +472,28 @@ fn pitch_slots<'a>(event: &'a mut MusicalEvent, slots: &mut Vec<PitchSlot<'a>>) 
     }
 }
 
+fn mark_transformed(source: &mut Option<Box<NoteSource>>, span: Span) {
+    if let Some(source) = source {
+        source.transformation = Some(span);
+        source.occurrence = None;
+    }
+}
+
+fn seed_state(seed: f64, span: Span) -> Result<u64> {
+    let seed = sequence::integer(seed, "Seed", span)?;
+    Ok(u64::from(seed as u32))
+}
+
+fn sample_below(state: &mut u64, bound: u64) -> u64 {
+    let threshold = bound.wrapping_neg() % bound;
+    loop {
+        let word = shuffle_word(state);
+        if word >= threshold {
+            return word % bound;
+        }
+    }
+}
+
 // SplitMix64 with an explicit word size keeps saved scores reproducible.
 fn shuffle_word(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e3779b97f4a7c15);
@@ -455,13 +516,14 @@ impl BuiltinFunction for Invert {
         "invert"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
         let values = extract_mixed_args(args, span)?;
 
-        if values.len() < 2 {
-            return Err(
-                ErrorSource::Argument("invert requires 2 arguments".to_string()).with_span(*span),
-            );
+        if values.len() != 2 || !kwargs.is_empty() {
+            return Err(ErrorSource::Argument(
+                "invert requires 2 positional arguments".to_string(),
+            )
+            .with_span(*span));
         }
 
         // Try to extract axis as PitchClass first, then as Pitch
@@ -483,14 +545,19 @@ impl BuiltinFunction for Invert {
                 Value::PitchClass(pc) => Ok(Value::PitchClass(pc.invert(&axis_pc))),
                 Value::PitchClassSet(pcs) => Ok(Value::PitchClassSet(pcs.invert(&axis_pc))),
                 Value::Pitch(p) => Ok(Value::Pitch(p.invert(&axis_pc))),
-                _ => Err(ErrorSource::Type("Cannot invert this type".to_string()).with_span(*span)),
+                phrase => invert_phrase(phrase, &axis_pc, *span),
             }
         } else if let Some(axis_pitch) = <Value as ValueExtractor<Pitch>>::extract(&values[1]) {
             // Pitch inversion around specific pitch axis
             match &values[0] {
                 Value::Pitch(p) => Ok(Value::Pitch(p.invert(&axis_pitch))),
+                phrase @ (Value::Chord(_)
+                | Value::List(_)
+                | Value::MusicalEvent(_)
+                | Value::Rest) => invert_phrase(phrase, &axis_pitch, *span),
                 _ => Err(ErrorSource::Type(
-                    "When using a pitch as axis, can only invert pitches".to_string(),
+                    "When using a pitch as axis, can only invert pitches, chords, or timed phrases"
+                        .to_string(),
                 )
                 .with_span(*span)),
             }
@@ -500,6 +567,57 @@ impl BuiltinFunction for Invert {
                     .with_span(*span),
             )
         }
+    }
+}
+
+fn invert_phrase<A>(phrase: &Value, axis: &A, span: Span) -> Result<Value>
+where
+    Pitch: CoreInvert<A>,
+    Chord: CoreInvert<A>,
+{
+    if let Value::Chord(chord) = phrase {
+        return Ok(Value::Chord(chord.invert(axis)));
+    }
+    if matches!(phrase, Value::Rest) {
+        return Ok(Value::Rest);
+    }
+    let mut output = phrase.clone();
+    for (pitch, source) in phrase_pitch_slots(&mut output, "invert", span)? {
+        *pitch = match pitch {
+            EventContent::Note(note) => EventContent::Note(note.invert(axis)),
+            EventContent::Chord(chord) => EventContent::Chord(chord.invert(axis)),
+            _ => unreachable!("pitch slots contain only notes and chords"),
+        };
+        mark_transformed(source, span);
+    }
+    Ok(output)
+}
+
+fn pitch_class_set_argument(
+    args: &[Value],
+    kwargs: &[(String, Value)],
+    span: Span,
+) -> Result<PitchClassSet> {
+    let ([set], []) = (args, kwargs) else {
+        return Err(
+            ErrorSource::Argument("Expected one pitch-class set argument".into()).with_span(span),
+        );
+    };
+    match set {
+        Value::PitchClassSet(set) => Ok(set.clone()),
+        Value::Set(values) => {
+            let classes = values.iter().map(ValueExtractor::<PitchClass>::extract);
+            classes
+                .collect::<Option<Vec<_>>>()
+                .map(PitchClassSet::new)
+                .ok_or_else(|| {
+                    ErrorSource::Type(
+                        "A pitch-class set needs pitch classes or integers from 0 to 11".into(),
+                    )
+                    .with_span(span)
+                })
+        }
+        _ => Err(ErrorSource::Type("Expected a pitch-class set".into()).with_span(span)),
     }
 }
 
@@ -516,36 +634,9 @@ impl BuiltinFunction for NormalForm {
         "normal_form"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
-        if args.len() != 1 {
-            return Err(
-                ErrorSource::Argument("normal_form requires 1 argument".to_string())
-                    .with_span(*span),
-            );
-        }
-
-        match &args[0] {
-            Value::PitchClassSet(pcs) => {
-                let normal = pcs.normal_form();
-                Ok(Value::PitchClassSet(normal))
-            }
-            Value::Set(values) => {
-                // Convert set of numbers to pitch class set
-                let mut classes = Vec::new();
-                for val in values {
-                    if let Value::PitchClass(n) = val {
-                        classes.push(*n);
-                    }
-                }
-                let pcs = PitchClassSet::new(classes);
-                let normal = pcs.normal_form();
-                Ok(Value::PitchClassSet(normal))
-            }
-            _ => Err(
-                ErrorSource::Type("normal_form requires a pitch class set".to_string())
-                    .with_span(*span),
-            ),
-        }
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let set = pitch_class_set_argument(args, kwargs, *span)?;
+        Ok(Value::PitchClassSet(set.normal_form()))
     }
 }
 
@@ -562,39 +653,9 @@ impl BuiltinFunction for PrimeForm {
         "prime_form"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
-        if args.len() != 1 {
-            return Err(
-                ErrorSource::Argument("prime_form requires 1 argument".to_string())
-                    .with_span(*span),
-            );
-        }
-
-        match &args[0] {
-            Value::PitchClassSet(pcs) => {
-                let prime = pcs.prime_form();
-                Ok(Value::PitchClassSet(prime))
-            }
-            Value::Set(values) => {
-                let mut classes = Vec::new();
-                for val in values {
-                    match val {
-                        Value::PitchClass(pc) => classes.push(*pc),
-                        Value::Number(n) if *n >= 0.0 && *n <= 11.0 && n.fract() == 0.0 => {
-                            classes.push(PitchClass::new(*n as u8));
-                        }
-                        _ => {}
-                    }
-                }
-                let pcs = PitchClassSet::new(classes);
-                let prime = pcs.prime_form();
-                Ok(Value::PitchClassSet(prime))
-            }
-            _ => Err(
-                ErrorSource::Type("prime_form requires a pitch class set".to_string())
-                    .with_span(*span),
-            ),
-        }
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let set = pitch_class_set_argument(args, kwargs, *span)?;
+        Ok(Value::PitchClassSet(set.prime_form()))
     }
 }
 
@@ -614,25 +675,13 @@ impl BuiltinFunction for IntervalClassVector {
         "interval_class_vector"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
-        if args.len() != 1 {
-            return Err(ErrorSource::Argument(
-                "interval_class_vector requires 1 argument".to_string(),
-            )
-            .with_span(*span));
-        }
-
-        match &args[0] {
-            Value::PitchClassSet(pcs) => {
-                let icv = pcs.interval_class_vector();
-                let values: Vec<Value> = icv.into_iter().map(|n| Value::Number(n as f64)).collect();
-                Ok(Value::List(values))
-            }
-            _ => Err(ErrorSource::Type(
-                "interval_class_vector requires a pitch class set".to_string(),
-            )
-            .with_span(*span)),
-        }
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let set = pitch_class_set_argument(args, kwargs, *span)?;
+        let counts = set
+            .interval_class_vector()
+            .into_iter()
+            .map(|n| Value::Number(f64::from(n)));
+        Ok(Value::List(counts.collect()))
     }
 }
 
@@ -652,40 +701,14 @@ impl BuiltinFunction for SetClass {
         "set_class"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
-        if args.len() != 1 {
-            return Err(
-                ErrorSource::Argument("set_class requires 1 argument".to_string()).with_span(*span),
-            );
-        }
-
-        match &args[0] {
-            Value::PitchClassSet(pcs) => {
-                let set_class = pcs.set_class();
-                let values: Vec<Value> = set_class.into_iter().map(Value::PitchClassSet).collect();
-                Ok(Value::List(values))
-            }
-            Value::Set(values) => {
-                let mut classes = Vec::new();
-                for val in values {
-                    match val {
-                        Value::PitchClass(pc) => classes.push(*pc),
-                        Value::Number(n) if *n >= 0.0 && *n <= 11.0 && n.fract() == 0.0 => {
-                            classes.push(PitchClass::new(*n as u8));
-                        }
-                        _ => {}
-                    }
-                }
-                let pcs = PitchClassSet::new(classes);
-                let set_class = pcs.set_class();
-                let values: Vec<Value> = set_class.into_iter().map(Value::PitchClassSet).collect();
-                Ok(Value::List(values))
-            }
-            _ => Err(
-                ErrorSource::Type("set_class requires a pitch class set".to_string())
-                    .with_span(*span),
-            ),
-        }
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let set = pitch_class_set_argument(args, kwargs, *span)?;
+        Ok(Value::List(
+            set.set_class()
+                .into_iter()
+                .map(Value::PitchClassSet)
+                .collect(),
+        ))
     }
 }
 
@@ -706,7 +729,14 @@ impl BuiltinFunction for IntervalClass {
         "interval_class"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        check_interval_pair(args, *span)?;
+        if !kwargs.is_empty() {
+            return Err(
+                ErrorSource::Argument("interval_class takes positional arguments".into())
+                    .with_span(*span),
+            );
+        }
         let (pc1, pc2) = extract_two!(args, span, PitchClass);
         let ic = pc1.interval_class_to(&pc2);
         Ok(Value::Number(ic as f64))
@@ -715,8 +745,7 @@ impl BuiltinFunction for IntervalClass {
 
 /// Computes the interval class content of a pitch class set.
 ///
-/// This is similar to interval class vector but manually calculates the count
-/// of each interval class by examining all pairs within the set.
+/// Returns the same six pair counts as the interval class vector.
 ///
 /// # Arguments
 /// * `set` - A pitch class set
@@ -729,37 +758,8 @@ impl BuiltinFunction for IntervalClassContent {
         "interval_class_content"
     }
 
-    fn call(&self, args: &[Value], _kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
-        if args.len() != 1 {
-            return Err(ErrorSource::Argument(
-                "interval_class_content requires 1 argument".to_string(),
-            )
-            .with_span(*span));
-        }
-
-        match &args[0] {
-            Value::PitchClassSet(pcs) => {
-                let mut content = std::collections::HashMap::new();
-                let classes: Vec<PitchClass> = pcs.classes.iter().cloned().collect();
-
-                for i in 0..classes.len() {
-                    for j in (i + 1)..classes.len() {
-                        let ic = classes[i].interval_class_to(&classes[j]);
-                        *content.entry(ic).or_insert(0) += 1;
-                    }
-                }
-
-                let result: Vec<Value> = (1..=6)
-                    .map(|i| Value::Number(*content.get(&i).unwrap_or(&0) as f64))
-                    .collect();
-
-                Ok(Value::List(result))
-            }
-            _ => Err(ErrorSource::Type(
-                "interval_class_content requires a pitch class set".to_string(),
-            )
-            .with_span(*span)),
-        }
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        IntervalClassVector.call(args, kwargs, span)
     }
 }
 
@@ -822,42 +822,20 @@ pub fn search_functions(query: &str) -> Vec<FunctionHelp> {
     matches
 }
 
-/// Find names for an editor cursor, with the byte range of the identifier to replace.
-pub fn source_completions(
-    source: &str,
-    cursor: usize,
-    project_names: impl IntoIterator<Item = String>,
-) -> Option<(std::ops::Range<usize>, Vec<String>)> {
-    use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
+pub use crate::editor::source_completions;
 
-    let before = source.get(..cursor)?;
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-    let start = before.trim_end_matches(word).len();
-    let end = source.len() - source[cursor..].trim_start_matches(word).len();
-    let prefix = &source[start..cursor];
-    if source[..start].ends_with(['@', '#'])
-        || source[start..end].starts_with(|ch: char| ch.is_ascii_digit())
-    {
-        return None;
-    }
-    let spans = syntax_spans(source);
-    if spans.iter().any(|span| {
-        matches!(span.kind, SyntaxKind::Comment | SyntaxKind::String)
-            && span.range.start <= cursor
-            && cursor <= span.range.end
-    }) {
-        return None;
-    }
-    let mut names: Vec<_> = search_functions("")
-        .into_iter()
-        .map(|help| help.name.to_owned())
-        .chain(source_bindings(source, Some(cursor)))
-        .chain(project_names)
-        .collect();
-    names.retain(|name| name.starts_with(prefix) && name != &source[start..end]);
-    names.sort_unstable();
-    names.dedup();
-    Some((start..end, names))
+pub(crate) fn function_help(name: &str) -> Option<FunctionHelp> {
+    let registry = BuiltinRegistry::new();
+    registry
+        .functions
+        .get(name)
+        .map(|entry| entry.help)
+        .or_else(|| {
+            ALIASES
+                .iter()
+                .find(|(alias, _)| *alias == name)
+                .and_then(|(alias, canonical)| registry.help(alias, canonical))
+        })
 }
 
 /// Find names in the current source without any project bindings.
@@ -912,6 +890,11 @@ impl BuiltinRegistry {
             "Fit new pitches or chords to the rhythm and expression of a phrase.",
         );
         registry.register(
+            Box::new(Anchor),
+            "note_or_chord, name",
+            "Name one written occurrence so a correction can follow it through edits.",
+        );
+        registry.register(
             Box::new(WithRhythm),
             "phrase, durations",
             "Change the rhythm of a phrase while keeping its notes, chords, rests and expression.",
@@ -961,6 +944,7 @@ impl BuiltinRegistry {
             "set",
             "Count pitch-class pairs by interval class, from 1 through 6.",
         );
+        sequence::register(&mut registry);
 
         registry
     }

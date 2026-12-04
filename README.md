@@ -124,6 +124,7 @@ Carmen provides flags to inspect the compilation process, which is useful for de
 - `--tokenize`: Shows the stream of tokens from the lexer.
 - `--parse`: Displays the Abstract Syntax Tree (AST).
 - `--inspect`: Provides a more detailed, human-readable view of the AST.
+- `--lsp`: Provides completion, hover help, and syntax diagnostics to editors through the [language server](docs/language_manual.md#editor-integration).
 
 ```bash
 carmen --parse your_script.carmen
@@ -167,6 +168,8 @@ lilypond example.ly
 ```
 
 For a complete guide to the language syntax and features, please see the [**Language Manual**](docs/language_manual.md).
+
+See the [Studio User Guide](docs/studio_guide.md) and the [Countercurrent Walkthrough](docs/studio_first_piece.md) for the native composition workflow.
 
 ## Examples
 

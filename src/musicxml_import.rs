@@ -1,6 +1,7 @@
 //! Convert an editable partwise MusicXML score to Carmen source.
 
 use crate::common::fraction::Fraction;
+use crate::core::context::measures;
 use crate::core::{Attribute, Dynamic, Pitch};
 use crate::errors::{Position, Span};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -35,6 +36,14 @@ struct Event {
     measure: usize,
 }
 
+struct DirectionDynamic<'a> {
+    at: Time,
+    staff: Option<&'a str>,
+    voice: Option<&'a str>,
+    name: &'a str,
+    location: String,
+}
+
 #[derive(Clone, Copy, Default)]
 struct Tie {
     start: bool,
@@ -45,6 +54,7 @@ struct Part {
     name: String,
     length: Time,
     measures: Vec<Time>,
+    pickup: bool,
     transposition: Option<(i32, i32)>,
     staves: BTreeMap<u32, Staff>,
     changes: BTreeMap<u32, Changes>,
@@ -120,11 +130,13 @@ fn read_part(
         name: name.into(),
         length: ZERO,
         measures: Vec::new(),
+        pickup: false,
         transposition: None,
         staves: BTreeMap::new(),
         changes: BTreeMap::new(),
     };
     let mut divisions = 0;
+    let mut dynamics = Vec::new();
     for measure in node.children().filter(|node| node.has_tag_name("measure")) {
         let location = format!(
             "{name}, measure {}",
@@ -146,10 +158,26 @@ fn read_part(
                                 .filter(|n| *n > 0)
                                 .ok_or("Invalid divisions")?;
                         }
-                        if let Some(time) = child(element, "time") {
+                        let mut times = element
+                            .children()
+                            .filter(|child| child.has_tag_name("time"));
+                        if let Some(time) = times.next() {
                             let meter = value(time, "beats").zip(value(time, "beat-type")).filter(
                                 |(a, b)| {
-                                    [a, b].iter().all(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
+                                    times.next().is_none()
+                                        && time
+                                            .children()
+                                            .filter(|node| node.has_tag_name("beats"))
+                                            .count()
+                                            == 1
+                                        && time
+                                            .children()
+                                            .filter(|node| node.has_tag_name("beat-type"))
+                                            .count()
+                                            == 1
+                                        && [a, b]
+                                            .iter()
+                                            .all(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
                                 },
                             );
                             if let Some((beats, beat)) = meter {
@@ -161,11 +189,7 @@ fn read_part(
                                     &location,
                                 )?;
                             } else {
-                                warn(
-                                    warnings,
-                                    "Composite or unmeasured time signature",
-                                    &location,
-                                );
+                                return Err("Composite or unmeasured time signature cannot be imported without changing the bar grid".into());
                             }
                         }
                         for clef in element.children().filter(|node| node.has_tag_name("clef")) {
@@ -353,7 +377,14 @@ fn read_part(
                                 at + distance
                             })?;
                         }
-                        read_direction(element, position, global, warnings, &location)?;
+                        read_direction(
+                            element,
+                            position,
+                            global,
+                            &mut dynamics,
+                            warnings,
+                            &location,
+                        )?;
                     }
                     "barline" => {
                         if child(element, "repeat").is_some() || child(element, "ending").is_some()
@@ -376,12 +407,9 @@ fn read_part(
             })();
             parsed.map_err(|error| format!("{location}: {error}"))?;
         }
-        if measure.attribute("implicit") == Some("yes") && part.length == ZERO {
-            warn(
-                warnings,
-                "Partial opening measure duration retained with Carmen's bar numbering",
-                &location,
-            );
+        if part.measures.is_empty() {
+            part.pickup = measure.attribute("implicit") == Some("yes")
+                || measure.attribute("number") == Some("0");
         }
         part.length = limited(part.length + furthest)?;
         if part.length > Time::new(10_000, 1) {
@@ -402,6 +430,43 @@ fn read_part(
         for events in staff.values_mut() {
             events.sort_by_key(|event| event.start);
         }
+    }
+    for dynamic in dynamics {
+        let mut matching = part
+            .staves
+            .iter_mut()
+            .filter(|(staff, _)| {
+                dynamic
+                    .staff
+                    .is_none_or(|number| number.parse::<u32>() == Ok(**staff))
+            })
+            .flat_map(|(_, voices)| voices.iter_mut())
+            .filter(|(voice, _)| dynamic.voice.is_none_or(|number| number == voice.as_str()))
+            .filter_map(|(_, events)| {
+                let next = events.partition_point(|event| event.start < dynamic.at);
+                events
+                    .get_mut(next)
+                    .filter(|event| event.start == dynamic.at)
+            });
+        let first = matching.next();
+        if let (Some(event), None) = (first, matching.next()) {
+            if !event.ties.iter().any(|tie| tie.stop)
+                && event
+                    .markings
+                    .iter()
+                    .all(|mark| Dynamic::from_str(mark).is_err() || mark == dynamic.name)
+            {
+                if !event.markings.iter().any(|mark| mark == dynamic.name) {
+                    event.markings.push(dynamic.name.to_owned());
+                }
+                continue;
+            }
+        }
+        warn(
+            warnings,
+            "Dynamic direction has no unique compatible event at its onset",
+            &dynamic.location,
+        );
     }
     Ok(part)
 }
@@ -579,10 +644,11 @@ fn join_tied_notes(
     *events = merged;
 }
 
-fn read_direction(
-    node: Xml<'_>,
+fn read_direction<'a>(
+    node: Xml<'a>,
     at: Time,
     global: &mut Changes,
+    dynamics: &mut Vec<DirectionDynamic<'a>>,
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
@@ -611,6 +677,23 @@ fn read_direction(
                 }
             }
             "metronome" if tempo.is_some() => {}
+            "dynamics" => {
+                let mut marks = direction.children().filter(Node::is_element);
+                let name = marks.next().map(|mark| mark.tag_name().name());
+                if let (Some(name), None) = (name, marks.next()) {
+                    if Dynamic::from_str(name).is_ok() {
+                        dynamics.push(DirectionDynamic {
+                            at,
+                            staff: value(node, "staff"),
+                            voice: value(node, "voice"),
+                            name,
+                            location: location.to_owned(),
+                        });
+                        continue;
+                    }
+                }
+                warn(warnings, "Unsupported dynamic direction", location);
+            }
             _ => warn(
                 warnings,
                 &format!("Unsupported direction <{name}>"),
@@ -823,6 +906,45 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
         .max()
         .filter(|end| *end > ZERO)
         .ok_or("MusicXML has no timed music")?;
+    let meter: BTreeMap<_, _> = global
+        .iter()
+        .filter(|((_, kind), _)| kind == "time_signature")
+        .filter_map(|((at, _), value)| {
+            let time: Time = value.parse().ok()?;
+            Some((*at, (time.numerator, time.denominator)))
+        })
+        .collect();
+    let pickup = parts
+        .iter()
+        .find(|part| part.pickup && part.measures.len() > 1)
+        .map(|part| part.measures[0])
+        .filter(|&pickup| {
+            let (beats, unit) = meter.get(&ZERO).copied().unwrap_or((4, 4));
+            pickup > ZERO && pickup < Time::new(beats, unit)
+        });
+    if let Some(pickup) = pickup {
+        writeln!(
+            source,
+            "    @pickup {}/{};",
+            pickup.numerator, pickup.denominator
+        )
+        .unwrap();
+    }
+    let imported = measures(end, &meter, pickup, "MusicXML exceeds the 10,000-bar limit")
+        .map_err(|error| error.to_string())?;
+    let first = &parts[0];
+    let matching = imported
+        .iter()
+        .zip(&first.measures)
+        .take_while(|(bar, end)| bar.end == **end)
+        .count();
+    if matching < imported.len().max(first.measures.len()) {
+        warn(
+            &mut warnings,
+            "Irregular measure boundaries will change in Carmen",
+            &format!("{}, measure at position {}", first.name, matching + 1),
+        );
+    }
     for (key, argument) in global {
         let mut staves = parts.iter().enumerate().flat_map(|(index, part)| {
             part.staves

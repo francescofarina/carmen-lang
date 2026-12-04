@@ -217,7 +217,7 @@ impl Hash for Pitch {
 impl Interval for Pitch {
     type Output = i32;
     fn interval_to(&self, other: &Pitch) -> Self::Output {
-        other.to_midi() as i32 - self.to_midi() as i32
+        other.sounding_semitone() - self.sounding_semitone()
     }
 }
 

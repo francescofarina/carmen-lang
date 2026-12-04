@@ -1,65 +1,165 @@
-use super::{Lexer, TokenType};
+use super::{Lexer, Token, TokenType};
 use std::ops::Range;
 
 /// Collect declared names from a draft without evaluating it. With a cursor,
 /// also include declarations in the blocks enclosing that position.
 pub fn source_bindings(source: &str, cursor: Option<usize>) -> Vec<String> {
-    let mut cursor = cursor
+    let cursor = cursor
         .and_then(|byte| source.get(..byte))
         .map(|prefix| prefix.chars().count());
-    let mut lexer = Lexer::new(source);
-    let mut scopes = vec![Vec::new()];
+    let tokens = draft_tokens(source);
+    let closing = closing_tokens(&tokens);
+    let mut blocks = Vec::new();
     let mut visible = Vec::new();
-    let mut pending = false;
-    let mut declaring_function = false;
-    let mut parameters = None;
-    while !lexer.is_at_end() {
-        lexer.skip_whitespace();
-        if cursor.is_some_and(|cursor| lexer.position >= cursor) {
-            visible.extend(scopes.iter().skip(1).flatten().cloned());
-            cursor = None;
+    for (index, token) in tokens.iter().enumerate() {
+        if blocks.last() == Some(&index) {
+            blocks.pop();
         }
-        if lexer.is_at_end() {
-            break;
+        let kind = &token.token_type;
+        if *kind == TokenType::LeftBrace {
+            blocks.push(closing[index]);
         }
-        let Ok(token) = lexer.next_token() else {
-            pending = false;
-            parameters = None;
-            continue;
+        let declaration = matches!(kind, TokenType::Let | TokenType::Def)
+            || matches!(kind, TokenType::Identifier(name) if name == "control");
+        if declaration {
+            if let Some(name) = tokens.get(index + 1) {
+                let within_scope = cursor.is_some_and(|cursor| {
+                    name.span.end.offset <= cursor
+                        && before_token(
+                            &tokens,
+                            blocks.last().copied().unwrap_or(tokens.len()),
+                            cursor,
+                        )
+                });
+                if within_scope || (cursor.is_none() && blocks.is_empty()) {
+                    if let TokenType::Identifier(name) = &name.token_type {
+                        visible.push(name.clone());
+                    }
+                }
+            }
+        }
+        let Some(cursor) = cursor else { continue };
+        let header = match kind {
+            TokenType::Def => index + 2,
+            TokenType::For => index + 1,
+            _ => continue,
         };
-        if matches!(token.token_type, TokenType::Comment(_)) {
+        if !matches!(
+            tokens.get(header).map(|token| &token.token_type),
+            Some(TokenType::LeftParen)
+        ) {
             continue;
         }
-        let function = token.token_type == TokenType::Def;
-        let declaration = function
-            || matches!(token.token_type, TokenType::Let)
-            || matches!(&token.token_type, TokenType::Identifier(name) if name == "control");
-        match token.token_type {
-            TokenType::Identifier(name) if pending => {
-                scopes.last_mut().unwrap().push(name);
-                parameters = declaring_function.then(Vec::new);
-            }
-            TokenType::Identifier(name) if parameters.is_some() => {
-                parameters.as_mut().unwrap().push(name);
-            }
-            TokenType::LeftParen | TokenType::RightParen | TokenType::Comma => {}
-            TokenType::LeftBrace => scopes.push(parameters.take().unwrap_or_default()),
-            TokenType::RightBrace if scopes.len() > 1 => {
-                scopes.pop();
-                parameters = None;
-            }
-            _ => parameters = None,
+        let end = closing[header];
+        if end == tokens.len() || tokens[end].span.end.offset > cursor {
+            continue;
         }
-        pending = declaration;
-        declaring_function = function;
+        let body_end = expression_end(&tokens, &closing, end + 1);
+        if before_token(&tokens, body_end, cursor) {
+            let parameters = &tokens[header + 1..end];
+            if *kind == TokenType::For {
+                if let [Token {
+                    token_type: TokenType::Identifier(name),
+                    ..
+                }, Token {
+                    token_type: TokenType::In,
+                    ..
+                }, ..] = parameters
+                {
+                    visible.push(name.clone());
+                }
+            } else {
+                visible.extend(
+                    parameters
+                        .iter()
+                        .filter_map(|token| match &token.token_type {
+                            TokenType::Identifier(name) => Some(name.clone()),
+                            _ => None,
+                        }),
+                );
+            }
+        }
     }
-    if cursor.is_some() {
-        visible.extend(scopes.iter().skip(1).flatten().cloned());
-    }
-    visible.append(&mut scopes[0]);
     visible.sort_unstable();
     visible.dedup();
     visible
+}
+
+fn draft_tokens(source: &str) -> Vec<Token> {
+    let mut lexer = Lexer::new(source);
+    let mut tokens = Vec::new();
+    while !lexer.is_at_end() {
+        lexer.skip_whitespace();
+        if lexer.is_at_end() {
+            break;
+        }
+        if let Ok(token) = lexer.next_token() {
+            if !matches!(token.token_type, TokenType::Comment(_)) {
+                tokens.push(token);
+            }
+        }
+    }
+    tokens
+}
+
+fn closing_tokens(tokens: &[Token]) -> Vec<usize> {
+    use TokenType::*;
+    let mut closing = vec![tokens.len(); tokens.len()];
+    let mut open = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let expected = match token.token_type {
+            LeftParen => RightParen,
+            LeftBrace => RightBrace,
+            LeftBracket => RightBracket,
+            _ => {
+                if open
+                    .last()
+                    .is_some_and(|(_, kind)| *kind == token.token_type)
+                {
+                    let (start, _) = open.pop().unwrap();
+                    closing[start] = index;
+                }
+                continue;
+            }
+        };
+        open.push((index, expected));
+    }
+    closing
+}
+
+fn before_token(tokens: &[Token], index: usize, cursor: usize) -> bool {
+    tokens
+        .get(index)
+        .is_none_or(|token| cursor <= token.span.start.offset)
+}
+
+fn expression_end(tokens: &[Token], closing: &[usize], mut index: usize) -> usize {
+    use TokenType::*;
+    if matches!(
+        tokens.get(index).map(|token| &token.token_type),
+        Some(LeftBrace)
+    ) {
+        return closing[index];
+    }
+    // shortcut: recover an unbraced draft until its enclosing separator, use an error-recovering parser when richer scope information is needed.
+    let mut branches = 0;
+    while let Some(token) = tokens.get(index) {
+        match token.token_type {
+            Comma | Semicolon | RightParen | RightBrace | RightBracket => break,
+            Else if branches == 0 => break,
+            If | Else => {
+                if token.token_type == If {
+                    branches += 1;
+                } else {
+                    branches -= 1;
+                }
+                index += 1;
+            }
+            LeftParen | LeftBrace | LeftBracket => index = closing[index].saturating_add(1),
+            _ => index += 1,
+        }
+    }
+    index.min(tokens.len())
 }
 
 /// Return the replacement range, text and caret offset for an indented editor keystroke.

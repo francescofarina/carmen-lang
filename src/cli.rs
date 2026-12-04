@@ -66,7 +66,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
     args.drain(1..first);
     let supports_controls = match args.get(1).map(String::as_str) {
         Some("--export" | "--midi-clip") => true,
-        Some("-h") => false,
+        Some("-h" | "-V") => false,
         Some(file) => args.len() == 2 && !file.starts_with("--"),
         None => false,
     };
@@ -155,9 +155,20 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             print_usage(program);
             Ok(())
         }
+        [_, flag] if flag == "--version" || flag == "-V" => {
+            let mut output = io::stdout().lock();
+            writeln!(output, "carmen {}", env!("CARGO_PKG_VERSION"))
+                .map_err(|error| ErrorSource::Cli(error.to_string()))
+        }
         [_, flag, query @ ..] if flag == "--functions" && query.len() <= 1 => {
             crate::interpreter::builtins::print_functions(query.first().map_or("", String::as_str));
             Ok(())
+        }
+        [_, flag] if flag == "--lsp" => {
+            crate::lsp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
+        }
+        [_, flag] if flag == "--mcp" => {
+            crate::mcp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
         }
         [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
         [_, flag, input] if flag == "--import-musicxml" => {
@@ -198,6 +209,9 @@ fn print_usage(program_name: &str) {
     eprintln!();
     eprintln!("Options:");
     eprintln!("  -h, --help                  Show this help");
+    eprintln!("  -V, --version               Show the Carmen version");
+    eprintln!("  --lsp                       Run the Carmen language server on stdio");
+    eprintln!("  --mcp                       Run the Carmen MCP server on stdio");
     eprintln!(
         "  --functions [query]          Search built-in function signatures and descriptions"
     );

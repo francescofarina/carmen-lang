@@ -32,7 +32,7 @@ Semicolons are used to terminate statements. In the REPL, expressions without se
 
 #### Operations
 Arithmetic operations use standard symbols: `+`, `-`, `*`, `/`, `%`. Comparisons use `==`, `!=`, `<`, `>`, `<=`, `>=`.
-Logical operations use `and`, `or`, `not`.
+Logical operations use `and`, `or`, `not`. `and` skips its right operand when the left operand is `false`, and `or` skips it when the left operand is `true`.
 
 - Use `+` to join lists and `*` to repeat a list a whole number of times.
 - Add two durations or multiply a duration by a non-negative integer. A contiguous fraction such as `1/4` is a duration literal. Use spaces, as in `1 / 4`, for numeric division.
@@ -75,9 +75,10 @@ Metadata are specified as `@` statements. They provide additional information ab
   - Dynamic symbols: `pppp`, `ppp`, `pp`, `p`, `mp` (default if unspecified), `mf`, `f`, `ff`, `fff`, `ffff`.
   - Dynamics persist across sequential notes and chords within the same sequence until a new dynamic is specified.
 
-- **Attribute:** Symbolic tags that modify how a note or chord is performed or notated.
-  - Common attributes: `staccato`, `legato`, `accent`, `tenuto`.
+- **Attribute:** Written markings on a note or chord.
+  - Carmen supports `staccato`, `accent`, `tenuto`, `slur_start`, and `slur_end`.
   - Attributes apply only to the specific note/chord they follow and do not persist like dynamics.
+  - LilyPond and MusicXML carry these markings. Studio audition and MIDI use the written durations and dynamics.
 
 - **Rest:** Represent silence in the music and are defined with `~`.
 
@@ -121,6 +122,8 @@ When defining a sequence of notes within a list or tuple, the octave of the last
 1/8 [c4, d4, e4, e5, d5, c5, b4];
 ```
 
+A dynamic on a sequence sets the starting level. An explicit dynamic on the first note or chord takes precedence.
+
 Tuplets are supported natively as non-standard durations. E.g.
 ```carmen
 1/3 [c3, c, c];
@@ -149,6 +152,7 @@ let theme = [
 ]; // Total duration is 7/8 of a whole note (3.5 quarter-note beats)
 ```
 
+Inside a part or staff, nested lists play in order. A loop can return a list of events on each iteration to build a longer phrase.
 
 
 #### Multi-voice sequences
@@ -209,26 +213,30 @@ MusicXML and LilyPond carry the mark, and Studio links to the section in its
 form outline.
 
 Use an override in the containing timeline to revise one generated pitch
-without changing the shared rule. The target is a player ID or part name,
-a rehearsal label, a written offset from the label, and the original pitch.
+without changing the shared rule. Name the occurrence directly with `anchor`
+and give its name as the third argument to `@replace_pitch`.
 
 ```carmen export
 let answer = 1/4 g4;
 score "Revision" {
     timeline {
-        @replace_pitch ("Lead", "Coda", 0, g4, eb4);
+        @replace_pitch ("Lead", "Coda", "last answer", g4, eb4);
         part "Clarinet" {
             @player "Lead";
             1/1 c4;
             @rehearsal "Coda";
-            answer;
+            answer |> anchor("last answer");
         };
     };
 };
 ```
 
-A missing or ambiguous target produces a diagnostic. Update the target or
-remove the override and run the score again.
+The anchor belongs to one timed note or chord. It must occur once in the
+selected player and rehearsal section, so inserting notes earlier in the
+section preserves the intended edit. An existing duration or zero in the
+third argument still selects a position. If that written pitch occurs more
+than once in the section, add an anchor to identify the one you mean. Update
+or remove an unresolved override before running the score again.
 
 ```carmen
 let violins = part "Violins" {
@@ -417,6 +425,10 @@ Sets the time signature as `@time_signature NUMERATOR/DENOMINATOR`. LilyPond exp
 
 Playback, bar navigation where available, and MusicXML use 4/4 when a score supplies no time signature. LilyPond can leave the default meter implicit.
 
+Use `@pickup 1/4;` at the start of a timeline for a one-quarter opening
+measure in a longer meter. LilyPond engraves the pickup, and MusicXML labels
+it as measure 0. Studio and Changed Bars count it as the first navigable bar.
+
 **3. `key_signature`:**
 Sets the key signature from a quoted tonic and an optional mode. The mode defaults to major.
 
@@ -550,6 +562,22 @@ while (condition) {
 
 Carmen provides several built-in functions.
 
+#### Lists and seeded choice
+
+- `length(list)` returns the item count. `at(list, index)` retrieves an item by its zero-based index and reports an error for an index outside the list.
+- `range(start, end)` produces ascending integers from `start` up to the exclusive `end`. It returns an empty list when `end` is at or below `start`.
+- `choose(list, seed)` draws one item from a nonempty list. `random_int(minimum, maximum, seed)` draws an integer with both bounds included. The bounds and seeds are signed 32-bit integers. Each call uses its own seed, so a later call with the same arguments repeats the result.
+
+```carmen
+control variation_seed(17, 0, 99);
+let palette = [c4, eb4, g4];
+let first_pitch = palette |> at(0);
+let answer = for (index in range(0, 4)) {
+    1/8 choose(palette, variation_seed + index);
+};
+let interval = random_int(-5, 5, variation_seed);
+```
+
 #### Intervals
 
 - `pitch_interval` or `pi`: Returns the pitch interval between two pitches in semitones in absolute value.
@@ -572,7 +600,7 @@ If the sign of the interval is important, one can pass the `ordered` parameter a
 (c, e) |> pci(); // Returns 4
 ```
 
-If the sign of the interval is important, one can pass the `ordered` parameter as `true` to get the signed interval which will be computed as `(y - x) % 12`:
+Pass `ordered=true` to measure the upward distance from the first pitch class to the second, from 0 to 11 semitones.
 
 ```carmen
 (0, 8) |> pci(); // Returns 4
@@ -580,6 +608,8 @@ If the sign of the interval is important, one can pass the `ordered` parameter a
 ```
 
 #### Transformations
+
+Pitch-class set analysis accepts note names and integers from 0 to 11 in the same set, such as `{c, 4, g}`.
 
 - `normal_form`: Finds the most compact ordering of a pitch class set and transposes it to start at 0.
 
@@ -600,7 +630,7 @@ theme |> transpose(2); // Transposes the sequence up a whole step to [1/4 d4, 1/
 1/4 [c3, c4, (c3, c4), ~] |> transpose(3) mp; // transpose a sequence within an event
 ```
 
-for single pitches and pitch classes the operators `+` or `-` can be used as a shorthand for transposing by a given interval in semitones.
+For single pitches and pitch classes, `+` and `-` are shorthand for transposition. The resulting shift must be a signed 32-bit integer number of semitones.
 
 - `shuffle_pitches(phrase, seed)` permutes the sounding pitch groups of a timed phrase. Rests remain in place. A chord travels as one group, with its written spelling intact. Every slot keeps its duration, onset, dynamics and articulations. Supply a timed event or a list of timed events and a signed 32-bit integer seed. The same phrase and seed reproduce the same order, independently of other calls.
 
@@ -642,7 +672,7 @@ let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
 let answer = theme |> with_dynamics(["p", "mf", "f"]);
 ```
 
-- `invert` or `I`: a pitch-class axis accepts pitches, pitch classes and pitch-class sets. A specific pitch axis accepts a single pitch, reflecting its sounding pitch around the axis.
+- `invert` or `I`: a pitch-class axis accepts pitches, pitch classes, pitch-class sets, chords and timed phrases. A specific pitch axis reflects the sounding pitches of a pitch, chord, or timed phrase around that axis.
 
   - Chromatic Inversion (around pitch class): Let $I_n$ be the inversion operator around pitch class $n$, then if $y = I_n(x)$ it means that $n - x = y \bmod 12$.
 
@@ -660,7 +690,12 @@ let answer = theme |> with_dynamics(["p", "mf", "f"]);
   g4 |> invert(c4); // G4 around C4 returns F3
   ```
 
-Pitch-class inversion of a pitch uses the octave of the input's sounding note. To invert a line in Carmen source, apply the operation to each pitch when constructing the events.
+Pitch-class inversion of a pitch uses the octave of the input's sounding note. Phrase inversion keeps the phrase's rhythm, rests, and markings. `retrograde(phrase)` reverses the order of timed events, moving each duration, rest, and written marking with its event. Slur endpoints reverse with the phrase.
+
+```carmen
+let theme = [1/4 c4 p, 1/8 ~, 3/8 (e4, g4) f];
+let answer = theme |> invert(c4) |> retrograde();
+```
 
 
 ### Other constructs
@@ -688,6 +723,49 @@ Pitch-class inversion of a pitch uses the octave of the input's sounding note. T
 ## Usage
 
 This section explains how to use the `carmen` command-line tool to run scripts, export scores, and debug your code.
+
+Run `carmen --version` to check which CLI build is active. In Studio, open **Carmen Studio → About Carmen Studio** to see the bundled engine version. [Studio User Guide](studio_guide.md)
+
+### Editor integration
+
+Start the language server with `carmen --lsp`. It communicates over standard input and output. Configure your editor to start this command for `.carmen` files. The server provides name completion, built-in signatures and descriptions on hover, and syntax and include diagnostics while editing. Open project includes in the same editor session to use their unsaved contents.
+
+With Neovim 0.11, add this to your Lua configuration. Point `cmd` to the built `carmen` executable if it is outside your `PATH`.
+
+```lua
+vim.filetype.add({ extension = { carmen = "carmen" } })
+vim.lsp.config("carmen", {
+  cmd = { "carmen", "--lsp" },
+  filetypes = { "carmen" },
+  root_markers = { ".git" },
+})
+vim.lsp.enable("carmen")
+```
+
+Open a Carmen file and press `K` over a built-in such as `range` to open its help. The CLI's `--functions` command searches the same catalog. [Language Server Protocol specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+
+### LLM integration
+
+Use a preview build of Carmen to add a local MCP server to your AI client.
+Choose its standard input and output transport, set the command to the path to
+your `carmen` executable, and pass `--mcp` as the only argument. Studio includes
+the executable at `Contents/MacOS/carmen` inside its app bundle.
+
+- `find_functions` searches Carmen’s function names, signatures, and descriptions.
+- `check_score` evaluates a draft and checks whether its score can play.
+- `compare_scores` reports written changes by bar and voice. Supply a movement
+  name when comparing multi-movement scores.
+
+Give the tools standalone source text. They evaluate in memory and return
+results to your AI client. To try a revision, provide the original Countercurrent
+source and ask your client to change only the flute rhythm in bars 5–6, preserve
+the pitches and exact cello part, then validate and compare the result.
+
+In Studio, open **File → Open Example → Countercurrent Comparison**. Choose
+**Takes → Edit Original as Draft**, paste the proposed standalone source into
+the editor, and choose **Run Score**. Select **Draft** to hear the proposal or
+**A** and **B** to hear the saved takes. The selected bars stay available for
+comparison. [Studio guide](studio_guide.md#saved-takes-and-comparisons)
 
 ### Running Scripts
 
@@ -750,8 +828,10 @@ carmen --import-musicxml ensemble.musicxml > ensemble.carmen
 
 Import an uncompressed UTF-8 partwise MusicXML file to create editable Carmen
 source. The importer retains written pitches, chords, rests, independent
-voices, basic clefs and keys, regular meters, playback tempos and constant
-part transposition. It joins adjacent tied notes and chords when their written
+voices, basic clefs and keys, regular meters, opening pickups, playback tempos,
+and constant part transposition. Named dynamics at a unique compatible event
+onset keep their scope. Unsupported composite or unmeasured meters stop the
+import with the affected part and measure. It joins adjacent tied notes and chords when their written
 pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
 unsupported notation. Review grace notes, repeats and section layout against
 the original before using the imported score for delivery.
@@ -827,7 +907,8 @@ bar counts and meter maps. Omit `--movement` to compare two single-timeline
 scores. The CSV has one row per change type and voice, with one-based bars,
 parts and voices, the declared staff number when present, and exact bar bounds
 in movement-local whole notes. A respelling such as B-sharp 4 to C5 is a
-`spelling` change even when the two notes produce the same MIDI.
+`spelling` change even when the two notes produce the same MIDI. Changes to
+key or clef appear on the first voice of each affected staff.
 
 `rhythm-analysis` emits one row per written attack in each voice. Chords count
 as single attacks and rests and releases add no rows. Omit `--movement` to
@@ -863,8 +944,9 @@ at zero, carries the shared clock, retriggers a held note at the clip boundary
 and retains any trailing silence. `--player` selects one unique exported MIDI
 track name, which uses its `@player` ID when declared. Omit the option to export
 all players. A single-player clip stores the clock and notes in one Type 0
-MIDI track, retaining the player's channel and program from the equivalent
-all-player clip.
+MIDI track. An explicit `@channel` remains fixed after part reordering and
+lets that player export even if the full score exceeds the MIDI channel limit.
+An automatically assigned channel comes from the equivalent all-player clip.
 
 ### Inspecting and Debugging
 

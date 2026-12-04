@@ -862,6 +862,7 @@ mod musical_event_tests {
             attributes: Vec::new(),
             offset: Fraction::new(0, 1),
             source: None,
+            anchor: None,
         };
 
         let transposed = event.transpose(2);
@@ -1021,6 +1022,7 @@ mod staff_tests {
             attributes: Vec::new(),
             offset: Fraction::new(0, 1),
             source: None,
+            anchor: None,
         };
 
         let voice = Voice::new().with_event(sequence_event);

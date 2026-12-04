@@ -115,11 +115,18 @@ impl MidiExporter {
         cue: Option<&Cue>,
         player: Option<usize>,
     ) -> Result<Vec<u8>> {
-        if performance.tracks.len() > 16 {
+        let explicitly_routed = player.filter(|&index| performance.tracks[index].channel.is_some());
+        if explicitly_routed.is_none() && performance.tracks.len() > 16 {
             return Err(invalid("MIDI export supports up to 16 part channels"));
         }
         let mut used = BTreeSet::new();
-        for channel in performance.tracks.iter().filter_map(|track| track.channel) {
+        for (index, track) in performance.tracks.iter().enumerate() {
+            let Some(channel) = track.channel else {
+                continue;
+            };
+            if explicitly_routed.is_some_and(|selected| selected != index) {
+                continue;
+            }
             if !(1..=16).contains(&channel) || !used.insert(channel - 1) {
                 return Err(invalid("MIDI parts need distinct channels from 1 to 16"));
             }
@@ -190,6 +197,9 @@ impl MidiExporter {
         }
 
         for (index, part) in performance.tracks.iter().enumerate() {
+            if explicitly_routed.is_some_and(|selected| index != selected) {
+                continue;
+            }
             let channel = if let Some(channel) = part.channel {
                 channel - 1
             } else {

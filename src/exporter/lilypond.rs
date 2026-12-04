@@ -61,20 +61,31 @@ fn note_name(letter: char, accidentals: i8) -> String {
     )
 }
 
-fn measure_boundary(meters: &MeterMap, time: Fraction) -> Result<Fraction> {
+struct NotationMeter {
+    changes: MeterMap,
+    pickup: Option<Fraction>,
+}
+
+fn measure_boundary(meters: &NotationMeter, time: Fraction) -> Result<Fraction> {
     use std::ops::Bound::{Excluded, Unbounded};
 
     let span = Span::single(Position::start());
+    if let Some(pickup) = meters.pickup.filter(|&end| time < end) {
+        return Ok(pickup);
+    }
     let next_change = meters
+        .changes
         .range((Excluded(time), Unbounded))
         .next()
         .map(|(&time, _)| time);
     let (start, (num, den)) = meters
+        .changes
         .range(..=time)
         .next_back()
         .map_or((Fraction::new(0, 1), (4, 4)), |(&start, &meter)| {
             (start, meter)
         });
+    let start = meters.pickup.map_or(start, |pickup| start.max(pickup));
     let measure = Fraction::new(num, den);
     let elapsed = (time - start).checked(span)?;
     let index = (elapsed / measure).checked(span)?;
@@ -128,9 +139,7 @@ pub(super) fn flatten_events(events: &[MusicalEvent]) -> Vec<MusicalEvent> {
                     current_offset += inner.duration.fraction;
                 }
 
-                if event.dynamic.is_some() {
-                    flattened_inner[0].dynamic = event.dynamic;
-                }
+                flattened_inner[0].dynamic = flattened_inner[0].dynamic.or(event.dynamic);
                 if !event.attributes.is_empty() {
                     let mut new_attrs = event.attributes.clone();
                     for attr in &flattened_inner[0].attributes {
@@ -320,6 +329,11 @@ impl LilyPondExporter {
                     .with_span(Span::single(Position::start())),
             );
         }
+        let pickup = crate::core::context::timeline_pickup(timeline, &context, &meters)?;
+        let meters = NotationMeter {
+            changes: meters,
+            pickup,
+        };
         for part in &timeline.parts {
             output.push_str(&self.format_part(
                 part,
@@ -358,7 +372,7 @@ impl LilyPondExporter {
         part: &Part,
         parent_context: &[ContextChange],
         conductor: &mut Option<(TempoMap, &RehearsalMarks)>,
-        meters: &MeterMap,
+        meters: &NotationMeter,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
@@ -406,7 +420,7 @@ impl LilyPondExporter {
         }
 
         // Remove time signature and bar engravers if no time signature is defined
-        if meters.is_empty() {
+        if meters.changes.is_empty() && meters.pickup.is_none() {
             with_block_content
                 .push_str("\\remove \"Time_signature_engraver\" \\remove \"Bar_engraver\" ");
         }
@@ -505,7 +519,7 @@ impl LilyPondExporter {
         staff: &Staff,
         parent_context: &[ContextChange],
         conductor: Option<(TempoMap, &RehearsalMarks)>,
-        meters: &MeterMap,
+        meters: &NotationMeter,
         offset: Fraction,
         indent_level: usize,
     ) -> Result<String> {
@@ -519,11 +533,22 @@ impl LilyPondExporter {
                 ..change.clone()
             }))
             .collect();
-        let emit_meter = conductor.is_some().then_some(meters);
+        let emit_meter = conductor.is_some().then_some(&meters.changes);
         let (tempos, rehearsal) = conductor.map_or((TempoMap::new(), None), |(tempos, marks)| {
             (tempos, Some(marks))
         });
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
+        if emit_meter.is_some() {
+            if let Some(pickup) = meters.pickup {
+                commands
+                    .entry(Fraction::new(0, 1))
+                    .or_default()
+                    .push(format!(
+                        "\\partial 1*{}/{}",
+                        pickup.numerator, pickup.denominator
+                    ));
+            }
+        }
         for (&at, labels) in rehearsal.into_iter().flatten() {
             for label in labels {
                 commands
@@ -689,7 +714,7 @@ impl LilyPondExporter {
     fn tie_events(
         &self,
         events: &[MusicalEvent],
-        meters: &MeterMap,
+        meters: &NotationMeter,
         offset: Fraction,
     ) -> Result<Vec<(MusicalEvent, bool)>> {
         let span = Span::single(Position::start());
@@ -699,7 +724,9 @@ impl LilyPondExporter {
             event.offset = (event.offset + offset).checked(span)?;
             event.duration.fraction.checked(span)?;
             let end = (event.offset + event.duration.fraction).checked(span)?;
-            if !meters.is_empty() && !matches!(event.content, EventContent::Rest) {
+            if (!meters.changes.is_empty() || meters.pickup.is_some())
+                && !matches!(event.content, EventContent::Rest)
+            {
                 loop {
                     let boundary = measure_boundary(meters, event.offset)?;
                     if end <= boundary {
@@ -840,7 +867,7 @@ impl LilyPondExporter {
     fn format_musical_sequence(
         &self,
         events: &[MusicalEvent],
-        meters: &MeterMap,
+        meters: &NotationMeter,
         offset: Fraction,
     ) -> Result<String> {
         let tied_events = self.tie_events(events, meters, offset)?;

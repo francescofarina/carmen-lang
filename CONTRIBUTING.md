@@ -273,6 +273,13 @@ Always include tests for error conditions:
 - Keep installation and usage instructions current
 - Ensure all links work and examples compile
 
+The language manual, [Studio guide](docs/studio_guide.md), and
+[first-piece walkthrough](docs/studio_first_piece.md) live here. Studio bundles
+them from this checkout. After updating them, run `bun run docs:sync` in the
+sibling `carmen-website` checkout to refresh its preview copies. Run
+`bun run docs:sync --check` to compare the copies. Release manuals on the
+website follow their Cargo release tags.
+
 ## Reporting Issues
 
 ### Bug Reports

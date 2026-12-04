@@ -1,0 +1,24 @@
+let theme = [1/4 g4 p, 1/4 a4, 1/4 c5, 1/4 b4];
+let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
+let pulse = 1/4 [c3, g3, c3, g3];
+
+score "Countercurrent" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Flute" {
+            @rehearsal "Opening";
+            theme; theme; theme; theme;
+            @rehearsal "Answer";
+            answer; answer; answer; answer;
+            @rehearsal "Return";
+            theme; theme; theme; theme;
+        };
+        part "Cello" {
+            @clef "bass";
+            pulse; pulse; pulse; pulse;
+            pulse; pulse; pulse; pulse;
+            pulse; pulse; pulse; pulse;
+        };
+    };
+};

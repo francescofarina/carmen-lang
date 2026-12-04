@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add list length, indexing, integer ranges, seeded draws, and timed phrase inversion and retrograde.
+- Offer scope-aware completion, built-in hover help, and draft syntax diagnostics over the language server protocol.
+- Add local MCP tools for function lookup, score validation, and written-score comparison.
+- Anchor individual pitch corrections and reject ambiguous positional targets.
+- Keep MusicXML pickups and scoped dynamics, and diagnose unsupported composite meters.
+- Include key and clef in written-bar comparisons.
+- Export explicitly routed MIDI player clips independently of the full-score channel budget.
+- Print the CLI version with `--version`.
+- Bound project expansion and account for string copies in the evaluation limit.
+- Add Countercurrent and its saved two-take comparison as Studio examples.
+
 ## [0.3.1](https://github.com/francescofarina/carmen-lang/compare/v0.3.0...v0.3.1) - 2026-12-01
 
 ### Added
