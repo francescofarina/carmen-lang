@@ -4,6 +4,7 @@ use crate::common::fraction::Fraction;
 use crate::core::context::measures;
 use crate::core::{Attribute, Dynamic, Pitch};
 use crate::errors::{Position, Span};
+use crate::exporter::musicxml::NOTE_TYPES;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -52,6 +53,7 @@ struct Tie {
 
 struct Part {
     name: String,
+    midi_program: Option<u8>,
     length: Time,
     measures: Vec<Time>,
     pickup: bool,
@@ -103,6 +105,25 @@ fn warn(warnings: &mut Warnings, kind: &str, location: &str) {
         .or_insert((1, location.to_owned()));
 }
 
+fn read_midi_program(definition: Xml<'_>, warnings: &mut Warnings, name: &str) -> Option<u8> {
+    let mut programs = definition
+        .children()
+        .filter(|node| node.has_tag_name("midi-instrument"))
+        .filter_map(|node| value(node, "midi-program"));
+    let raw = programs.next()?;
+    let single = programs.next().is_none()
+        && definition
+            .children()
+            .filter(|node| node.has_tag_name("score-instrument"))
+            .nth(1)
+            .is_none();
+    if let Some(program @ 1..=128) = raw.parse::<u8>().ok().filter(|_| single) {
+        return Some(program);
+    }
+    warn(warnings, "Unsupported or ambiguous MIDI program", name);
+    None
+}
+
 fn change(
     changes: &mut Changes,
     at: Time,
@@ -128,6 +149,7 @@ fn read_part(
 ) -> Result<Part> {
     let mut part = Part {
         name: name.into(),
+        midi_program: None,
         length: ZERO,
         measures: Vec::new(),
         pickup: false,
@@ -385,6 +407,13 @@ fn read_part(
                             warnings,
                             &location,
                         )?;
+                    }
+                    "sound" => {
+                        if let Some(tempo) = sound_tempo(element) {
+                            change(global, at, "tempo", tempo.to_string(), &location)?;
+                        } else {
+                            warn(warnings, "Unsupported element <sound>", &location);
+                        }
                     }
                     "barline" => {
                         if child(element, "repeat").is_some() || child(element, "ending").is_some()
@@ -644,6 +673,37 @@ fn join_tied_notes(
     *events = merged;
 }
 
+fn positive_tempo(value: &str) -> Option<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|tempo| tempo.is_finite() && *tempo > 0.0)
+}
+
+fn sound_tempo(sound: Xml<'_>) -> Option<f64> {
+    sound.attribute("tempo").and_then(positive_tempo)
+}
+
+fn metronome_tempo(mark: Xml<'_>) -> Option<f64> {
+    if child(mark, "beat-unit-tied").is_some() {
+        return None;
+    }
+    let bpm = positive_tempo(value(mark, "per-minute")?)?;
+    let unit = value(mark, "beat-unit")?;
+    let beat = match unit {
+        "maxima" => Time::new(8, 1),
+        "long" => Time::new(4, 1),
+        "breve" => Time::new(2, 1),
+        _ => Time::new(1, 1 << NOTE_TYPES.iter().position(|&kind| kind == unit)?),
+    };
+    let dots = mark
+        .children()
+        .filter(|dot| dot.has_tag_name("beat-unit-dot"))
+        .count();
+    let tempo = bpm * 4.0 * beat.with_dots(dots as u32).to_f64();
+    (tempo.is_finite() && tempo > 0.0).then_some(tempo)
+}
+
 fn read_direction<'a>(
     node: Xml<'a>,
     at: Time,
@@ -652,11 +712,7 @@ fn read_direction<'a>(
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
-    let sound = child(node, "sound");
-    let tempo = sound
-        .and_then(|sound| sound.attribute("tempo"))
-        .and_then(|tempo| tempo.parse::<f64>().ok())
-        .filter(|tempo| tempo.is_finite() && *tempo > 0.0);
+    let tempo = child(node, "sound").and_then(sound_tempo);
     if let Some(tempo) = tempo {
         change(global, at, "tempo", tempo.to_string(), location)?;
     }
@@ -677,6 +733,13 @@ fn read_direction<'a>(
                 }
             }
             "metronome" if tempo.is_some() => {}
+            "metronome" => {
+                if let Some(bpm) = metronome_tempo(direction) {
+                    change(global, at, "tempo", bpm.to_string(), location)?;
+                } else {
+                    warn(warnings, "Unsupported metronome mark", location);
+                }
+            }
             "dynamics" => {
                 let mut marks = direction.children().filter(Node::is_element);
                 let name = marks.next().map(|mark| mark.tag_name().name());
@@ -855,10 +918,10 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
     if !score.has_tag_name("score-partwise") {
         return Err("Use an uncompressed partwise MusicXML file".into());
     }
-    let names = child(score, "part-list")
+    let definitions = child(score, "part-list")
         .ok_or("MusicXML has no part list")?
         .children()
-        .filter_map(|part| part.attribute("id").zip(value(part, "part-name")))
+        .filter_map(|part| part.attribute("id").map(|id| (id, part)))
         .collect::<BTreeMap<_, _>>();
     let title = value(score, "movement-title")
         .or_else(|| child(score, "work").and_then(|work| value(work, "work-title")))
@@ -879,11 +942,14 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
     let mut global = Changes::new();
     let mut parts = Vec::new();
     for node in score.children().filter(|node| node.has_tag_name("part")) {
-        let name = node
+        let definition = node
             .attribute("id")
-            .and_then(|id| names.get(id))
+            .and_then(|id| definitions.get(id).copied())
             .ok_or("MusicXML part is missing its named part-list entry")?;
-        let part = read_part(node, name, &mut global, &mut warnings)?;
+        let name = value(definition, "part-name")
+            .ok_or("MusicXML part is missing its named part-list entry")?;
+        let mut part = read_part(node, name, &mut global, &mut warnings)?;
+        part.midi_program = read_midi_program(definition, &mut warnings, name);
         if let Some(first) = parts.first() {
             let first: &Part = first;
             if let Some(measure) = first
@@ -970,6 +1036,9 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
     }
     for part in &mut parts {
         writeln!(source, "    part {} {{", quote(&part.name)).unwrap();
+        if let Some(program) = part.midi_program {
+            writeln!(source, "      @midi_program {program};").unwrap();
+        }
         if let Some((diatonic, chromatic)) = part.transposition {
             writeln!(
                 source,

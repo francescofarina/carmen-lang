@@ -22,7 +22,7 @@ const ZERO: Fraction = Fraction {
     numerator: 0,
     denominator: 1,
 };
-const TYPES: [&str; 11] = [
+pub(crate) const NOTE_TYPES: [&str; 11] = [
     "whole", "half", "quarter", "eighth", "16th", "32nd", "64th", "128th", "256th", "512th",
     "1024th",
 ];
@@ -192,7 +192,7 @@ fn pieces<'a>(
         let available = checked(end - at)?;
         let mut spelled = None;
         if available.denominator.is_power_of_two() {
-            for (index, kind) in TYPES.iter().enumerate() {
+            for (index, kind) in NOTE_TYPES.iter().enumerate() {
                 let base = Fraction::new(1, 1 << index);
                 if let Some((dots, duration)) = (0..=3)
                     .rev()
@@ -204,7 +204,7 @@ fn pieces<'a>(
                 }
             }
         } else if let Some(info) = available.to_tuplet_info() {
-            spelled = TYPES
+            spelled = NOTE_TYPES
                 .get(info.base_duration.trailing_zeros() as usize)
                 .map(|kind| (*kind, 0, available, Some(info)));
         }
@@ -616,13 +616,17 @@ impl MusicXmlExporter {
             .unwrap();
         }
         out.push_str("<part-list>\n");
-        for (index, (name, _, _)) in parts.iter().enumerate() {
-            writeln!(
+        for (index, ((name, _, _), part)) in parts.iter().zip(&timeline.parts).enumerate() {
+            let id = index + 1;
+            write!(
                 out,
-                "<score-part id=\"P{}\"><part-name>{name}</part-name></score-part>",
-                index + 1
+                "<score-part id=\"P{id}\"><part-name>{name}</part-name>"
             )
             .unwrap();
+            if let Some(program) = part.midi_program() {
+                write!(out, "<score-instrument id=\"P{id}-I1\"><instrument-name>{name}</instrument-name></score-instrument><midi-instrument id=\"P{id}-I1\"><midi-program>{program}</midi-program></midi-instrument>").unwrap();
+            }
+            out.push_str("</score-part>\n");
         }
         out.push_str("</part-list>\n");
         for (index, (_, staves, transposition)) in parts.iter().enumerate() {

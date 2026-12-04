@@ -6,7 +6,7 @@ Carmen Studio is a macOS workspace for composing, auditioning, and delivering Ca
 
 ## Editing and playback
 
-Open or edit a `.carmen` source file. The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
+Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
 
 Type part of a name, for example `with_pi`, then press **Tab**. One match completes the name and several matches open a keyboard-selectable menu. Tab still indents when there’s no match. Use the **Complete Name** button above the editor or **Edit → Complete Name** (⌃⇧Space) to browse from an empty cursor position. Completion includes built-ins, your variables and functions, and declarations from the project’s includes. It works before running the score.
 
@@ -18,11 +18,13 @@ Use **Run Score** (⌘↵) to evaluate your edits and **Play** (⇧⌘P) to list
 
 Place the source cursor at a musical statement and choose **Insert Notes** (⌥⌘N). Type pitches, select notes on the treble staff, or choose a connected MIDI input. Set the duration and choose notes or a chord, then **Insert**. Studio writes an undoable Carmen edit. **File → Open Example → Multi-movement Rehearsal** demonstrates recurring players and labeled form.
 
-**File → Import MusicXML…** opens an uncompressed UTF-8 partwise score as an editable untitled draft. Studio reports unsupported notation with the first affected part and measure. It preserves opening pickups and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
+**File → Import MusicXML…** opens an uncompressed UTF-8 partwise score as an editable untitled draft. Studio reports unsupported notation with its location. It preserves opening pickups, numeric tempo marks, a single General MIDI program per part and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
 
 ## Passage navigation
 
-Drag horizontally in the piano roll to choose an audition and analysis range, or use **Range…** (⇧⌘R) to enter quarter-note beat positions precisely. Click the ruler to seek. The transport shows both the current bar and beat and the selected range. Switch from **Fit** to **32 beats**, **8 beats** or **2 beats** and use the slider to move through the score. Use **Loop** in the transport and **Mute** or **Solo** in the **Parts** inspector to check how parts interact. Choose **Pitch Classes** to see the classes, prime form, and interval-class vector for the current passage and part.
+The form ruler above the score shows movements, rehearsal sections, the audition range and the visible piano-roll window. Click a section or choose it from **Form** to select it. Drag across the ruler to scroll the piano roll. Orange ticks mark written changes when viewing one of the two compared takes.
+
+Drag horizontally in the piano roll to choose an audition and analysis range, or use **Range…** (⇧⌘R) to enter quarter-note beat positions precisely. Click the beat grid to seek. The transport shows the current bar and beat, and the score header shows the active take and passage. Switch from **Fit** to **32 beats**, **8 beats** or **2 beats** to change the amount of music in view. Use **Loop** in the transport and **Mute** or **Solo** in the **Parts** inspector to check how parts interact. Choose **Pitch Classes** to see the classes, prime form, and interval-class vector for the current passage and part.
 
 Use **Go to Bars…** (⇧⌘G) to choose a named movement and an inclusive bar range. Studio zooms the piano roll to the passage and shows its parts, using the movement’s meter. You can do this while editing a nested file or viewing notation. Re-running the score, switching takes or reopening a saved comparison resolves the same named movement and local bars again. **Run Score**, **Run Selection** and opening saved comparisons evaluate in the background. **Cancel Run** keeps the last valid take available for audition and export.
 
@@ -34,7 +36,7 @@ Choose **File → Open Example → Countercurrent Comparison** to hear bars 5–
 duet in two versions. Switch between **Original** and **Revised**. Only the
 flute rhythm changes. The example opens as an editable copy. Choose **File →
 Save** to keep your own comparison. If you downloaded the comparison from the
-website, choose **File → Open…** and select the `.carmencomparison` file.
+website, double-click the `.carmencomparison` file in Finder.
 
 Choose **Pin Take A**, edit the score, and use **Run Score** to create Take B. Switch takes to audition the same range and mix. The pitch-class chart shows both takes’ classes, prime forms and interval-class counts for the selected passage and part.
 
@@ -52,13 +54,17 @@ Studio saves a local copy of the current draft as you edit and recovers it when 
 
 ## Analysis and note source
 
-Open **Analysis → Rhythm Alignment** to compare two voices over the current passage. Orange markers show exact shared attacks. Click the plot to loop the beat, or open **Exact onsets** to read the fractions and loop a shared attack by keyboard. **Export CSV…** saves the displayed take, passage and lanes with exact score-relative onset fractions and shared-attack flags. If a selected voice disappears or becomes ambiguous across takes, choose the voice again before exporting.
+Open **Analysis → Rhythm Alignment** to compare up to four voices over the current passage in the score inspector. Orange marks show exact coincidences between at least two selected voices. Click the plot to loop a beat, or open **Exact onsets** to read the fractions and loop a shared attack by keyboard. **Export CSV…** saves the displayed take, passage and lanes with exact score-relative onset fractions and shared-attack flags. If a selected voice disappears or becomes ambiguous across takes, choose the voice again before exporting.
 
-Use **Analysis → Changed Bars** on an A/B pair to jump to a written pitch, spelling, rhythm, marking, key or clef change. For long scores, choose a movement with the same unique name in each take. Click a row to open that movement and local bar in the piano roll. Switch takes to inspect the corresponding bar even after the movement has moved. The movement's parts, voices, bar count and meter grid must match across both takes.
+Use **Analysis → Changed Bars** on an A/B pair to jump to a written pitch, spelling, rhythm, marking, key or clef change. Click an orange tick on the form ruler or a row in the inspector to open the changed bar. For long scores, the inspector groups results by movements with matching unique names. Switch takes to inspect the corresponding bar even after the movement has moved. The movement's parts, voices, bar count and meter grid must match across both takes.
 
 Use **Analysis → Compare Form** after moving a movement, inserting a section or changing the players. Studio matches movement and rehearsal labels and reports which sections moved, changed, appeared or disappeared. It flags ambiguous labels. A saved comparison can retain different part layouts. Use `anchor` on a timed note or chord and `@replace_pitch` in the enclosing timeline to tie a correction to the specific occurrence, player and rehearsal section.
 
 Open **File → Open Example → Generated Motif** and click a note in the piano roll or browse with **Note Source → Next Visible Note**. The note inspector can show the written note or chord, the transformation such as `transpose` or `shuffle_pitches`, and the statement that uses the transformed material. An older take or expanded project source opens in a read-only source view.
+
+Select the notes in a phrase definition and choose **Analysis → Find Selected Phrase Uses**, or choose **Find Note Uses** on a traced note. Studio outlines the matching notes in the evaluated take and lists their written use sites. Click a result to select its passage. A use site inside a loop can produce multiple sounded occurrences.
+
+Open **Analysis → Texture by Section** to see each part’s sounding register and its peak number of simultaneous voices. The upper graph shows the ensemble peak by section. Click it or use the Section picker to select the corresponding passage. A chord counts as one voice, and a held note contributes to each section it overlaps.
 
 ## Auditioning variations
 

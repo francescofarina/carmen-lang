@@ -235,6 +235,9 @@ fn print_usage(program_name: &str) {
     eprintln!("  musicxml, xml               Editable MusicXML notation");
     eprintln!("  cue-sheet                   Cue and rehearsal points as CSV");
     eprintln!("  rhythm-analysis             Exact written voice attacks as CSV");
+    eprintln!(
+        "  texture-analysis            Sounding register and voice density by section as CSV"
+    );
     eprintln!();
     eprintln!("Examples:");
     eprintln!("  {program_name} script.carmen             Run carmen script");
@@ -380,7 +383,7 @@ fn export_file(
         "lilypond" | "ly" => Some(ExportFormat::LilyPond),
         "midi" | "mid" => Some(ExportFormat::Midi),
         "musicxml" | "xml" => Some(ExportFormat::MusicXml),
-        "cue-sheet" | "rhythm-analysis" => None,
+        "cue-sheet" | "rhythm-analysis" | "texture-analysis" => None,
         _ => {
             return Err(ErrorSource::Cli(format!(
                 "Unsupported export format '{format_str}'"
@@ -390,6 +393,20 @@ fn export_file(
 
     let score = read_score(input_file, controls)?;
     let Some(format) = format else {
+        if format_name == "texture-analysis" {
+            if let Some(number) =
+                movement.filter(|number| !(1..=score.timelines().count()).contains(number))
+            {
+                return Err(ErrorSource::Cli(format!("No movement numbered {number}")));
+            }
+            let analysis = ScoreAnalysis::from_score(&score).map_err(|error| error.source)?;
+            let mut sections = analysis.texture_sections();
+            sections.retain(|section| movement.is_none_or(|number| section.movement == number));
+            return write_output(
+                crate::analysis::texture_csv(&sections).as_bytes(),
+                output_file,
+            );
+        }
         if format_name == "rhythm-analysis" {
             let analysis = ScoreAnalysis::from_score(&score).map_err(|error| error.source)?;
             let scope = movement.map_or(RhythmScope::Score, RhythmScope::Movement);

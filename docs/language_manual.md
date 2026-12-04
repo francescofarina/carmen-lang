@@ -829,8 +829,9 @@ carmen --import-musicxml ensemble.musicxml > ensemble.carmen
 Import an uncompressed UTF-8 partwise MusicXML file to create editable Carmen
 source. The importer retains written pitches, chords, rests, independent
 voices, basic clefs and keys, regular meters, opening pickups, playback tempos,
-and constant part transposition. Named dynamics at a unique compatible event
-onset keep their scope. Unsupported composite or unmeasured meters stop the
+constant part transposition and a single General MIDI program per part. Numeric
+metronome marks supply the tempo when playback tempo is absent. Named dynamics
+at a unique compatible event onset keep their scope. Unsupported composite or unmeasured meters stop the
 import with the affected part and measure. It joins adjacent tied notes and chords when their written
 pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
 unsupported notation. Review grace notes, repeats and section layout against
@@ -914,9 +915,24 @@ key or clef appear on the first voice of each affected staff.
 as single attacks and rests and releases add no rows. Omit `--movement` to
 analyse all movements. The CSV keeps the original score's movement numbers and
 exact offsets in whole notes and quarter-note beats from score start. Studio
-uses the same format for its two visible lanes, with the take name, passage
+uses the same format for its selected lanes, with the take name, passage
 bounds and shared-attack status. The CLI leaves those Studio-specific fields
 empty.
+
+### Analysing register and texture
+
+```sh
+carmen --export texture-analysis after.carmen texture.csv
+carmen --export texture-analysis --movement 3 after.carmen return-texture.csv
+```
+
+Each rehearsal section has exact bounds in whole notes from the score start.
+The CSV reports the ensemble’s peak simultaneous voices and each sounding
+part’s peak and lowest and highest sounding MIDI pitches. An unmarked movement
+is one section. A chord counts as one active voice, a note held across a
+boundary contributes to both sections, and a release on the same beat as an
+attack adds no overlap. Instrument transposition is applied to the reported
+pitches. An entirely silent section has a row with empty part fields.
 
 ### Trialling named controls and preparing a revised handoff
 
