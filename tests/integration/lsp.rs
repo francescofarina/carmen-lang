@@ -75,6 +75,12 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
         request(2, "textDocument/hover", at(1, 31)),
         request(3, "textDocument/completion", at(2, 34)),
         request(4, "textDocument/completion", at(3, 9)),
+        request(
+            6,
+            "textDocument/semanticTokens/full",
+            json!({"textDocument": {"uri": uri}}),
+        ),
+        request(7, "textDocument/completion", at(3, 999)),
         notify(
             "textDocument/didChange",
             json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":changed}]}),
@@ -109,7 +115,7 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             _ => {}
         }
     }
-    assert_eq!(responses.len(), 5);
+    assert_eq!(responses.len(), 7);
     assert_eq!(responses[0]["capabilities"]["positionEncoding"], "utf-16");
     assert!(responses[1]["contents"]["value"]
         .as_str()
@@ -122,6 +128,25 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
         responses[3][0]["textEdit"]["range"]["start"]["character"],
         0
     );
+    let semantic = &responses[0]["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"];
+    let mut tokens = Vec::new();
+    let (data, remainder) = responses[4]["data"].as_array().unwrap().as_chunks::<5>();
+    assert!(remainder.is_empty());
+    let (mut line, mut column) = (0, 0);
+    for chunk in data {
+        let field = |index: usize| chunk[index].as_u64().unwrap() as usize;
+        column = if field(0) == 0 {
+            column + field(1)
+        } else {
+            field(1)
+        };
+        line += field(0);
+        tokens.push((line, column, field(2), semantic[field(3)].as_str().unwrap()));
+    }
+    assert!(tokens.contains(&(1, 12, 4, "string")));
+    assert!(tokens.contains(&(1, 30, 5, "function")));
+    assert!(tokens.iter().any(|token| token.3 == "enumMember"));
+    assert!(responses[5].is_null());
     let invalid = diagnostics
         .iter()
         .find(|params| params["version"] == 2)

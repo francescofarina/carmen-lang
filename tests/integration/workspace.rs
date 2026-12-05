@@ -15,6 +15,91 @@ use carmen_lang::{
 };
 
 #[test]
+fn voice_leading_minimizes_motion_with_bounds_doubling_and_spelling() {
+    fn pitches(source: &str) -> Vec<String> {
+        let Value::Chord(chord) = run(source).unwrap() else {
+            panic!("Expected chord")
+        };
+        chord
+            .pitches
+            .iter()
+            .map(|pitch| pitch.to_note_name())
+            .collect()
+    }
+    assert_eq!(
+        pitches("voice_lead((g4, c4, e4, c5), (f3, a3, c4, f4), c4, f5);"),
+        ["c4", "f4", "a4", "f5"]
+    );
+    assert_eq!(
+        pitches("voice_lead((c4, e4, g4), (db5, fb5, ab5), c4, c5);"),
+        ["db4", "fb4", "ab4"]
+    );
+    assert_eq!(
+        pitches("voice_lead((b3, e4), (cb5, f4), b3, f4);"),
+        ["cb4", "f4"]
+    );
+    for args in [
+        "(c4, e4, g4), (d4, f4), c4, c5",
+        "(c4, g4), (d4, a4), c5, c4",
+        "(c4, g4), (d4, a4), c4, c4",
+        "(c4, g4), (d4, a4), c4, c11",
+    ] {
+        assert!(run(&format!("voice_lead({args});")).is_err(), "{args}");
+    }
+}
+
+#[test]
+fn articulation_variation_changes_playback_without_retiming_the_score() {
+    let source = r#"let phrase = [1/8 [c4, d4] p accent slur_start, 1/4 ~,
+        1/4 (db4, f4) mf staccato slur_end];
+        score { timeline { part {
+            phrase |> with_articulations([[], ["staccato", "accent", "accent"], "tenuto"]);
+        }; }; };"#;
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    let notes = &performance.tracks[0].notes;
+    assert_eq!(notes.len(), 4);
+    assert_eq!(notes[0].velocity, 48);
+    assert_eq!(notes[0].end, Fraction::new(1, 8));
+    assert_eq!(notes[1].start, Fraction::new(1, 8));
+    assert_eq!(notes[1].end, Fraction::new(1, 4));
+    assert_eq!(notes[1].sounding_end, Fraction::new(3, 16));
+    assert_eq!(notes[1].velocity, 60);
+    assert_eq!(notes[2].start, Fraction::new(1, 2));
+    assert_eq!(notes[2].sounding_end, notes[2].end);
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    for mark in [
+        "<accent/>",
+        "<staccato/>",
+        "<tenuto/>",
+        "<slur type=\"start\"/>",
+        "<slur type=\"stop\"/>",
+    ] {
+        assert_eq!(xml.matches(mark).count(), 1, "{mark}");
+    }
+    let mut midi = Vec::new();
+    MidiExporter {}.export(&score, &mut midi).unwrap();
+    let original = source.replace(
+        "phrase |> with_articulations([[], [\"staccato\", \"accent\", \"accent\"], \"tenuto\"])",
+        "phrase",
+    );
+    let Value::Score(original) = run(&original).unwrap() else {
+        panic!("Expected score")
+    };
+    let mut original_midi = Vec::new();
+    MidiExporter {}
+        .export(&original, &mut original_midi)
+        .unwrap();
+    assert_ne!(midi, original_midi);
+    assert!(run("with_articulations(1/4 c4, [\"slur_start\"]);").is_err());
+    assert!(run("with_articulations(1/4 c4, []);").is_err());
+}
+
+#[test]
 fn texture_resolves_sounding_register_held_chords_and_simultaneous_voices() {
     let Value::Score(score) = run(r#"score { timeline {
         part "Reeds" { @transpose_instrument (-1, -2); @rehearsal "Opening";

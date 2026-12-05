@@ -2,7 +2,7 @@
 
 use crate::editor::{source_completions, source_hover};
 use crate::errors::{CarmenError, Position};
-use crate::lexer::source_bindings;
+use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
 use crate::project::ProjectSource;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use percent_encoding::percent_decode_str;
@@ -12,13 +12,29 @@ use std::error::Error;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+const TOKEN_TYPES: [&str; 9] = [
+    "keyword",
+    "number",
+    "enumMember",
+    "modifier",
+    "string",
+    "comment",
+    "decorator",
+    "operator",
+    "function",
+];
+
 pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     let (connection, threads) = Connection::stdio();
     connection.initialize(json!({
         "positionEncoding": "utf-16",
         "textDocumentSync": {"openClose": true, "change": 1},
         "completionProvider": {},
-        "hoverProvider": true
+        "hoverProvider": true,
+        "semanticTokensProvider": {
+            "legend": {"tokenTypes": TOKEN_TYPES, "tokenModifiers": []},
+            "full": true
+        }
     }))?;
     let mut documents = HashMap::new();
     for message in &connection.receiver {
@@ -98,7 +114,10 @@ fn update_document(notification: Notification, docs: &mut Documents) -> Option<S
 
 fn answer(request: Request, docs: &Documents) -> Response {
     let method = request.method.as_str();
-    if !matches!(method, "textDocument/completion" | "textDocument/hover") {
+    if !matches!(
+        method,
+        "textDocument/completion" | "textDocument/hover" | "textDocument/semanticTokens/full"
+    ) {
         return Response::new_err(
             request.id,
             ErrorCode::MethodNotFound as i32,
@@ -109,6 +128,12 @@ fn answer(request: Request, docs: &Documents) -> Response {
     let document = params["textDocument"]["uri"]
         .as_str()
         .and_then(|uri| docs.get(uri));
+    if method == "textDocument/semanticTokens/full" {
+        return Response::new_ok(
+            request.id,
+            document.map(|doc| json!({"data": semantic_tokens(&doc.text)})),
+        );
+    }
     let position = &params["position"];
     let (Some(line), Some(column)) = (position["line"].as_u64(), position["character"].as_u64())
     else {
@@ -137,6 +162,53 @@ fn answer(request: Request, docs: &Documents) -> Response {
         }
     });
     Response::new_ok(request.id, result)
+}
+
+fn semantic_tokens(source: &str) -> Vec<usize> {
+    let mut data = Vec::new();
+    let mut scanned = 0;
+    let (mut line, mut column) = (0, 0);
+    let (mut last_line, mut last_column) = (0, 0);
+    for span in syntax_spans(source) {
+        let gap = &source[scanned..span.range.start];
+        if let Some((lines, tail)) = gap.rsplit_once('\n') {
+            line += 1 + lines.bytes().filter(|&byte| byte == b'\n').count();
+            column = tail.encode_utf16().count();
+        } else {
+            column += gap.encode_utf16().count();
+        }
+        let kind = match span.kind {
+            SyntaxKind::Keyword => 0,
+            SyntaxKind::Number => 1,
+            SyntaxKind::Pitch => 2,
+            SyntaxKind::Marking => 3,
+            SyntaxKind::String => 4,
+            SyntaxKind::Comment => 5,
+            SyntaxKind::Metadata => 6,
+            SyntaxKind::Operator => 7,
+            SyntaxKind::Function => 8,
+        };
+        for chunk in source[span.range.clone()].split_inclusive('\n') {
+            let length = chunk.trim_end_matches(['\r', '\n']).encode_utf16().count();
+            if length != 0 {
+                let delta = if line == last_line {
+                    column - last_column
+                } else {
+                    column
+                };
+                data.extend([line - last_line, delta, length, kind, 0]);
+                (last_line, last_column) = (line, column);
+            }
+            if chunk.ends_with('\n') {
+                line += 1;
+                column = 0;
+            } else {
+                column += chunk.encode_utf16().count();
+            }
+        }
+        scanned = span.range.end;
+    }
+    data
 }
 
 fn file_path(uri: &str) -> Option<PathBuf> {
@@ -276,7 +348,7 @@ fn byte_offset(source: &str, line: u64, column: u64) -> Option<usize> {
             return None;
         }
     }
-    Some(start + text.len())
+    (units == column).then_some(start + text.len())
 }
 
 fn parser_offset(source: &str, position: Position) -> usize {

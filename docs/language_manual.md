@@ -672,6 +672,23 @@ let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
 let answer = theme |> with_dynamics(["p", "mf", "f"]);
 ```
 
+- `with_articulations(phrase, groups)` replaces the local staccato, accent and tenuto markings. Give one group for every note or chord. Rests take no group. Use a name, a list of names for combined markings, or `[]` to clear a slot. The phrase keeps its pitches, exact durations, dynamics and slurs. Studio and MIDI play staccato at half the written duration and accents with 12 added velocity units, capped at 127. Tenuto uses the full written duration.
+
+```carmen
+let phrase = [1/8 c4 p slur_start, 1/8 ~, 1/4 (db4, f4) mf slur_end, 1/2 g4];
+let detached = phrase |> with_articulations(["staccato", ["accent", "tenuto"], []]);
+```
+
+- `voice_lead(from, target, low, high)` finds a voicing inside the inclusive register that moves the least in total semitones. Both chords must have the same size, from two to eight pitches. Source voices are ordered by sounding pitch. The target contributes its pitch classes, including doublings and written accidentals. The result avoids crossings and unisons, and ties resolve deterministically. It reports an error if the register cannot fit every target pitch. This is a voicing operation. Rules such as avoiding parallel fifths belong in the composer's choice of progression.
+
+```carmen
+let opening = (c4, e4, g4);
+let arrival = voice_lead(opening, (db5, fb5, ab5), c4, c5); // (db4, fb4, ab4)
+let phrase = [1/2 opening mp, 1/2 arrival mf];
+```
+
+The [Voicing Study](../examples/voicing-study.carmen) has independent controls for spacing and articulation. Export both versions to MIDI to listen over the same pulse, or compare the written parts in MusicXML.
+
 - `invert` or `I`: a pitch-class axis accepts pitches, pitch classes, pitch-class sets, chords and timed phrases. A specific pitch axis reflects the sounding pitches of a pitch, chord, or timed phrase around that axis.
 
   - Chromatic Inversion (around pitch class): Let $I_n$ be the inversion operator around pitch class $n$, then if $y = I_n(x)$ it means that $n - x = y \bmod 12$.
@@ -728,21 +745,9 @@ Run `carmen --version` to check which CLI build is active. In Studio, open **Car
 
 ### Editor integration
 
-Start the language server with `carmen --lsp`. It communicates over standard input and output. Configure your editor to start this command for `.carmen` files. The server provides name completion, built-in signatures and descriptions on hover, and syntax and include diagnostics while editing. Open project includes in the same editor session to use their unsaved contents.
+Start the language server with `carmen --lsp`. It communicates over standard input and output. The server provides syntax highlighting, name completion, built-in help on hover, and syntax and include diagnostics while editing. Open project includes in the same editor session to use their unsaved contents.
 
-With Neovim 0.11, add this to your Lua configuration. Point `cmd` to the built `carmen` executable if it is outside your `PATH`.
-
-```lua
-vim.filetype.add({ extension = { carmen = "carmen" } })
-vim.lsp.config("carmen", {
-  cmd = { "carmen", "--lsp" },
-  filetypes = { "carmen" },
-  root_markers = { ".git" },
-})
-vim.lsp.enable("carmen")
-```
-
-Open a Carmen file and press `K` over a built-in such as `range` to open its help. The CLI's `--functions` command searches the same catalog. [Language Server Protocol specification](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/)
+Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runtime files](../editors/neovim/README.md). Point your editor at the `carmen` executable if it is outside your `PATH`. Hover over a built-in such as `range` to find its arguments and purpose. The CLI's `--functions` command searches the same catalog.
 
 ### LLM integration
 

@@ -3,8 +3,8 @@
 use crate::common::fraction::Fraction;
 use crate::core::{
     context::{measures, rehearsal_marks, timeline_settings, MeterMap},
-    Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MusicalEvent,
-    NoteSource, Part, Pitch, Score, Timeline,
+    Attribute, Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue,
+    MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
 use crate::interpreter::Value;
@@ -33,6 +33,8 @@ pub struct PerformanceTrack {
 pub struct PerformanceNote {
     pub start: Fraction,
     pub end: Fraction,
+    /// Audible release in whole notes. The written duration still ends at `end`.
+    pub sounding_end: Fraction,
     pub pitch: Pitch,
     pub midi: u8,
     pub velocity: u8,
@@ -188,6 +190,7 @@ impl Performance {
                     start,
                     &mut Dynamic::Mp,
                     transposition,
+                    Attack::default(),
                 )?;
                 for voice in part.staves.iter().flat_map(|staff| &staff.voices) {
                     append_notes(
@@ -196,6 +199,7 @@ impl Performance {
                         start,
                         &mut Dynamic::Mp,
                         transposition,
+                        Attack::default(),
                     )?;
                 }
                 track.notes.sort_by_key(|note| note.start);
@@ -247,14 +251,26 @@ impl Performance {
     }
 }
 
+#[derive(Default, Clone, Copy)]
+struct Attack {
+    staccato: bool,
+    accent: bool,
+}
+
 fn append_notes(
     notes: &mut Vec<PerformanceNote>,
     events: &[MusicalEvent],
     offset: Fraction,
     dynamic: &mut Dynamic,
     transposition: i32,
+    first_attack: Attack,
 ) -> Result<()> {
+    let mut inherited = first_attack;
     for event in events {
+        let attack = Attack {
+            staccato: inherited.staccato || event.attributes.contains(&Attribute::Staccato),
+            accent: inherited.accent || event.attributes.contains(&Attribute::Accent),
+        };
         if let Some(marking) = event.dynamic {
             *dynamic = marking;
         }
@@ -268,11 +284,23 @@ fn append_notes(
                     pitch.to_note_name()
                 )));
             }
-            let velocity = dynamic.to_velocity().min(127);
+            let mut velocity = dynamic.to_velocity().min(127);
             if velocity > 0 {
+                if attack.accent {
+                    velocity = (velocity + 12).min(127);
+                }
+                // Keep the full gate if an unusually fine written grid cannot represent its midpoint.
+                let sounding_end = if attack.staccato {
+                    (start + event.duration.fraction * Fraction::new(1, 2))
+                        .checked(span())
+                        .unwrap_or(end)
+                } else {
+                    end
+                };
                 notes.push(PerformanceNote {
                     start,
                     end,
+                    sounding_end,
                     pitch,
                     midi: midi as u8,
                     velocity,
@@ -289,10 +317,11 @@ fn append_notes(
                 }
             }
             EventContent::Sequence(inner) => {
-                append_notes(notes, inner, start, dynamic, transposition)?
+                append_notes(notes, inner, start, dynamic, transposition, attack)?
             }
             EventContent::Rest => {}
         }
+        inherited = Attack::default();
     }
     Ok(())
 }
