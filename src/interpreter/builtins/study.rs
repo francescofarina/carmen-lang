@@ -108,7 +108,7 @@ impl BuiltinFunction for Study {
     }
 }
 
-fn playable_pitch(value: &Value) -> Option<Pitch> {
+pub(super) fn playable_pitch(value: &Value) -> Option<Pitch> {
     match value {
         Value::Pitch(pitch)
             if pitch.cents() == 0 && (0..=127).contains(&pitch.sounding_semitone()) =>
