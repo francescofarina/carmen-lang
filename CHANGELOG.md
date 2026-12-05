@@ -11,7 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- add composition constraints, MIDI import and eighth-tone engraving ([#47](https://github.com/francescofarina/carmen-lang/pull/47))
+- Define and rank composition rules across distant rhythmic and harmonic steps. The quartet and imitation studies demonstrate alternatives that keep selected material fixed.
+- Try expressions against the current score and its includes through the CLI, editor integrations, and Studio’s Function Lab.
+- Import Standard MIDI as editable music with original or quantized timing. Import compressed MusicXML and set separate page layouts for the full score and individual parts.
+- Engrave eighth tones, track spectral partials over time, reuse tuning ratios and scales, and define additive harmonics for Studio playback.
+- Explore motif recurrence, harmonic changes, register, and texture with the shared analysis tools.
+
+The [language manual](https://github.com/francescofarina/carmen-lang/blob/v0.6.0/docs/language_manual.md) includes runnable examples. [Composition workflows PR](https://github.com/francescofarina/carmen-lang/pull/47)
+
+### Rust API compatibility
+
+- Update exhaustive matches on `MetadataKey` and `MetadataValue` to handle `Harmonics` and `Page`. The numeric discriminants for `MetadataKey::Cue` and `MetadataKey::ReplacePitch` changed.
 
 ## [0.5.2](https://github.com/francescofarina/carmen-lang/compare/v0.5.1...v0.5.2) - 2026-12-05
 
