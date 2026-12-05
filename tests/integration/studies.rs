@@ -85,11 +85,126 @@ fn grid_preferences_rank_complete_paths_and_check_reports_each_failed_rule() {
 }
 
 #[test]
+fn scoped_grid_keeps_older_choices_until_their_last_use_and_ranks_across_costs() {
+    let definitions = "def same(rows) { at(at(rows, 0), 0) == at(at(rows, 1), 0); };
+        def favour_one(rows) { 1 - at(at(rows, 0), 0); };
+        let grid = [[[0, 1]], [[0, 1]], [[0, 1]]];
+        let return_rule = [[[1, 3], same]];
+        let preference = [[[1, 3], favour_one]];";
+    let realization = |rank| {
+        run(&format!("{definitions} solve_grid(grid, [], across=return_rule, prefer_across=preference, alternative={rank});")).unwrap()
+    };
+    let mut found = Vec::new();
+    for rank in 1..=4 {
+        let answer = realization(rank);
+        let Value::List(rows) = &answer else {
+            panic!("Expected a grid")
+        };
+        assert_eq!(rows[0], rows[2]);
+        assert_eq!(
+            rows[0],
+            run(if rank < 3 { "[1];" } else { "[0];" }).unwrap()
+        );
+        assert!(!found.contains(&answer));
+        found.push(answer);
+    }
+    assert!(run(&format!(
+        "{definitions} solve_grid([[[0, 1]], [0], [1]], [], across=return_rule);"
+    ))
+    .is_ok());
+    let failure = run(&format!(
+        "{definitions} solve_grid([[0], [0], [1]], [], across=return_rule);"
+    ))
+    .unwrap_err();
+    assert!(
+        failure.source.to_string().contains("Step 3")
+            && failure.source.to_string().contains("same at steps [1, 3]")
+    );
+    assert_eq!(
+        run(&format!(
+            "{definitions} check_grid([[0], [0], [1]], [], across=return_rule);"
+        ))
+        .unwrap(),
+        run("[[3, \"same\", [1, 3]]];").unwrap()
+    );
+    for bad_scope in ["[]", "[0, 2]", "[2, 2]", "[3, 1]", "[1, 4]"] {
+        assert!(
+            run(&format!(
+                "{definitions} solve_grid(grid, [], across=[[{bad_scope}, same]]);"
+            ))
+            .is_err(),
+            "{bad_scope}"
+        );
+    }
+    let limited = run("def any(rows) { true; }; let choices = [range(0, 16)];
+        solve_grid([choices, choices, choices, [0]], [], across=[[[1, 2, 3, 4], any]]);")
+    .unwrap_err()
+    .source
+    .to_string();
+    assert!(
+        limited.contains("Step 3") && limited.contains("reachable histories"),
+        "{limited}"
+    );
+}
+
+#[test]
+fn imitation_study_preserves_the_answer_and_return_while_changing_the_rhythms() {
+    use carmen_lang::common::fraction::Fraction;
+    let source = carmen_lang::editor::function_study("imitation").unwrap();
+    let mut rhythms = Vec::new();
+    for realization in 1..=4 {
+        let Value::Score(score) = run_with_controls(
+            source,
+            &BTreeMap::from([("realization".into(), realization)]),
+        )
+        .unwrap() else {
+            panic!("Expected the study score");
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        assert_eq!(performance.length, Fraction::new(4, 1));
+        let [flute, clarinet] = performance.tracks.as_slice() else {
+            panic!("Expected two parts");
+        };
+        let pitch = |track: &carmen_lang::performance::PerformanceTrack, step: u32| {
+            track
+                .notes
+                .iter()
+                .find(|note| note.start == Fraction::new(step - 1, 8))
+                .map(|note| note.midi)
+        };
+        for step in [1_u32, 3, 4, 6] {
+            assert_eq!(
+                pitch(flute, step + 8),
+                pitch(clarinet, step).map(|midi| midi + 7)
+            );
+        }
+        let opening = if realization < 3 { 60 } else { 64 };
+        assert_eq!(
+            [1, 25, 32].map(|step| pitch(clarinet, step)),
+            [Some(opening); 3]
+        );
+        let upbeats = [13, 15, 29, 31].map(|step| pitch(flute, step).is_some());
+        assert_ne!(upbeats[0], upbeats[1]);
+        assert_eq!(upbeats[..2], [upbeats[3], upbeats[2]]);
+        rhythms.push(upbeats);
+    }
+    assert_ne!(rhythms[0], rhythms[1]);
+    assert_eq!(
+        run(&format!("{source}\nrule_issues;")).unwrap(),
+        Value::List(Vec::new())
+    );
+}
+
+#[test]
 fn reusable_tunings_and_composition_material_have_stable_values() {
     for (expression, expected) in [
         (
             "scale_pitch(c4, -1, [0, ratio_cents(3, 2)]);",
             "tune(g3, 2);",
+        ),
+        (
+            "[c#4 == db4, tune(c4, 25) != c4, 2/8 == 1/4, ~ == ~, c4 != ~];",
+            "[true, true, true, true, true];",
         ),
         ("scale_pitch(c4, 2, [0, 300], period=900);", "a4;"),
         (

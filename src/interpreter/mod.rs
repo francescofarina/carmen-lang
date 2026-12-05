@@ -2033,6 +2033,21 @@ impl Interpreter {
                 Ok(Value::Boolean(a != b))
             }
 
+            (a, operation @ (BinaryOp::Equal | BinaryOp::NotEqual), b)
+                if matches!(
+                    (a, b),
+                    (Value::Pitch(_), Value::Pitch(_))
+                        | (Value::PitchClass(_), Value::PitchClass(_))
+                        | (Value::Duration(_), Value::Duration(_))
+                        | (Value::Rest, _)
+                        | (_, Value::Rest)
+                ) =>
+            {
+                Ok(Value::Boolean(
+                    (a == b) == matches!(operation, BinaryOp::Equal),
+                ))
+            }
+
             // Logical operations
             (Value::Boolean(a), BinaryOp::And, Value::Boolean(b)) => Ok(Value::Boolean(*a && *b)),
             (Value::Boolean(a), BinaryOp::Or, Value::Boolean(b)) => Ok(Value::Boolean(*a || *b)),

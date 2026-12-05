@@ -746,7 +746,7 @@ Open [Harmony Study](../examples/harmony-study.carmen) with `carmen --try harmon
 
 #### Composer-defined rules
 
-`solve_grid(grid, rules, prefer=[], alternative=1)` fills a sequence of steps. Each row contains one cell per voice or parameter. A cell can fix a pitch, rest, duration, boolean or number, or list the permitted choices. Index rows from 1 in rules and access cells with zero-based `at`.
+`solve_grid(grid, rules, prefer=[], alternative=1, across=[], prefer_across=[])` fills a sequence of steps. Each row contains one cell per voice or parameter. A cell can fix a pitch, rest, duration, boolean or number, or list the permitted choices. Index rows from 1 in rules and access cells with zero-based `at`.
 
 ```carmen
 def avoid_unisons(step, previous, current) {
@@ -758,9 +758,26 @@ let grid = solve_grid([[c4, [c4, e4]], [d4, [d4, f4]]], [avoid_unisons]);
 
 A rule takes `(step, previous, current)` and returns a boolean. `previous` is empty at step 1. A preference takes the same arguments and returns a nonnegative integer cost. Total cost is summed across the passage, and `alternative=2` through `8` request successively ranked realizations where available. `check_grid(written, rules)` applies the same rules to an already filled grid and returns `[step, rule_name]` for each failure. Use pure functions so rule results depend only on their inputs and the project bindings they read.
 
+Use `cell == ~` to test for a rest. Pitch equality compares sounding pitch with tuning offsets. Durations compare exact fractions.
+
 Use `profile_grid(written)` to derive starting ranges and movement limits from authored notes. Each column reports `[lowest_pitch, highest_pitch, largest_leap_in_semitones, sounded_cells]`. It measures leaps between consecutive sounding cells and skips rests. You can reuse those values in another rule or adjust them before solving.
 
-Use [Quartet Revision](../examples/quartet-revision.carmen) via `carmen --try solve_grid` or Studio’s **Function Lab**. Set `revision` to `0` to hear the written quartet. In alternatives `1` through `4`, only the inner parts in bars 5–12 may change. The rule asks for thirds and sixths above the bass on downbeats and the preference favours small inner-voice motion. `original_issues` shows the steps that fail the downbeat rule. The solver has a bounded search and supports current-step and adjacent-step relationships. Define the rhythm grid before solving and use the resulting cells in a timed phrase.
+Use [Quartet Revision](../examples/quartet-revision.carmen) via `carmen --try solve_grid` or Studio’s **Function Lab**. Set `revision` to `0` to hear the written quartet. In alternatives `1` through `4`, only the inner parts in bars 5–12 may change. The rule asks for thirds and sixths above the bass on downbeats and the preference favours small inner-voice motion. `original_issues` shows the steps that fail the downbeat rule.
+
+#### Rules across a passage
+
+Use `across` to relate distant steps, such as an opening and a return. Each entry is `[[step, ...], rule]`. Steps are in increasing order and use the same one-based numbering as local rules. The function gets one argument containing just those rows in order and returns a boolean. `prefer_across` takes entries of the same form and adds each function’s nonnegative integer cost once. Local and scoped costs contribute to the same ranking.
+
+```carmen
+def return_to_opening(rows) { at(at(rows, 0), 0) == at(at(rows, 1), 0); };
+let form = [[[1, 4], return_to_opening]];
+let line = solve_grid([[[c4, e4]], [d4], [g4], [e4]], [], across=form);
+1/4 (for (row in line) { at(row, 0); });
+```
+
+`check_grid(written, rules, across=form)` reports a scoped failure as `[last_step, rule_name, steps]`. Local failures still have two fields. `solve_grid` names the blocked rule and its steps if a passage has no reachable solution. With wide domains or many overlapping scopes the solver can reach its work limit. Fix more cells or reduce a scope to the steps its rule reads.
+
+[Imitation and Return](../examples/imitation-and-return.carmen) uses an eighth-note grid shared by two voices. One voice answers the other a fifth higher after a bar, each voice can attack or rest on its own steps, and the opening pitch returns in the final bar. Use `carmen --try imitation` or open the study in Studio’s **Function Lab**. Change `realization` to hear four admissible combinations of opening pitch and flute upbeat.
 
 #### Composition material and analysis
 

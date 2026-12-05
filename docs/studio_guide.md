@@ -78,6 +78,8 @@ Select **harmonize** in Function Lab to try the eight-bar Harmony Study. Edit th
 
 Choose **Current project** in Function Lab to try expressions with the score’s functions and unsaved includes. Use **Run in Project** to see a returned value or audition a musical result. **Pin as A**, edit the expression, and run again to compare the two results on the same passage. **Append to Score** makes one undoable edit after a successful full experiment. Open the entry file before applying. Try the **solve_grid** study for a 16-bar quartet revision using [composer-defined rules](language_manual.md#composer-defined-rules).
 
+Choose **Imitation and Return** to hear how a rule can connect non-adjacent steps. Pin realization `1` as A, change the first value in `control realization(1, 1, 4)` to `2`, and run again. The flute’s upbeat shifts while the delayed answer and the return still satisfy their rules. For an impossible trial, change `+ 7` in `answer_at_the_fifth` to `+ 12`. The diagnostic names the rule and the two steps it connects. [Rules across a passage](language_manual.md#rules-across-a-passage)
+
 In Audio Spectrum, set **Frames** above one and choose the step between windows to follow partials through time. Select a point on the plot to set a new start time, then analyse again. **Play Recording** auditions the source range and **Play** auditions the generated music. Silent frames become rests.
 
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.

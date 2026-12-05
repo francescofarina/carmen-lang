@@ -4,32 +4,57 @@ use crate::interpreter::builtins::{function_help, search_functions, FunctionHelp
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind, TokenType};
 use std::ops::Range;
 
-const STUDIES: &[(&str, &str)] = &[
-    ("solve_grid", include_str!("../examples/quartet-revision.carmen")),
-    ("harmonize", include_str!("../examples/harmony-study.carmen")),
-    ("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
-    ("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
-    ("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
-    ("scale_pitch", "let ratios = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];\n1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, ratios); }) mp;\n"),
-    ("voice_lead", include_str!("../examples/voicing-study.carmen")),
-    ("with_pitches", "let theme = 1/4 [c4, e4, ~, g4] mp;\nlet answer = theme |> with_pitches([d4, f4, ab4]);\n[theme, answer];\n"),
-    ("with_rhythm", "let theme = [1/4 c4, 1/4 d4, 1/4 g4, 1/4 e4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\n[theme, answer];\n"),
-    ("with_dynamics", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_dynamics([\"p\", \"mp\", \"mf\", \"f\"]);\n[theme, answer];\n"),
-    ("with_articulations", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_articulations([\"staccato\", [\"staccato\", \"accent\"], [], \"tenuto\"]);\n[theme, answer];\n"),
-    ("retrograde", "let theme = [1/8 c4, 3/8 e4, 1/4 ~, 1/4 gs4];\n[theme, theme |> retrograde()];\n"),
+struct Study {
+    name: &'static str,
+    function: &'static str,
+    title: Option<&'static str>,
+    source: &'static str,
+}
+
+impl Study {
+    const fn builtin(name: &'static str, source: &'static str) -> Self {
+        Self {
+            name,
+            function: name,
+            title: None,
+            source,
+        }
+    }
+}
+
+const STUDIES: &[Study] = &[
+    Study::builtin("solve_grid", include_str!("../examples/quartet-revision.carmen")),
+    Study {
+        name: "imitation",
+        function: "solve_grid",
+        title: Some("Imitation and Return"),
+        source: include_str!("../examples/imitation-and-return.carmen"),
+    },
+    Study::builtin("harmonize", include_str!("../examples/harmony-study.carmen")),
+    Study::builtin("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
+    Study::builtin("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
+    Study::builtin("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
+    Study::builtin("scale_pitch", "let ratios = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];\n1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, ratios); }) mp;\n"),
+    Study::builtin("voice_lead", include_str!("../examples/voicing-study.carmen")),
+    Study::builtin("with_pitches", "let theme = 1/4 [c4, e4, ~, g4] mp;\nlet answer = theme |> with_pitches([d4, f4, ab4]);\n[theme, answer];\n"),
+    Study::builtin("with_rhythm", "let theme = [1/4 c4, 1/4 d4, 1/4 g4, 1/4 e4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\n[theme, answer];\n"),
+    Study::builtin("with_dynamics", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_dynamics([\"p\", \"mp\", \"mf\", \"f\"]);\n[theme, answer];\n"),
+    Study::builtin("with_articulations", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_articulations([\"staccato\", [\"staccato\", \"accent\"], [], \"tenuto\"]);\n[theme, answer];\n"),
+    Study::builtin("retrograde", "let theme = [1/8 c4, 3/8 e4, 1/4 ~, 1/4 gs4];\n[theme, theme |> retrograde()];\n"),
 ];
 
 pub fn function_study(name: &str) -> Option<&'static str> {
     STUDIES
         .iter()
-        .find_map(|&(key, source)| (key == name).then_some(source))
+        .find(|study| study.name == name)
+        .map(|study| study.source)
 }
 
 /// The executable examples and their built-in documentation for editor clients.
 pub fn function_studies_json() -> String {
-    serde_json::Value::Array(STUDIES.iter().map(|&(name, source)| {
-        let help = function_help(name).expect("studies refer to registered built-ins");
-        serde_json::json!({"name":name, "signature":help.signature(), "summary":help.summary, "source":source})
+    serde_json::Value::Array(STUDIES.iter().map(|study| {
+        let help = function_help(study.function).expect("studies refer to registered built-ins");
+        serde_json::json!({"name":study.name, "title":study.title, "signature":help.signature(), "summary":help.summary, "source":study.source})
     }).collect()).to_string()
 }
 
