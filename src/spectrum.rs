@@ -82,7 +82,7 @@ pub fn analyze_wav(
     }
     let reference = (frames as f64 / 4.0).powi(2) * channels as f64;
     let strongest = power.iter().copied().fold(0.0, f64::max);
-    let threshold = (strongest * 1e-5).max(reference * 1e-9);
+    let threshold = (strongest * 10.0_f64.powf(-4.5)).max(reference * 1e-9);
     let mut partials: Vec<_> = power
         .windows(3)
         .enumerate()
@@ -111,7 +111,8 @@ pub fn analyze_wav(
         })
         .collect();
     partials.sort_by(|a, b| b.dbfs.total_cmp(&a.dbfs).then(a.hz.total_cmp(&b.hz)));
-    let separation = 3.0 * rate / frames as f64;
+    // Separate peaks by the Hann window's main-lobe width on the original sample grid.
+    let separation = 4.0 * rate / frames as f64;
     let mut retained: Vec<Partial> = Vec::with_capacity(peaks);
     for part in partials {
         if retained

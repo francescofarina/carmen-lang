@@ -9,8 +9,11 @@ const STUDIES: &[(&str, &str)] = &[
     ("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
     ("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
     ("voice_lead", include_str!("../examples/voicing-study.carmen")),
-    ("with_rhythm", "let theme = [1/4 c4, 1/4 d4, 1/4 g4, 1/4 e4];\ntheme;\ntheme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\n"),
-    ("with_articulations", "let theme = 1/4 [c4, e4, g4, c5] mp;\ntheme;\ntheme |> with_articulations([\"staccato\", [\"staccato\", \"accent\"], [], \"tenuto\"]);\n"),
+    ("with_pitches", "let theme = 1/4 [c4, e4, ~, g4] mp;\nlet answer = theme |> with_pitches([d4, f4, ab4]);\n[theme, answer];\n"),
+    ("with_rhythm", "let theme = [1/4 c4, 1/4 d4, 1/4 g4, 1/4 e4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\n[theme, answer];\n"),
+    ("with_dynamics", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_dynamics([\"p\", \"mp\", \"mf\", \"f\"]);\n[theme, answer];\n"),
+    ("with_articulations", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_articulations([\"staccato\", [\"staccato\", \"accent\"], [], \"tenuto\"]);\n[theme, answer];\n"),
+    ("retrograde", "let theme = [1/8 c4, 3/8 e4, 1/4 ~, 1/4 gs4];\n[theme, theme |> retrograde()];\n"),
 ];
 
 pub fn function_study(name: &str) -> Option<&'static str> {

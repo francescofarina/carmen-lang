@@ -796,7 +796,7 @@ comparison. [Studio guide](studio_guide.md#saved-takes-and-comparisons)
 
 ### Running Scripts
 
-Use `carmen --try counterpoint` to print an executable example. Save it to a file to change the domains and render another solution. In Studio, **Help → Function Lab…** opens editable examples with playback and a piano roll.
+Use `carmen --try counterpoint` to print an executable example. Save it to a file to change the domains and render another solution. In Studio, **Help → Function Lab…** opens editable examples with playback, a piano roll and notation.
 
 To execute a Carmen script file, pass the filename as an argument to the `carmen` command:
 
@@ -858,7 +858,7 @@ carmen --spectrum bell.wav 0.25 0.5 6 > partials.carmen
 carmen --export musicxml partials.carmen partials.musicxml
 ```
 
-In **Function Lab**, select **Audio spectrum** to choose the WAV and see its detected peaks alongside the source. Use a longer window when separating closely spaced partials.
+In **Function Lab**, select **Audio spectrum** to choose the WAV and see its detected peaks alongside the source. The analysis filters weak peaks and separates nearby peaks by the resolution of the window. Use a longer window when separating closely spaced partials.
 
 ### Importing MusicXML
 
