@@ -205,6 +205,23 @@ impl LilyPondExporter {
         // LilyPond version declaration
         output.push_str("\\version \"2.24.3\"\n\n");
 
+        if let Some(MetadataValue::Page(paper, landscape, points)) = score
+            .context_changes
+            .iter()
+            .rev()
+            .find(|change| change.key == MetadataKey::Page)
+            .map(|change| &change.value)
+        {
+            let orientation = if *landscape { "landscape" } else { "" };
+            writeln!(
+                output,
+                "#(set-default-paper-size \"{}{orientation}\")",
+                paper.name()
+            )
+            .unwrap();
+            writeln!(output, "#(set-global-staff-size {points})\n").unwrap();
+        }
+
         // Header section with metadata
         output.push_str("\\header {\n");
         let title = score

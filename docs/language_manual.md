@@ -1013,6 +1013,27 @@ Export reports unsupported meters and conflicting channel assignments.
 
 MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
 
+#### Print layouts for scores and parts
+
+Set `@page (paper, orientation, staff_size);` directly in a score for its LilyPond layout and PDFs. Paper can be `"a3"`, `"a4"`, `"b4"`, or `"letter"`. Orientation is `"portrait"` or `"landscape"`. The staff size is 10–40 points and can include a decimal. A declaration at the start of a part overrides all three settings for that player’s extracted part. Other parts inherit the score layout. A score without a declaration uses LilyPond’s defaults. The setting applies to engraving and leaves MIDI and MusicXML musical data unchanged.
+
+```carmen
+score "Reading Session" {
+    @page ("a3", "landscape", 16);
+    timeline {
+        part "Flute" { 1/2 g4; };
+        part "Cello" { @page ("letter", "portrait", 19.5); @clef "bass"; 1/2 c3; };
+    };
+};
+```
+
+For text, LilyPond, MIDI, or MusicXML export, `--part N` selects a player by its one-based position in the movement. Supply `--movement M` when the score has multiple movements. The isolated part keeps the shared meter, tempo, rehearsal marks, and silence through the end of the movement. The [Reading Session example](../examples/print-layout.carmen) has an A3 full score, an A4 flute part, and a Letter cello part.
+
+```bash
+carmen --export lilypond examples/print-layout.carmen score.ly
+carmen --export lilypond --part 2 examples/print-layout.carmen cello.ly
+```
+
 ### Comparing written bars and exporting exact attacks
 
 These commands are available in Carmen 0.3.1 and later.

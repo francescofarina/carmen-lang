@@ -134,30 +134,9 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         }
     }
 
-    if let [_, action, format, selector, rest @ ..] = args.as_slice() {
-        if action == "--export" && selector == "--movement" {
-            let [number, input, output @ ..] = rest else {
-                return Err(ErrorSource::Cli(
-                    "Usage: --export <format> --movement <number> <file> [output]".into(),
-                ));
-            };
-            let number = number
-                .parse::<usize>()
-                .ok()
-                .filter(|number| *number > 0)
-                .ok_or_else(|| ErrorSource::Cli("Movement numbers start at 1".into()))?;
-            if output.len() > 1 {
-                return Err(ErrorSource::Cli(
-                    "Use at most one export output path".into(),
-                ));
-            }
-            return export_file(
-                format,
-                input,
-                output.first().map(String::as_str),
-                Some(number),
-                &controls,
-            );
+    if let [_, action, format, rest @ ..] = args.as_slice() {
+        if action == "--export" {
+            return export_args(format, rest, &controls);
         }
     }
 
@@ -256,15 +235,6 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         [_, flag, input, output @ ..] if flag == "--inspect" && output.len() <= 1 => {
             inspect_file(input, output.first().map(String::as_str))
         }
-        [_, flag, format, input, output @ ..] if flag == "--export" && output.len() <= 1 => {
-            export_file(
-                format,
-                input,
-                output.first().map(String::as_str),
-                None,
-                &controls,
-            )
-        }
         _ => {
             print_usage(&args[0]);
             Err(ErrorSource::Cli("Invalid command arguments".into()))
@@ -304,6 +274,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --export <format> <file>    Export to stdout");
     eprintln!("  --export <format> <file> <output>  Export to file");
     eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
+    eprintln!("  --export <format> [--movement <number>] --part <number> <file> [output]  Export one player part");
     eprintln!();
     eprintln!("Export formats:");
     eprintln!("  text                        Plain text format");
@@ -438,19 +409,61 @@ fn inspect_file(filename: &str, output_file: Option<&str>) -> Result<(), ErrorSo
     }
 }
 
-/// Exports a Carmen score to various formats.
-///
-/// The input file must evaluate to a Score value when interpreted.
-///
-/// # Arguments
-/// * `format_str` - Export format ("text", "lilypond", or "ly")
-/// * `input_file` - Path to the Carmen file containing the score
-/// * `output_file` - Optional output file path (uses stdout if None)
+/// Parse a full score, movement or player-part export command.
+fn export_args(
+    format: &str,
+    mut args: &[String],
+    controls: &BTreeMap<String, i32>,
+) -> Result<(), ErrorSource> {
+    const USAGE: &str =
+        "Usage: --export <format> [--movement <number>] [--part <number>] <file> [output]";
+    let mut movement = None;
+    let mut part = None;
+    while let [flag, tail @ ..] = args {
+        let (setting, label) = match flag.as_str() {
+            "--movement" => (&mut movement, "Movement"),
+            "--part" => (&mut part, "Part"),
+            _ => break,
+        };
+        if setting.is_some() {
+            return Err(ErrorSource::Cli(format!("Use {flag} once per export")));
+        }
+        let [number, remaining @ ..] = tail else {
+            return Err(ErrorSource::Cli(format!("Supply a number after {flag}")));
+        };
+        *setting = Some(
+            number
+                .parse::<usize>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| ErrorSource::Cli(format!("{label} numbers start at 1")))?,
+        );
+        args = remaining;
+    }
+    let [input, output @ ..] = args else {
+        return Err(ErrorSource::Cli(USAGE.into()));
+    };
+    if output.len() > 1 {
+        return Err(ErrorSource::Cli(format!(
+            "Use at most one export output path.\n{USAGE}"
+        )));
+    }
+    export_file(
+        format,
+        input,
+        output.first().map(String::as_str),
+        movement,
+        part,
+        controls,
+    )
+}
+
 fn export_file(
     format_str: &str,
     input_file: &str,
     output_file: Option<&str>,
     movement: Option<usize>,
+    part: Option<usize>,
     controls: &BTreeMap<String, i32>,
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
@@ -470,6 +483,11 @@ fn export_file(
 
     let score = read_score(input_file, controls)?;
     let Some(format) = format else {
+        if part.is_some() {
+            return Err(ErrorSource::Cli(
+                "Use --part with text, LilyPond, MIDI, or MusicXML".into(),
+            ));
+        }
         if format_name == "texture-analysis" {
             if let Some(number) =
                 movement.filter(|number| !(1..=score.timelines().count()).contains(number))
@@ -499,7 +517,20 @@ fn export_file(
         let csv = cue_sheet_csv(&points, score.name.as_deref().unwrap_or("Score"), None);
         return write_output(csv.as_bytes(), output_file);
     };
-    let score = if let Some(number) = movement {
+    let score = if let Some(part) = part {
+        let number = match movement {
+            Some(number) => number,
+            None if score.timelines().count() == 1 => 1,
+            None => {
+                return Err(ErrorSource::Cli(
+                    "Choose a movement with --movement before exporting a player part".into(),
+                ))
+            }
+        };
+        score
+            .player_part(number, part)
+            .map_err(|error| error.source)?
+    } else if let Some(number) = movement {
         score
             .movement_score(number)
             .ok_or_else(|| ErrorSource::Cli(format!("No movement numbered {number}")))?
