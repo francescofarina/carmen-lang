@@ -1,0 +1,10 @@
+let cantus = [c4, d4, e4, d4, c4];
+let domains = [g4, [f4, a4, b4], [g4, b4, c5], [f4, a4, b4], e4];
+let upper = counterpoint(cantus, domains, 5);
+score "Counterpoint Study" {
+    @tempo 84;
+    timeline {
+        part "Counterpoint" { @instrument "flute"; 1/2 upper mp; };
+        part "Cantus" { @instrument "cello"; 1/2 cantus p; };
+    };
+};

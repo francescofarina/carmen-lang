@@ -210,11 +210,24 @@ impl MidiExporter {
             if player.is_some_and(|selected| selected != index) {
                 continue;
             }
-            let mut by_pitch = [0; 128];
+            let mut by_pitch = [[0; 128]; 16];
             let mut events = Vec::with_capacity(part.notes.len() * 2 + part.programs.len());
-            for (time, program) in settings(&part.programs, clip) {
-                events.push((time, 1_u8, program, 0));
+            let base_cents = part
+                .notes
+                .iter()
+                .filter(|note| {
+                    clip.is_none()
+                        || (ticks(note.sounding_end) > origin && ticks(note.start) < limit)
+                })
+                .map(|note| note.pitch.cents())
+                .min_by_key(|cents| cents.abs())
+                .unwrap_or(0);
+            if channel == 9 && base_cents != 0 {
+                return Err(invalid(
+                    "MIDI channel 10 cannot render microtonal percussion",
+                ));
             }
+            let mut channels = BTreeMap::from([(base_cents, channel)]);
             for note in &part.notes {
                 let start = ticks(note.start);
                 let written_end = ticks(note.end);
@@ -229,24 +242,64 @@ impl MidiExporter {
                         part.name
                     )));
                 }
-                if by_pitch[note.midi as usize] > start {
+                let cents = note.pitch.cents();
+                let note_channel = match channels.entry(cents) {
+                    std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                    std::collections::btree_map::Entry::Vacant(entry) => {
+                        if channel == 9 {
+                            return Err(invalid(
+                                "MIDI channel 10 cannot render microtonal percussion",
+                            ));
+                        }
+                        *entry.insert(available.next().ok_or_else(|| {
+                            invalid("MIDI has no free channels for the distinct tunings in this passage")
+                        })?)
+                    }
+                };
+                let previous_end = &mut by_pitch[note_channel as usize][note.midi as usize];
+                if *previous_end > start {
                     return Err(invalid(format!(
                         "Overlapping {} notes in {} need separate MIDI parts",
                         note.pitch.to_note_name(),
                         part.name
                     )));
                 }
-                by_pitch[note.midi as usize] = end;
-                events.push((start, 2, note.midi, note.velocity));
-                events.push((end, 0, note.midi, 0));
+                *previous_end = end;
+                events.push((start, 2, note_channel, note.midi, note.velocity));
+                events.push((end, 0, note_channel, note.midi, 0));
+            }
+            for &note_channel in channels.values() {
+                for (time, program) in settings(&part.programs, clip) {
+                    events.push((time, 1, note_channel, program, 0));
+                }
             }
             events.sort_unstable();
             let mut track = vec![0, 0xff, 0x03];
             delta(&mut track, part.name.len() as u64)?;
             track.extend_from_slice(part.name.as_bytes());
             let mut cursor = 0;
+            for (&cents, &note_channel) in channels.iter().filter(|(cents, _)| **cents != 0) {
+                // Set the bend range explicitly and deselect the RPN before any note starts.
+                for (control, value) in
+                    [(101, 0), (100, 0), (6, 2), (38, 0), (101, 127), (100, 127)]
+                {
+                    write_event(
+                        &mut track,
+                        &mut cursor,
+                        0,
+                        &[note_channel | 0xb0, control, value],
+                    )?;
+                }
+                let bend = (8192.0 + f64::from(cents) * (8192.0 / 200.0)).round() as u16;
+                write_event(
+                    &mut track,
+                    &mut cursor,
+                    0,
+                    &[note_channel | 0xe0, (bend & 127) as u8, (bend >> 7) as u8],
+                )?;
+            }
             let mut clock_events = clock.iter().peekable();
-            for (time, kind, pitch, velocity) in events {
+            for (time, kind, channel, pitch, velocity) in events {
                 while let Some((at, event)) = clock_events.next_if(|(at, _)| *at <= time) {
                     write_event(&mut track, &mut cursor, *at, event)?;
                 }

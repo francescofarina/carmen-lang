@@ -5,4 +5,5 @@ mod mcp;
 mod midi;
 mod rendered_score_fidelity;
 mod score_fidelity;
+mod studies;
 mod workspace;

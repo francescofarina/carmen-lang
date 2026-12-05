@@ -13,6 +13,7 @@ use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
 mod sequence;
+mod study;
 mod voicing;
 
 /// Trait defining the interface for builtin functions.
@@ -54,8 +55,10 @@ impl BuiltinFunction for PitchInterval {
         check_interval_pair(args, *span)?;
         let (p1, p2) = extract_two!(args, span, Pitch);
         let ordered = ordered_argument(kwargs, *span)?;
-        let interval = crate::core::pitch_interval(&p1, &p2, ordered);
-        Ok(Value::Number(interval as f64))
+        let cents = p2.sounding_cents() - p1.sounding_cents();
+        Ok(Value::Number(
+            f64::from(if ordered { cents } else { cents.abs() }) / 100.0,
+        ))
     }
 }
 
@@ -967,6 +970,7 @@ impl BuiltinRegistry {
         let mut registry = Self {
             functions: std::collections::HashMap::new(),
         };
+        study::register(&mut registry);
 
         registry.register(
             Box::new(PitchInterval),

@@ -508,12 +508,14 @@ fn read_pitch(node: Xml<'_>) -> Result<String> {
         .and_then(|text| text.parse::<i8>().ok())
         .filter(|n| (0..=9).contains(n))
         .ok_or("Carmen imports pitch octaves 0 through 9")?;
-    let accidental = match value(node, "alter").unwrap_or("0").parse::<f64>().ok() {
-        Some(-2.0) => -2, Some(-1.0) => -1, Some(0.0) => 0, Some(1.0) => 1, Some(2.0) => 2,
-        _ => return Err("Unsupported pitch alteration. Carmen imports natural, sharp, flat and double accidentals.".into()),
-    };
+    let cents = value(node, "alter").unwrap_or("0").parse::<f64>()
+        .ok().map(|value| value * 100.0)
+        .filter(|value| (-299.0..=299.0).contains(value) && (value.round() - value).abs() < 1e-7)
+        .ok_or("Unsupported pitch alteration. Carmen imports up to double accidentals plus a cent offset.")?
+        .round() as i16;
+    let accidental = i32::from(cents / 100);
     Pitch::from_note_name(&step.to_ascii_lowercase(), accidental, octave)
-        .map(|pitch| pitch.to_note_name())
+        .map(|pitch| pitch.with_cents(cents % 100).source())
         .map_err(|error| error.to_string())
 }
 

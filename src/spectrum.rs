@@ -1,0 +1,181 @@
+//! Analyze a selected window of a WAV recording and turn its partials into editable pitches.
+
+use crate::core::Pitch;
+use hound::{SampleFormat, WavReader};
+use rustfft::{num_complex::Complex, FftPlanner};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Partial {
+    pub hz: f64,
+    pub dbfs: f64,
+}
+
+pub fn analyze_wav(
+    path: &Path,
+    start: f64,
+    seconds: f64,
+    peaks: usize,
+) -> Result<Vec<Partial>, String> {
+    let mut reader = WavReader::open(path).map_err(|error| error.to_string())?;
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels);
+    if !(1..=2).contains(&channels) || !(8000..=192000).contains(&spec.sample_rate) {
+        return Err("Choose a mono or stereo WAV with a sample rate from 8 to 192 kHz".into());
+    }
+    if !start.is_finite()
+        || start < 0.0
+        || !(0.1..=4.0).contains(&seconds)
+        || !(1..=12).contains(&peaks)
+    {
+        return Err(
+            "Choose a nonnegative start, a window from 0.1 to 4 seconds and 1 to 12 peaks".into(),
+        );
+    }
+    let rate = f64::from(spec.sample_rate);
+    let start = (start * rate).round();
+    let frames = (seconds * rate).round() as usize;
+    if start + frames as f64 > f64::from(reader.duration()) {
+        return Err("The analysis window extends beyond the audio file".into());
+    }
+    reader
+        .seek(start as u32)
+        .map_err(|error| error.to_string())?;
+    let samples = frames * channels;
+    let data: Vec<f64> = match spec.sample_format {
+        SampleFormat::Float => reader
+            .samples::<f32>()
+            .take(samples)
+            .map(|sample| sample.map(f64::from))
+            .collect::<Result<Vec<_>, _>>(),
+        SampleFormat::Int => {
+            let scale = 2.0_f64.powi(i32::from(spec.bits_per_sample) - 1);
+            reader
+                .samples::<i32>()
+                .take(samples)
+                .map(|sample| sample.map(|sample| f64::from(sample) / scale))
+                .collect::<Result<Vec<_>, _>>()
+        }
+    }
+    .map_err(|error: hound::Error| error.to_string())?;
+    if data.len() != samples || data.iter().any(|sample| !sample.is_finite()) {
+        return Err("The audio window has missing or invalid samples".into());
+    }
+    let size = frames.next_power_of_two();
+    let fft = FftPlanner::<f64>::new().plan_fft_forward(size);
+    let mut power = vec![0.0; size / 2 + 1];
+    let window: Vec<_> = (0..frames)
+        .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / frames as f64).cos())
+        .collect();
+    let mut buffer = vec![Complex::default(); size];
+    for channel in 0..channels {
+        buffer.fill(Complex::default());
+        let channel_samples = data.iter().skip(channel).step_by(channels);
+        let mean = channel_samples.clone().sum::<f64>() / frames as f64;
+        for (index, sample) in channel_samples.enumerate() {
+            buffer[index].re = (sample - mean) * window[index];
+        }
+        fft.process(&mut buffer);
+        for (power, bin) in power.iter_mut().zip(&buffer) {
+            *power += bin.norm_sqr();
+        }
+    }
+    let reference = (frames as f64 / 4.0).powi(2) * channels as f64;
+    let strongest = power.iter().copied().fold(0.0, f64::max);
+    let threshold = (strongest * 1e-5).max(reference * 1e-9);
+    let mut partials: Vec<_> = power
+        .windows(3)
+        .enumerate()
+        .filter_map(|(index, triplet)| {
+            let [left, middle, right] = [triplet[0], triplet[1], triplet[2]];
+            if middle <= threshold || middle <= left || middle <= right {
+                return None;
+            }
+            // Parabolic interpolation in log power reduces offsets between FFT bins.
+            let [left, center, right] = [
+                left.max(f64::MIN_POSITIVE).ln(),
+                middle.ln(),
+                right.max(f64::MIN_POSITIVE).ln(),
+            ];
+            let shift = 0.5 * (left - right) / (left - 2.0 * center + right);
+            let hz = (index as f64 + 1.0 + shift) * rate / size as f64;
+            let midi = 69.0 + 12.0 * (hz / 440.0).log2();
+            if hz < 20.0 || midi > 127.0 {
+                return None;
+            }
+            let peak = center - 0.25 * (left - right) * shift;
+            Some(Partial {
+                hz,
+                dbfs: 10.0 * (peak - reference.ln()) / std::f64::consts::LN_10,
+            })
+        })
+        .collect();
+    partials.sort_by(|a, b| b.dbfs.total_cmp(&a.dbfs).then(a.hz.total_cmp(&b.hz)));
+    let separation = 3.0 * rate / frames as f64;
+    let mut retained: Vec<Partial> = Vec::with_capacity(peaks);
+    for part in partials {
+        if retained
+            .iter()
+            .all(|first| (part.hz - first.hz).abs() >= separation)
+        {
+            retained.push(part);
+            if retained.len() == peaks {
+                break;
+            }
+        }
+    }
+    if retained.is_empty() {
+        return Err("The selected window has no clear peaks in the playable register".into());
+    }
+    Ok(retained)
+}
+
+/// The data and executable fragment from the same analysis pass.
+pub fn analyze_source_json(
+    path: &Path,
+    start: f64,
+    seconds: f64,
+    peaks: usize,
+    quarter_tones: bool,
+) -> Result<String, String> {
+    let partials = analyze_wav(path, start, seconds, peaks)?;
+    let source = chord_source(&partials, quarter_tones);
+    let partials: Vec<_> = partials
+        .into_iter()
+        .map(|part| serde_json::json!({"hz":part.hz,"dbfs":part.dbfs}))
+        .collect();
+    Ok(serde_json::json!({"source":source,"partials":partials}).to_string())
+}
+
+/// Render the analysis as a standalone audition with peak data and an editable chord.
+pub fn chord_source(partials: &[Partial], quarter_tones: bool) -> String {
+    let step = if quarter_tones { 50.0 } else { 1.0 };
+    let mut cents: Vec<_> = partials
+        .iter()
+        .map(|partial| {
+            let cent = 6900.0 + 1200.0 * (partial.hz / 440.0).log2();
+            ((cent / step).round() * step) as i32
+        })
+        .collect();
+    cents.sort_unstable();
+    cents.dedup();
+    let pitches: Vec<_> = cents
+        .into_iter()
+        .map(|value| Pitch::from_sounding_cents(value.clamp(0, 12700)).source())
+        .collect();
+    let chord = match pitches.as_slice() {
+        [pitch] => pitch.clone(),
+        _ => format!("({})", pitches.join(", ")),
+    };
+    let frequencies = partials
+        .iter()
+        .map(|partial| format!("{:.3}", partial.hz))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let levels = partials
+        .iter()
+        .map(|partial| format!("{:.2}", partial.dbfs))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("// Peaks in descending level. Frequencies in Hz, levels in dBFS.\nlet frequencies_hz = [{frequencies}];\nlet levels_dbfs = [{levels}];\nlet spectral_chord = {chord};\n\nscore \"Spectral Study\" {{\n    timeline {{ part \"Partials\" {{ 1/1 spectral_chord mp; }}; }};\n}};\n")
+}

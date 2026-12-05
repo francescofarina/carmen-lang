@@ -26,6 +26,17 @@ impl BuiltinFunction for VoiceLead {
                 "voice_lead needs two chords with the same number of pitches, from 2 to 8",
             ));
         }
+        if from
+            .pitches
+            .iter()
+            .chain(&target.pitches)
+            .chain([low, high])
+            .any(|pitch| pitch.cents() != 0)
+        {
+            return Err(invalid(
+                "voice_lead uses twelve-tone chords and register bounds",
+            ));
+        }
         let range = low.sounding_semitone()..=high.sounding_semitone();
         let mut from: Vec<_> = from.pitches.iter().map(Pitch::sounding_semitone).collect();
         if range.is_empty()

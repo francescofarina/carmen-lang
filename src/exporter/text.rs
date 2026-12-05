@@ -486,7 +486,7 @@ impl TextExporter {
     ///
     /// A note name string (e.g., "c4", "f#3")
     fn format_pitch(&self, pitch: &Pitch) -> String {
-        pitch.to_note_name()
+        pitch.source()
     }
 
     /// Format a chord as a bracketed list of pitches.
