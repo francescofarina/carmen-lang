@@ -61,6 +61,16 @@ fn note_name(letter: char, accidentals: i8) -> String {
     )
 }
 
+fn has_eighth_tone(event: &MusicalEvent) -> bool {
+    let eighth_tone = |pitch: &Pitch| pitch.cents().rem_euclid(50) == 25;
+    match &event.content {
+        EventContent::Note(pitch) => eighth_tone(pitch),
+        EventContent::Chord(chord) => chord.pitches.iter().any(eighth_tone),
+        EventContent::Sequence(events) => events.iter().any(has_eighth_tone),
+        EventContent::Rest => false,
+    }
+}
+
 struct NotationMeter {
     changes: MeterMap,
     pickup: Option<Fraction>,
@@ -205,6 +215,41 @@ impl LilyPondExporter {
         // LilyPond version declaration
         output.push_str("\\version \"2.24.3\"\n\n");
 
+        let eighth_tones = score.timelines().any(|(timeline, _)| {
+            timeline.parts.iter().any(|part| {
+                part.events.iter().any(has_eighth_tone)
+                    || part
+                        .staves
+                        .iter()
+                        .flat_map(|staff| &staff.voices)
+                        .flat_map(|voice| &voice.events)
+                        .any(has_eighth_tone)
+            })
+        });
+        if eighth_tones {
+            output.push_str(include_str!("lilypond/eighth_tones.ly"));
+            output.push_str(
+                "\n% Use carmen --export midi for independent eighth-tone pitch bends.\n\n",
+            );
+        }
+
+        if let Some(MetadataValue::Page(paper, landscape, points)) = score
+            .context_changes
+            .iter()
+            .rev()
+            .find(|change| change.key == MetadataKey::Page)
+            .map(|change| &change.value)
+        {
+            let orientation = if *landscape { "landscape" } else { "" };
+            writeln!(
+                output,
+                "#(set-default-paper-size \"{}{orientation}\")",
+                paper.name()
+            )
+            .unwrap();
+            writeln!(output, "#(set-global-staff-size {points})\n").unwrap();
+        }
+
         // Header section with metadata
         output.push_str("\\header {\n");
         let title = score
@@ -232,7 +277,7 @@ impl LilyPondExporter {
         output.push_str("}\n\n");
 
         if score.timelines().next().is_none() {
-            output.push_str(&self.format_score_block(None, &score.context_changes, None)?);
+            output.push_str(&self.format_score_block(None, &score.context_changes, None, true)?);
         }
         for (timeline, movement) in score.timelines() {
             let mut context = score.context_changes.clone();
@@ -243,6 +288,7 @@ impl LilyPondExporter {
                 Some(timeline),
                 &context,
                 movement.and_then(|m| m.name.as_deref()),
+                !eighth_tones,
             )?);
         }
 
@@ -254,6 +300,7 @@ impl LilyPondExporter {
         timeline: Option<&Timeline>,
         context: &[ContextChange],
         name: Option<&str>,
+        midi: bool,
     ) -> Result<String> {
         let mut output = String::from("\\score {\n");
         if let Some(timeline) = timeline {
@@ -265,7 +312,9 @@ impl LilyPondExporter {
         }
 
         output.push_str("  \\layout { }\n");
-        output.push_str("  \\midi { }\n");
+        if midi {
+            output.push_str("  \\midi { }\n");
+        }
         output.push_str("}\n");
 
         Ok(output)
@@ -538,7 +587,8 @@ impl LilyPondExporter {
             (tempos, Some(marks))
         });
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
-        if emit_meter.is_some() {
+        if let Some(changes) = emit_meter {
+            let zero = Fraction::new(0, 1);
             if let Some(pickup) = meters.pickup {
                 commands
                     .entry(Fraction::new(0, 1))
@@ -547,6 +597,27 @@ impl LilyPondExporter {
                         "\\partial 1*{}/{}",
                         pickup.numerator, pickup.denominator
                     ));
+            }
+            let span = Span::single(Position::start());
+            let pickup = meters.pickup.unwrap_or(zero);
+            let mut origin = pickup;
+            let mut previous = Fraction::new(1, 1);
+            for (&at, &(numerator, denominator)) in changes {
+                if at > origin {
+                    let elapsed = (at - origin).checked(span)?;
+                    let bars = (elapsed / previous).checked(span)?;
+                    let start =
+                        (origin + previous * (bars.numerator / bars.denominator)).checked(span)?;
+                    let remainder = (at - start).checked(span)?;
+                    if remainder != zero {
+                        commands.entry(start).or_default().push(format!(
+                            "\\partial 1*{}/{}",
+                            remainder.numerator, remainder.denominator
+                        ));
+                    }
+                }
+                origin = at.max(pickup);
+                previous = Fraction::new(numerator, denominator);
             }
         }
         for (&at, labels) in rehearsal.into_iter().flatten() {
@@ -997,6 +1068,21 @@ impl LilyPondExporter {
             .with_span(Span::single(Position::start())));
         }
         let cents = i16::from(accidentals) * 100 + pitch.cents();
+        if cents % 25 != 0 || !(-200..=200).contains(&cents) {
+            return Err(ErrorSource::Music(format!(
+                "LilyPond export needs 25-cent steps within a double accidental. Respell {} or export MusicXML.",
+                pitch.source()
+            ))
+            .with_span(Span::single(Position::start())));
+        }
+        if cents % 50 != 0 {
+            let step = (letter as i32 - 'c' as i32).rem_euclid(7);
+            return Ok(format!(
+                "$(ly:make-pitch {} {step} {}/8)",
+                i16::from(octave) - 4,
+                cents / 25
+            ));
+        }
         let note = if cents % 100 == 0 {
             note_name(letter, (cents / 100) as i8)
         } else {
@@ -1005,13 +1091,7 @@ impl LilyPondExporter {
                 -50 => "eh",
                 50 => "ih",
                 150 => "isih",
-                _ => {
-                    return Err(ErrorSource::Music(format!(
-                        "LilyPond export needs quarter-tone steps within a double accidental. Respell {} or export MusicXML.",
-                        pitch.source()
-                    ))
-                    .with_span(Span::single(Position::start())))
-                }
+                _ => unreachable!("Quarter-tone alteration already validated"),
             };
             format!("{letter}{suffix}")
         };
@@ -1137,7 +1217,7 @@ impl LilyPondExporter {
                     crate::core::Dynamic::Ff => "ff",
                     crate::core::Dynamic::Fff => "fff",
                     crate::core::Dynamic::Ffff => "ffff",
-                    crate::core::Dynamic::Velocity(_) => "",
+                    crate::core::Dynamic::Velocity(_) => return String::new(),
                 }
             )
         } else {

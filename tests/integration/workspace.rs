@@ -7,7 +7,9 @@ use carmen_lang::{
         compare_cue_timing, cue_points, cue_sheet_csv, cue_timing_csv, CuePointKind,
         CueTimingStatus,
     },
-    exporter::{midi::MidiExporter, musicxml::MusicXmlExporter, Exporter},
+    exporter::{
+        lilypond::LilyPondExporter, midi::MidiExporter, musicxml::MusicXmlExporter, Exporter,
+    },
     interpreter::Value,
     performance::Performance,
     project::ProjectSource,
@@ -303,7 +305,9 @@ fn dynamics_study_keeps_written_notes_timing_and_articulation() {
         r#"["p"]"#,
         r#"["p", "pp", "mf", "ff"]"#,
         r#"["p", "bad", "f"]"#,
-        "[p, 80, mf]",
+        "[p, 0, mf]",
+        "[p, 128, mf]",
+        "[p, 80.5, mf]",
     ] {
         let variant = source.replace(r#"["p", "mf", "f"]"#, invalid);
         assert!(run(&variant).is_err(), "{invalid}");
@@ -1288,6 +1292,73 @@ fn printable_player_part_keeps_the_conductor_clock_and_tacet_bars() {
     assert_eq!(performance.tempos[&coda], 833_333);
     assert_eq!(performance.meters[&coda], (3, 4));
     assert_eq!(movements[0].rehearsal_marks[&coda], ["Coda"]);
+}
+
+#[test]
+fn print_layouts_override_only_the_selected_player_and_preserve_exchange() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/print-layout.carmen");
+    let source = include_str!("../../examples/print-layout.carmen");
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected a score");
+    };
+    let plain_source = source
+        .lines()
+        .filter(|line| !line.contains("@page"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Value::Score(plain) = run(&plain_source).unwrap() else {
+        panic!("Expected a score");
+    };
+    for exporter in [&MidiExporter as &dyn Exporter, &MusicXmlExporter] {
+        let mut with_layout = Vec::new();
+        let mut without_layout = Vec::new();
+        exporter.export(&score, &mut with_layout).unwrap();
+        exporter.export(&plain, &mut without_layout).unwrap();
+        assert_eq!(with_layout, without_layout);
+    }
+
+    for (options, paper, staff_size) in [
+        (&[][..], "a3landscape", "16"),
+        (&["--part", "1"][..], "a4", "20"),
+        (&["--movement", "1", "--part", "2"][..], "letter", "19.5"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+            .args(["--export", "lilypond"])
+            .args(options)
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let notation = String::from_utf8(output.stdout).unwrap();
+        assert!(notation.contains(&format!("set-default-paper-size \"{paper}\"")));
+        assert!(notation.contains(&format!("set-global-staff-size {staff_size}")));
+        assert_eq!(notation.matches("set-default-paper-size").count(), 1);
+    }
+    let inherited = source.replace("@page (\"a4\", \"portrait\", 20);", "");
+    let Value::Score(inherited) = run(&inherited).unwrap() else {
+        panic!("Expected inherited layout");
+    };
+    let mut notation = Vec::new();
+    LilyPondExporter {}
+        .export(&inherited.player_part(1, 1).unwrap(), &mut notation)
+        .unwrap();
+    assert!(String::from_utf8(notation)
+        .unwrap()
+        .contains("set-default-paper-size \"a3landscape\""));
+
+    for malformed in [
+        "score { @page (\"other\", \"portrait\", 20); };",
+        "score { @page (\"a4\", \"sideways\", 20); };",
+        "score { @page (\"a4\", \"portrait\", 41); };",
+        "score { timeline { @page (\"a4\", \"portrait\", 20); }; };",
+        "part { 1/4 c4; @page (\"a4\", \"portrait\", 20); };",
+    ] {
+        assert!(run(malformed).is_err(), "{malformed}");
+    }
 }
 
 #[test]

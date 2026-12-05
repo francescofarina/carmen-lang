@@ -8,6 +8,8 @@ Open a saved `.carmen` file to get highlighting, completion, hover help, and syn
 
 Use the integrated terminal to run `carmen score.carmen` or export a score with `carmen --export musicxml score.carmen score.musicxml`.
 
+With the project entry open, choose **Carmen: Try Expression in Project** from the Command Palette. Select an expression to evaluate it directly or leave the selection empty to type one. The output opens in **Carmen Expressions**, using unsaved dependencies open in the same window.
+
 ## Package from source
 
 From this directory, run `bun install --frozen-lockfile` and `bun run package`. The extension packages independently of the CLI.

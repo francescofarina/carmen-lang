@@ -1,4 +1,9 @@
-use super::{sequence::integer, study::playable_pitch, BuiltinFunction};
+use super::{
+    ranked_paths::{self, Node, Path},
+    sequence::integer,
+    study::playable_pitch,
+    BuiltinFunction,
+};
 use crate::core::Pitch;
 use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::Value;
@@ -334,18 +339,6 @@ fn charge(work: &mut usize, bar: usize, span: Span) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
-struct Path {
-    motion: u32,
-    previous: usize,
-    rank: usize,
-}
-
-struct Node {
-    pitches: Voicing,
-    paths: Vec<Path>,
-}
-
 fn solve(
     slots: &[Slot],
     ranges: &[RangeInclusive<u8>; 4],
@@ -353,7 +346,7 @@ fn solve(
     span: Span,
 ) -> Result<Vec<Voicing>> {
     let mut work = WORK_LIMIT;
-    let mut rows: Vec<Vec<Node>> = Vec::with_capacity(slots.len());
+    let mut rows: Vec<Vec<Node<Voicing>>> = Vec::with_capacity(slots.len());
     for (index, slot) in slots.iter().enumerate() {
         let bar = index + 1;
         let mut row = Vec::new();
@@ -364,36 +357,31 @@ fn solve(
                 for (parent, node) in previous.iter().enumerate() {
                     charge(&mut work, bar, span)?;
                     let steps: [u8; 4] =
-                        std::array::from_fn(|voice| pitches[voice].abs_diff(node.pitches[voice]));
+                        std::array::from_fn(|voice| pitches[voice].abs_diff(node.value[voice]));
                     if steps.iter().any(|step| *step > settings.max_leap) {
                         continue;
                     }
                     within_leap = true;
-                    if has_parallel_perfect(&node.pitches, &pitches) {
+                    if has_parallel_perfect(&node.value, &pitches) {
                         continue;
                     }
-                    let motion: u32 = steps.into_iter().map(u32::from).sum();
-                    for (rank, path) in node.paths.iter().enumerate() {
-                        keep_best(
-                            &mut paths,
-                            Path {
-                                motion: path.motion + motion,
-                                previous: parent,
-                                rank,
-                            },
-                            settings.alternative,
-                        );
-                    }
+                    let motion = steps.into_iter().map(u64::from).sum();
+                    ranked_paths::extend(
+                        &mut paths,
+                        &node.paths,
+                        parent,
+                        motion,
+                        settings.alternative,
+                    );
                 }
             } else {
-                paths.push(Path {
-                    motion: 0,
-                    previous: 0,
-                    rank: 0,
-                });
+                paths.push(Path::default());
             }
             if !paths.is_empty() {
-                row.push(Node { pitches, paths });
+                row.push(Node {
+                    value: pitches,
+                    paths,
+                });
             }
         }
         if row.is_empty() {
@@ -406,50 +394,12 @@ fn solve(
         }
         rows.push(row);
     }
-    let mut endings = Vec::new();
-    for (previous, node) in rows
-        .last()
-        .expect("at least one harmony")
-        .iter()
-        .enumerate()
-    {
-        for (rank, path) in node.paths.iter().enumerate() {
-            keep_best(
-                &mut endings,
-                Path {
-                    motion: path.motion,
-                    previous,
-                    rank,
-                },
-                settings.alternative,
-            );
-        }
-    }
-    let Some(end) = endings.get(settings.alternative - 1) else {
-        return Err(ErrorSource::Argument(format!(
-            "Only {} distinct harmonizations satisfy the constraints",
-            endings.len()
+    ranked_paths::finish(rows, settings.alternative).map_err(|count| {
+        ErrorSource::Argument(format!(
+            "Only {count} distinct harmonizations satisfy the constraints"
         ))
-        .with_span(span));
-    };
-    let (mut index, mut rank) = (end.previous, end.rank);
-    let mut result = Vec::with_capacity(slots.len());
-    for row in rows.into_iter().rev() {
-        let node = &row[index];
-        result.push(node.pitches);
-        let path = node.paths[rank];
-        (index, rank) = (path.previous, path.rank);
-    }
-    result.reverse();
-    Ok(result)
-}
-
-fn keep_best(paths: &mut Vec<Path>, candidate: Path, limit: usize) {
-    let at = paths.partition_point(|path| *path <= candidate);
-    if at < limit {
-        paths.insert(at, candidate);
-        paths.truncate(limit);
-    }
+        .with_span(span)
+    })
 }
 
 fn has_parallel_perfect(from: &Voicing, to: &Voicing) -> bool {

@@ -1434,7 +1434,9 @@ impl Parser {
         let value = match key.as_str() {
             "time_signature" => {
                 let expr = self.expression()?;
-                if let Expression::Binary {
+                if matches!(expr.node, Expression::Tuple { .. }) {
+                    expr
+                } else if let Expression::Binary {
                     left,
                     operator: BinaryOp::Divide,
                     right,
@@ -1467,9 +1469,8 @@ impl Parser {
                         span: expr.span,
                     }
                 } else {
-                    return Err(
-                        self.error("Time signature must be in numerator/denominator format.")
-                    );
+                    return Err(self
+                        .error("Use @time_signature 4/4 or @time_signature ((4, 4), position)."));
                 }
             }
             _ => self.expression()?,

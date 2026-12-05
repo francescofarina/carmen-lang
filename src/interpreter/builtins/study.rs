@@ -7,6 +7,8 @@ pub(super) fn register(registry: &mut BuiltinRegistry) {
     for (function, parameters, summary) in [
         (Study::Tune, "pitch, cents", "Set a written pitch's tuning offset in cents."),
         (Study::Edo, "root, step, divisions", "Place a pitch in an equal division of the octave."),
+        (Study::Ratio, "numerator, denominator", "Convert a positive tuning ratio into cents."),
+        (Study::Scale, "root, degree, offsets, period=1200", "Play a degree of a repeating scale defined by cent offsets."),
         (Study::Counterpoint, "cantus, domains, max_leap, intervals=[0, 3, 4, 7, 8, 9]",
          "Find the least-motion counterpoint satisfying pitch domains, vertical intervals and movement rules."),
     ] {
@@ -17,6 +19,8 @@ pub(super) fn register(registry: &mut BuiltinRegistry) {
 enum Study {
     Tune,
     Edo,
+    Ratio,
+    Scale,
     Counterpoint,
 }
 
@@ -25,6 +29,8 @@ impl BuiltinFunction for Study {
         match self {
             Self::Tune => "tune",
             Self::Edo => "edo",
+            Self::Ratio => "ratio_cents",
+            Self::Scale => "scale_pitch",
             Self::Counterpoint => "counterpoint",
         }
     }
@@ -32,6 +38,52 @@ impl BuiltinFunction for Study {
     fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
         let invalid = |message: &str| ErrorSource::Argument(message.into()).with_span(*span);
         match (self, args, kwargs) {
+            (Self::Ratio, [Value::Number(numerator), Value::Number(denominator)], [])
+                if numerator.is_finite()
+                    && denominator.is_finite()
+                    && *numerator > 0.0
+                    && *denominator > 0.0 =>
+            {
+                Ok(Value::Number(
+                    1200.0 * (numerator.log2() - denominator.log2()),
+                ))
+            }
+            (Self::Scale, [Value::Pitch(root), Value::Number(degree), Value::List(offsets)], _) => {
+                let degree = integer(*degree, "Scale degree", *span)?;
+                let period = match kwargs {
+                    [] => 1200.0,
+                    [(name, Value::Number(period))]
+                        if name == "period" && period.is_finite() && *period > 0.0 =>
+                    {
+                        *period
+                    }
+                    _ => return Err(invalid("Use a positive period in cents")),
+                };
+                if !(1..=1200).contains(&offsets.len())
+                    || offsets.first() != Some(&Value::Number(0.0))
+                {
+                    return Err(invalid("A scale needs 1 to 1200 offsets beginning at zero"));
+                }
+                let mut previous = -1.0;
+                for value in offsets {
+                    match value {
+                        Value::Number(offset) if *offset > previous && *offset < period => {
+                            previous = *offset
+                        }
+                        _ => {
+                            return Err(invalid(
+                                "Scale offsets must increase and stay below the period",
+                            ))
+                        }
+                    }
+                }
+                let length = offsets.len() as i32;
+                let Value::Number(offset) = offsets[degree.rem_euclid(length) as usize] else {
+                    unreachable!("scale offsets validated")
+                };
+                let cents = offset + f64::from(degree.div_euclid(length)) * period;
+                offset_pitch(*root, cents, *span)
+            }
             (Self::Tune, [Value::Pitch(pitch), Value::Number(offset)], []) => {
                 let offset = integer(*offset, "Tuning offset", *span)?;
                 if !(-99..=99).contains(&offset) {
@@ -49,14 +101,11 @@ impl BuiltinFunction for Study {
                 if !(1..=1200).contains(&divisions) {
                     return Err(invalid("Choose between 1 and 1200 octave divisions"));
                 }
-                let cents = f64::from(root.sounding_cents())
-                    + (1200.0 * f64::from(step) / f64::from(divisions)).round();
-                if !(0.0..=12700.0).contains(&cents) {
-                    return Err(invalid(
-                        "The resulting pitch is outside the playable register",
-                    ));
-                }
-                Ok(Value::Pitch(Pitch::from_sounding_cents(cents as i32)))
+                offset_pitch(
+                    *root,
+                    1200.0 * f64::from(step) / f64::from(divisions),
+                    *span,
+                )
             }
             (
                 Self::Counterpoint,
@@ -100,12 +149,27 @@ impl BuiltinFunction for Study {
                 Self::Edo => {
                     "edo needs a root pitch, an integer step and the number of octave divisions"
                 }
+                Self::Ratio => "ratio_cents needs two positive finite numbers",
+                Self::Scale => {
+                    "scale_pitch needs a root pitch, an integer degree and offsets in cents"
+                }
                 Self::Counterpoint => {
                     "counterpoint needs a cantus, one pitch domain per note and a maximum leap"
                 }
             })),
         }
     }
+}
+
+fn offset_pitch(root: Pitch, offset: f64, span: Span) -> Result<Value> {
+    let cents = f64::from(root.sounding_cents()) + offset.round();
+    if !(0.0..=12700.0).contains(&cents) {
+        return Err(ErrorSource::Argument(
+            "The resulting pitch is outside the playable register".into(),
+        )
+        .with_span(span));
+    }
+    Ok(Value::Pitch(Pitch::from_sounding_cents(cents as i32)))
 }
 
 pub(super) fn playable_pitch(value: &Value) -> Option<Pitch> {

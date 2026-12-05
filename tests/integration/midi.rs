@@ -10,6 +10,7 @@ pub(super) struct Midi {
     pub track_names: Vec<String>,
     pub track_ends: Vec<Fraction>,
     pub programs: Vec<(Fraction, u8, u8)>,
+    pub bends: Vec<(Fraction, u8, u16)>,
     pub smpte: Option<[u8; 5]>,
 }
 
@@ -86,6 +87,13 @@ impl Midi {
                         continue;
                     }
                     let [velocity] = read(&mut track);
+                    if message == 0xe0 {
+                        self.bends.push((
+                            time,
+                            status & 0xf,
+                            u16::from(pitch) | (u16::from(velocity) << 7),
+                        ));
+                    }
                     let note = (status & 0xf, pitch);
                     if message == 0x90 && velocity > 0 {
                         active_notes.entry(note).or_default().push_back(time);

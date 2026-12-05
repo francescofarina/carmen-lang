@@ -16,6 +16,7 @@ use crate::cue_sheet::{compare_cue_timing, cue_points, cue_sheet_csv, cue_timing
 use crate::exporter::{midi::MidiExporter, write_export_file};
 use crate::performance::Performance;
 use crate::project::ProjectSource;
+use crate::spectrum::PitchGrid;
 use crate::{
     errors::{reporter, AddSpan, CarmenError, ErrorSource, Position, Span},
     parse, run, run_with_controls, tokenize, ExportConfig, ExportFormat, ExportManager,
@@ -77,6 +78,21 @@ fn run_cli_app() -> Result<(), ErrorSource> {
     }
 
     if let [_, flag, rest @ ..] = args.as_slice() {
+        if flag == "--eval" {
+            let [file, expression] = rest else {
+                return Err(ErrorSource::Cli(
+                    "Usage: --eval <entry.carmen> <expression>".into(),
+                ));
+            };
+            let source = read_file_source(file)?;
+            let trial = crate::editor::experiment_source(&source.source, expression)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            if !matches!(value, Value::Nil) {
+                println!("{value}");
+            }
+            return Ok(());
+        }
         if flag == "--compare-cues" {
             return match rest {
                 [before, after] => compare_cues(before, after),
@@ -119,30 +135,9 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         }
     }
 
-    if let [_, action, format, selector, rest @ ..] = args.as_slice() {
-        if action == "--export" && selector == "--movement" {
-            let [number, input, output @ ..] = rest else {
-                return Err(ErrorSource::Cli(
-                    "Usage: --export <format> --movement <number> <file> [output]".into(),
-                ));
-            };
-            let number = number
-                .parse::<usize>()
-                .ok()
-                .filter(|number| *number > 0)
-                .ok_or_else(|| ErrorSource::Cli("Movement numbers start at 1".into()))?;
-            if output.len() > 1 {
-                return Err(ErrorSource::Cli(
-                    "Use at most one export output path".into(),
-                ));
-            }
-            return export_file(
-                format,
-                input,
-                output.first().map(String::as_str),
-                Some(number),
-                &controls,
-            );
+    if let [_, action, format, rest @ ..] = args.as_slice() {
+        if action == "--export" {
+            return export_args(format, rest, &controls);
         }
     }
 
@@ -176,9 +171,34 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         [_, flag] if flag == "--mcp" => {
             crate::mcp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
         }
-        [_, flag, input, start, seconds, peaks, grid @ ..]
-            if flag == "--spectrum" && (grid.is_empty() || grid == ["quarter-tone"]) =>
+        [_, flag, input, start, window, hop, count, peaks, grid @ ..]
+            if flag == "--spectrum-sequence" =>
         {
+            let grid = spectral_grid(grid)?;
+            let invalid = |_| {
+                ErrorSource::Cli(
+                    "Expected numeric start, window, step, frame count and peak count".into(),
+                )
+            };
+            let settings = crate::spectrum::SequenceSettings {
+                start: start.parse().map_err(invalid)?,
+                window: window.parse().map_err(invalid)?,
+                hop: hop.parse().map_err(invalid)?,
+                frames: count
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid frame count".into()))?,
+                peaks: peaks
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid peak count".into()))?,
+                quarter_tones: grid == PitchGrid::QuarterTone,
+            };
+            let frames = crate::spectrum::analyze_sequence(Path::new(input), settings)
+                .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+            print!("{}", crate::spectrum::sequence_source(&frames, grid));
+            Ok(())
+        }
+        [_, flag, input, start, seconds, peaks, grid @ ..] if flag == "--spectrum" => {
+            let grid = spectral_grid(grid)?;
             let partials = crate::spectrum::analyze_wav(
                 std::path::Path::new(input),
                 start
@@ -192,42 +212,56 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     .map_err(|_| ErrorSource::Cli("Invalid peak count".into()))?,
             )
             .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
-            print!(
-                "{}",
-                crate::spectrum::chord_source(&partials, !grid.is_empty())
-            );
+            print!("{}", crate::spectrum::chord_source(&partials, grid));
             Ok(())
         }
         [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
         [_, flag, input] if flag == "--import-musicxml" => {
-            let xml = std::fs::read_to_string(input)
+            let imported = crate::musicxml_import::import_musicxml_file(Path::new(input))
                 .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
-            let imported =
-                crate::musicxml_import::import_musicxml(&xml).map_err(ErrorSource::Cli)?;
             for warning in imported.warnings {
                 eprintln!("MusicXML import: {warning}");
             }
             print!("{}", imported.source);
             Ok(())
         }
+        [_, flag, input] if flag == "--import-midi" => import_midi(input, None),
+        [_, flag, option, steps, input] if flag == "--import-midi" && option == "--grid" => {
+            let steps = steps
+                .parse()
+                .map_err(|_| ErrorSource::Cli("Expected an integer MIDI grid size".into()))?;
+            import_midi(input, Some(steps))
+        }
         [_, flag, input] if flag == "--parse" => parse_file(input),
         [_, flag, input] if flag == "--tokenize" => tokenize_file(input),
         [_, flag, input, output @ ..] if flag == "--inspect" && output.len() <= 1 => {
             inspect_file(input, output.first().map(String::as_str))
         }
-        [_, flag, format, input, output @ ..] if flag == "--export" && output.len() <= 1 => {
-            export_file(
-                format,
-                input,
-                output.first().map(String::as_str),
-                None,
-                &controls,
-            )
-        }
         _ => {
             print_usage(&args[0]);
             Err(ErrorSource::Cli("Invalid command arguments".into()))
         }
+    }
+}
+
+fn import_midi(input: &str, grid: Option<u16>) -> Result<(), ErrorSource> {
+    let imported = crate::midi_import::import_midi_file(Path::new(input), grid)
+        .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+    for warning in imported.warnings {
+        eprintln!("MIDI import: {warning}");
+    }
+    print!("{}", imported.source);
+    Ok(())
+}
+
+fn spectral_grid(options: &[String]) -> Result<PitchGrid, ErrorSource> {
+    match options {
+        [] => Ok(PitchGrid::NearestCent),
+        [name] if name == "quarter-tone" => Ok(PitchGrid::QuarterTone),
+        [name] if name == "eighth-tone" => Ok(PitchGrid::EighthTone),
+        _ => Err(ErrorSource::Cli(
+            "Choose quarter-tone or eighth-tone for the spectral pitch grid".into(),
+        )),
     }
 }
 
@@ -248,9 +282,12 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
+    eprintln!("  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)");
     eprintln!("  --try <function>            Print an executable example");
+    eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
+    eprintln!("  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone|eighth-tone]");
     eprintln!(
-        "  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone]   Print partials as Carmen"
+        "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone|eighth-tone]"
     );
     eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
     eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");
@@ -259,6 +296,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --export <format> <file>    Export to stdout");
     eprintln!("  --export <format> <file> <output>  Export to file");
     eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
+    eprintln!("  --export <format> [--movement <number>] --part <number> <file> [output]  Export one player part");
     eprintln!();
     eprintln!("Export formats:");
     eprintln!("  text                        Plain text format");
@@ -393,19 +431,61 @@ fn inspect_file(filename: &str, output_file: Option<&str>) -> Result<(), ErrorSo
     }
 }
 
-/// Exports a Carmen score to various formats.
-///
-/// The input file must evaluate to a Score value when interpreted.
-///
-/// # Arguments
-/// * `format_str` - Export format ("text", "lilypond", or "ly")
-/// * `input_file` - Path to the Carmen file containing the score
-/// * `output_file` - Optional output file path (uses stdout if None)
+/// Parse a full score, movement or player-part export command.
+fn export_args(
+    format: &str,
+    mut args: &[String],
+    controls: &BTreeMap<String, i32>,
+) -> Result<(), ErrorSource> {
+    const USAGE: &str =
+        "Usage: --export <format> [--movement <number>] [--part <number>] <file> [output]";
+    let mut movement = None;
+    let mut part = None;
+    while let [flag, tail @ ..] = args {
+        let (setting, label) = match flag.as_str() {
+            "--movement" => (&mut movement, "Movement"),
+            "--part" => (&mut part, "Part"),
+            _ => break,
+        };
+        if setting.is_some() {
+            return Err(ErrorSource::Cli(format!("Use {flag} once per export")));
+        }
+        let [number, remaining @ ..] = tail else {
+            return Err(ErrorSource::Cli(format!("Supply a number after {flag}")));
+        };
+        *setting = Some(
+            number
+                .parse::<usize>()
+                .ok()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| ErrorSource::Cli(format!("{label} numbers start at 1")))?,
+        );
+        args = remaining;
+    }
+    let [input, output @ ..] = args else {
+        return Err(ErrorSource::Cli(USAGE.into()));
+    };
+    if output.len() > 1 {
+        return Err(ErrorSource::Cli(format!(
+            "Use at most one export output path.\n{USAGE}"
+        )));
+    }
+    export_file(
+        format,
+        input,
+        output.first().map(String::as_str),
+        movement,
+        part,
+        controls,
+    )
+}
+
 fn export_file(
     format_str: &str,
     input_file: &str,
     output_file: Option<&str>,
     movement: Option<usize>,
+    part: Option<usize>,
     controls: &BTreeMap<String, i32>,
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
@@ -425,6 +505,11 @@ fn export_file(
 
     let score = read_score(input_file, controls)?;
     let Some(format) = format else {
+        if part.is_some() {
+            return Err(ErrorSource::Cli(
+                "Use --part with text, LilyPond, MIDI, or MusicXML".into(),
+            ));
+        }
         if format_name == "texture-analysis" {
             if let Some(number) =
                 movement.filter(|number| !(1..=score.timelines().count()).contains(number))
@@ -454,7 +539,20 @@ fn export_file(
         let csv = cue_sheet_csv(&points, score.name.as_deref().unwrap_or("Score"), None);
         return write_output(csv.as_bytes(), output_file);
     };
-    let score = if let Some(number) = movement {
+    let score = if let Some(part) = part {
+        let number = match movement {
+            Some(number) => number,
+            None if score.timelines().count() == 1 => 1,
+            None => {
+                return Err(ErrorSource::Cli(
+                    "Choose a movement with --movement before exporting a player part".into(),
+                ))
+            }
+        };
+        score
+            .player_part(number, part)
+            .map_err(|error| error.source)?
+    } else if let Some(number) = movement {
         score
             .movement_score(number)
             .ok_or_else(|| ErrorSource::Cli(format!("No movement numbered {number}")))?

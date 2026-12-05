@@ -8,7 +8,10 @@ use crate::exporter::musicxml::NOTE_TYPES;
 use roxmltree::{Document, Node, ParsingOptions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::ops::Bound::Excluded;
+use std::path::Path;
 use std::str::FromStr;
 
 type Time = Fraction;
@@ -22,6 +25,7 @@ const ZERO: Time = Time {
     numerator: 0,
     denominator: 1,
 };
+const MAX_XML_BYTES: u64 = 32 * 1024 * 1024;
 
 pub struct MusicXmlImport {
     pub source: String,
@@ -72,7 +76,7 @@ fn value<'a>(node: Xml<'a>, name: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!(
         "\"{}\"",
         text.replace('\\', "\\\\")
@@ -899,12 +903,80 @@ fn write_staff(
     Ok(())
 }
 
+/// Read a plain MusicXML score or the primary score declared by a compressed MusicXML container.
+pub fn import_musicxml_file(path: &Path) -> Result<MusicXmlImport> {
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let mut input = BufReader::new(file);
+    let compressed = input
+        .fill_buf()
+        .map_err(|error| error.to_string())?
+        .starts_with(b"PK\x03\x04")
+        || path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mxl"));
+    if !compressed {
+        return import_musicxml(&bounded_xml(input, MAX_XML_BYTES)?);
+    }
+    if input
+        .get_ref()
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .len()
+        > 64 * 1024 * 1024
+    {
+        return Err("The compressed MusicXML file exceeds the 64 MiB import limit".into());
+    }
+    let mut archive =
+        zip::ZipArchive::new(input).map_err(|error| format!("MusicXML ZIP: {error}"))?;
+    let contents = archive
+        .by_name("META-INF/container.xml")
+        .map_err(|error| format!("MusicXML container: {error}"))?;
+    let manifest = bounded_xml(contents, 64 * 1024)?;
+    let document = Document::parse_with_options(
+        &manifest,
+        ParsingOptions {
+            allow_dtd: true,
+            nodes_limit: 1024,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| format!("MusicXML container: {error}"))?;
+    let root = document.root_element();
+    let score_path = root
+        .has_tag_name("container")
+        .then(|| child(root, "rootfiles"))
+        .flatten()
+        .and_then(|files| child(files, "rootfile"))
+        .and_then(|entry| entry.attribute("full-path"))
+        .filter(|name| {
+            name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+                && !name.contains(['\\', ':'])
+        })
+        .ok_or("MusicXML container has no valid primary score path")?;
+    let score = archive
+        .by_name(score_path)
+        .map_err(|error| format!("MusicXML score {score_path}: {error}"))?;
+    import_musicxml(&bounded_xml(score, MAX_XML_BYTES)?)
+}
+
+fn bounded_xml(input: impl Read, maximum: u64) -> Result<String> {
+    let mut xml = String::new();
+    input
+        .take(maximum + 1)
+        .read_to_string(&mut xml)
+        .map_err(|error| format!("Could not read UTF-8 MusicXML: {error}"))?;
+    if xml.len() as u64 > maximum {
+        return Err("MusicXML document exceeds the import size limit".into());
+    }
+    Ok(xml)
+}
+
 /// Import a plain UTF-8 score-partwise MusicXML document as editable Carmen source.
 ///
 /// # Errors
 /// Reports malformed XML, unsupported timing or pitches, and invalid part data.
 pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
-    if xml.len() > 32 * 1024 * 1024 {
+    if xml.len() as u64 > MAX_XML_BYTES {
         return Err("MusicXML exceeds the 32 MiB import limit".into());
     }
     let document = Document::parse_with_options(
@@ -918,7 +990,7 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
     .map_err(|error| format!("MusicXML: {error}"))?;
     let score = document.root_element();
     if !score.has_tag_name("score-partwise") {
-        return Err("Use an uncompressed partwise MusicXML file".into());
+        return Err("Use a score-partwise MusicXML document".into());
     }
     let definitions = child(score, "part-list")
         .ok_or("MusicXML has no part list")?

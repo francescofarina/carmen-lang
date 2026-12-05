@@ -605,6 +605,8 @@ impl TryFrom<Value> for MetadataKey {
                 "player" => Ok(MetadataKey::Player),
                 "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
                 "midi_program" => Ok(MetadataKey::MidiProgram),
+                "harmonics" => Ok(MetadataKey::Harmonics),
+                "page" => Ok(MetadataKey::Page),
                 "cue" => Ok(MetadataKey::Cue),
                 "replace_pitch" => Ok(MetadataKey::ReplacePitch),
                 _ => Err(ErrorSource::Argument(format!("Invalid metadata key: {s}"))),
@@ -1052,6 +1054,59 @@ impl Interpreter {
                 )
                 .with_span(*span)),
             },
+            MetadataKey::Harmonics => {
+                let error = || {
+                    ErrorSource::Music(
+                        "Supply 1 to 16 harmonic levels from 0 to 1, including an audible level"
+                            .into(),
+                    )
+                    .with_span(*span)
+                };
+                if let Value::List(values) = value {
+                    if (1..=16).contains(&values.len()) {
+                        let levels = values
+                            .into_iter()
+                            .map(|value| match value {
+                                Value::Number(level) if (0.0..=1.0).contains(&level) => Ok(level),
+                                _ => Err(error()),
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        if levels.iter().any(|level| *level > 0.0) {
+                            return Ok(MetadataValue::Harmonics(levels));
+                        }
+                    }
+                }
+                Err(error())
+            }
+            MetadataKey::Page => {
+                let invalid = || {
+                    ErrorSource::Music("Use @page (paper, orientation, staff size). Choose a3, a4, b4 or letter, portrait or landscape, and 10 to 40 points".into()).with_span(*span)
+                };
+                let Value::Tuple(values) = value else {
+                    return Err(invalid());
+                };
+                let [Value::String(paper), Value::String(orientation), Value::Number(points)] =
+                    values.as_slice()
+                else {
+                    return Err(invalid());
+                };
+                let paper = match paper.to_ascii_lowercase().as_str() {
+                    "a3" => PaperSize::A3,
+                    "a4" => PaperSize::A4,
+                    "b4" => PaperSize::B4,
+                    "letter" => PaperSize::Letter,
+                    _ => return Err(invalid()),
+                };
+                let landscape = match orientation.to_ascii_lowercase().as_str() {
+                    "portrait" => false,
+                    "landscape" => true,
+                    _ => return Err(invalid()),
+                };
+                if !(10.0..=40.0).contains(points) {
+                    return Err(invalid());
+                }
+                Ok(MetadataValue::Page(paper, landscape, *points))
+            }
             MetadataKey::TransposeInstrument => {
                 if let Value::Tuple(values) = value {
                     if let [Value::Number(diatonic), Value::Number(chromatic)] = values.as_slice() {
@@ -1230,16 +1285,28 @@ impl Interpreter {
                 Err(EvalExit::Return(Box::new(val)))
             }
             Statement::Metadata { key, value, .. } => {
-                let evaluated_value = self.evaluate_expression(value)?;
+                let mut evaluated_value = self.evaluate_expression(value)?;
                 let metadata_key = MetadataKey::try_from(Value::String(key.clone()))
                     .map_err(|e| e.with_span(value.span))?;
+                let mut time_offset = self.current_time_offset;
+                if matches!(
+                    metadata_key,
+                    MetadataKey::Tempo | MetadataKey::TimeSignature
+                ) {
+                    if let Value::Tuple(values) = &mut evaluated_value {
+                        if let [_, Value::Duration(position)] = values.as_slice() {
+                            time_offset = position.fraction.checked(value.span)?;
+                            evaluated_value = values.remove(0);
+                        }
+                    }
+                }
                 let metadata_value =
                     self.create_metadata_value(&metadata_key, evaluated_value, &value.span)?;
 
                 let change = ContextChange {
                     key: metadata_key,
                     value: metadata_value,
-                    time_offset: self.current_time_offset,
+                    time_offset,
                 };
                 Ok(Value::ContextChange(change))
             }
@@ -1316,6 +1383,7 @@ impl Interpreter {
             }
             Value::Tuple(elements) => Self::build_tuple_voices(elements, span, "staff")?,
             Value::ContextChange(change) => {
+                check_page_scope(&change, *span)?;
                 staff.add_context_change(change);
                 return Ok(());
             }
@@ -1716,7 +1784,10 @@ impl Interpreter {
                                     part.set_offset(Fraction::from_decimal(*offset, span)?);
                                 }
                                 (
-                                    MetadataKey::TransposeInstrument | MetadataKey::MidiProgram,
+                                    MetadataKey::TransposeInstrument
+                                    | MetadataKey::MidiProgram
+                                    | MetadataKey::Harmonics
+                                    | MetadataKey::Page,
                                     _,
                                 ) if change.time_offset.numerator != 0 => {
                                     return Err(ErrorSource::Music(format!(
@@ -1769,7 +1840,7 @@ impl Interpreter {
             }
             Expression::Timeline { body, .. } => {
                 let mut timeline = Timeline::default();
-                self.musical_body(body, |_, value, _| {
+                self.musical_body(body, |_, value, span| {
                     match value {
                         Value::Part(part) => timeline.add_part(part),
                         Value::List(parts) => {
@@ -1779,7 +1850,10 @@ impl Interpreter {
                                 }
                             }
                         }
-                        Value::ContextChange(change) => timeline.add_context_change(change),
+                        Value::ContextChange(change) => {
+                            check_page_scope(&change, span)?;
+                            timeline.add_context_change(change);
+                        }
                         _ => {}
                     }
                     Ok(())
@@ -1803,7 +1877,10 @@ impl Interpreter {
                 self.musical_body(body, |_, value, span| {
                     match value {
                         Value::Timeline(timeline) => movement.set_timeline(timeline),
-                        Value::ContextChange(change) => movement.add_context_change(change),
+                        Value::ContextChange(change) => {
+                            check_page_scope(&change, span)?;
+                            movement.add_context_change(change);
+                        }
                         _ if block => {}
                         _ => {
                             return Err(ErrorSource::Runtime(
@@ -2006,6 +2083,21 @@ impl Interpreter {
                 Ok(Value::Boolean(a != b))
             }
 
+            (a, operation @ (BinaryOp::Equal | BinaryOp::NotEqual), b)
+                if matches!(
+                    (a, b),
+                    (Value::Pitch(_), Value::Pitch(_))
+                        | (Value::PitchClass(_), Value::PitchClass(_))
+                        | (Value::Duration(_), Value::Duration(_))
+                        | (Value::Rest, _)
+                        | (_, Value::Rest)
+                ) =>
+            {
+                Ok(Value::Boolean(
+                    (a == b) == matches!(operation, BinaryOp::Equal),
+                ))
+            }
+
             // Logical operations
             (Value::Boolean(a), BinaryOp::And, Value::Boolean(b)) => Ok(Value::Boolean(*a && *b)),
             (Value::Boolean(a), BinaryOp::Or, Value::Boolean(b)) => Ok(Value::Boolean(*a || *b)),
@@ -2091,7 +2183,19 @@ impl Interpreter {
                 }
             }
             Value::BuiltinFunction(name) => {
-                let value = self.environment.builtins.call(name, args, kwargs, span)?;
+                let value = if let Some(call) = self.environment.builtins.contextual(name) {
+                    if self.call_depth >= 24 {
+                        return Err(ErrorSource::Runtime("Function call depth exceeded".into())
+                            .with_span(*span)
+                            .into());
+                    }
+                    self.call_depth += 1;
+                    let result = call(self, args, kwargs, *span);
+                    self.call_depth -= 1;
+                    result?
+                } else {
+                    self.environment.builtins.call(name, args, kwargs, span)?
+                };
                 self.charge(value.clone_work(), *span)?;
                 Ok(value)
             }
@@ -2110,6 +2214,16 @@ fn semitone_count(number: f64, span: Span) -> Result<i32> {
         );
     }
     Ok(number as i32)
+}
+
+fn check_page_scope(change: &ContextChange, span: Span) -> Result<()> {
+    if change.key == MetadataKey::Page {
+        return Err(ErrorSource::Music(
+            "Set @page directly in the score or at the start of a player part".into(),
+        )
+        .with_span(span));
+    }
+    Ok(())
 }
 
 fn visit_sequential_events(

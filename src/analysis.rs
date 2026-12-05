@@ -283,6 +283,75 @@ pub fn changed_bars_csv(changes: &[BarChange], movement: Option<&str>) -> String
     output
 }
 
+/// Find overlapping transposed matches by searching for the motif's directed intervals.
+pub fn motif_occurrences(line: &[i32], motif: &[i32]) -> Vec<usize> {
+    let pattern: Vec<_> = motif
+        .windows(2)
+        .map(|pair| i64::from(pair[1]) - i64::from(pair[0]))
+        .collect();
+    if pattern.is_empty() {
+        return Vec::new();
+    }
+    let mut prefix = vec![0; pattern.len()];
+    for index in 1..pattern.len() {
+        prefix[index] = match_interval(&pattern, &prefix, prefix[index - 1], pattern[index]);
+    }
+    let mut matches = Vec::new();
+    let mut length = 0;
+    for (index, pair) in line.windows(2).enumerate() {
+        length = match_interval(
+            &pattern,
+            &prefix,
+            length,
+            i64::from(pair[1]) - i64::from(pair[0]),
+        );
+        if length == pattern.len() {
+            matches.push(index + 1 - length);
+            length = prefix[length - 1];
+        }
+    }
+    matches
+}
+
+fn match_interval(pattern: &[i64], prefix: &[usize], mut length: usize, interval: i64) -> usize {
+    while length > 0 && interval != pattern[length] {
+        length = prefix[length - 1];
+    }
+    length + usize::from(interval == pattern[length])
+}
+
+/// The written time and sounding pitch classes at each change of harmony.
+pub fn harmonic_changes(
+    performance: &crate::performance::Performance,
+) -> Vec<(Fraction, Vec<i32>)> {
+    let mut times = BTreeMap::<Fraction, Vec<(i32, i32)>>::new();
+    for note in performance.tracks.iter().flat_map(|track| &track.notes) {
+        if note.start < note.end {
+            let class = note.pitch.sounding_cents().rem_euclid(1200);
+            times.entry(note.start).or_default().push((class, 1));
+            times.entry(note.end).or_default().push((class, -1));
+        }
+    }
+    let mut active = BTreeMap::<i32, i32>::new();
+    let mut previous = Vec::new();
+    let mut changes = Vec::new();
+    for (time, events) in times {
+        if time >= performance.length {
+            break;
+        }
+        for (class, delta) in events {
+            *active.entry(class).or_default() += delta;
+        }
+        active.retain(|_, count| *count != 0);
+        let pitches: Vec<_> = active.keys().copied().collect();
+        if pitches != previous {
+            previous = pitches.clone();
+            changes.push((time, pitches));
+        }
+    }
+    changes
+}
+
 impl ScoreAnalysis {
     /// Collect written events and attack times while preserving voice boundaries.
     ///

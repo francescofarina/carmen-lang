@@ -739,6 +739,8 @@ pub enum MetadataKey {
     Player,
     TransposeInstrument,
     MidiProgram,
+    Harmonics,
+    Page,
     Cue,
     ReplacePitch,
 }
@@ -761,6 +763,8 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Player => write!(f, "player"),
             MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
             MetadataKey::MidiProgram => write!(f, "midi_program"),
+            MetadataKey::Harmonics => write!(f, "harmonics"),
+            MetadataKey::Page => write!(f, "page"),
             MetadataKey::Cue => write!(f, "cue"),
             MetadataKey::ReplacePitch => write!(f, "replace_pitch"),
         }
@@ -775,6 +779,8 @@ pub enum MetadataValue {
     InstrumentTransposition(i8, i8),
     String(String),
     Number(f64),
+    Harmonics(Vec<f64>),
+    Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
     Pickup(Fraction),
     KeySignature(KeySignature),
@@ -800,10 +806,34 @@ impl std::fmt::Display for MetadataValue {
             }
             MetadataValue::String(s) => write!(f, "\"{s}\""),
             MetadataValue::Number(n) => write!(f, "{n}"),
+            MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
+            MetadataValue::Page(paper, landscape, points) => {
+                let orientation = if *landscape { "landscape" } else { "portrait" };
+                write!(f, "(\"{}\", \"{orientation}\", {points})", paper.name())
+            }
             MetadataValue::TimeSignature(num, den) => write!(f, "{num}/{den}"),
             MetadataValue::Pickup(length) => write!(f, "{length}"),
             MetadataValue::KeySignature(ks) => write!(f, "{ks}"),
             MetadataValue::Clef(c) => write!(f, "{c}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaperSize {
+    A3,
+    A4,
+    B4,
+    Letter,
+}
+
+impl PaperSize {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::A3 => "a3",
+            Self::A4 => "a4",
+            Self::B4 => "b4",
+            Self::Letter => "letter",
         }
     }
 }
@@ -1448,6 +1478,12 @@ impl Score {
                 pad(&mut voice.events)?;
             }
         }
+        let page = part
+            .context_changes
+            .iter()
+            .rev()
+            .find(|change| change.key == MetadataKey::Page)
+            .cloned();
         timeline.parts = vec![part];
         timeline
             .context_changes
@@ -1480,6 +1516,7 @@ impl Score {
                     value: MetadataValue::String(label),
                 })
             }));
+        score.context_changes.extend(page);
         Ok(score)
     }
 

@@ -10,6 +10,299 @@ use carmen_lang::{
 use std::collections::BTreeMap;
 
 #[test]
+fn quartet_rules_check_and_revise_only_unlocked_inner_parts() {
+    let source = include_str!("../../examples/quartet-revision.carmen");
+    let play = |revision| {
+        let Value::Score(score) =
+            run_with_controls(source, &BTreeMap::from([("revision".into(), revision)])).unwrap()
+        else {
+            panic!("Expected score")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let original = play(0);
+    let mut took = Vec::new();
+    for revision in 1..=4 {
+        let performance = play(revision);
+        assert_eq!(
+            performance.length,
+            carmen_lang::common::fraction::Fraction::new(16, 1)
+        );
+        let mut realized = Vec::new();
+        for (voice, (before, after)) in original.tracks.iter().zip(&performance.tracks).enumerate()
+        {
+            assert_eq!(before.notes.len(), 32);
+            assert_eq!(before.notes.len(), after.notes.len());
+            for (index, (old, new)) in before.notes.iter().zip(&after.notes).enumerate() {
+                assert_eq!(
+                    (old.start, old.end, old.velocity),
+                    (new.start, new.end, new.velocity)
+                );
+                if voice == 0 || voice == 3 || !(8..24).contains(&index) {
+                    assert_eq!(old.pitch, new.pitch);
+                }
+                if voice == 1 && (8..24).contains(&index) && index % 2 == 0 {
+                    let bass = performance.tracks[3].notes[index].midi;
+                    assert!(matches!((new.midi - bass) % 12, 3 | 4 | 8 | 9));
+                }
+                realized.push(new.midi);
+            }
+        }
+        assert!(!took.contains(&realized));
+        took.push(realized);
+    }
+    let checked = run(&format!("{source}\noriginal_issues;")).unwrap();
+    assert!(matches!(checked, Value::List(issues) if issues.len() == 8));
+    let impossible = source.replace(
+        "interval == 3 or interval == 4 or interval == 8 or interval == 9",
+        "interval == 1",
+    );
+    let result = run(&impossible).unwrap_err().source.to_string();
+    assert!(
+        result.contains("Step 9") && result.contains("thirds_and_sixths_on_downbeats"),
+        "{result}"
+    );
+}
+
+#[test]
+fn grid_preferences_rank_complete_paths_and_check_reports_each_failed_rule() {
+    let functions = "def link(step, previous, current) { if (step == 1) { return true; }; at(previous, 0) != at(current, 0); };
+        def target(step, previous, current) { at(current, 0); };";
+    for (rank, expected) in [(1, "[[1], [0]];"), (2, "[[0], [2]];"), (3, "[[1], [2]];")] {
+        assert_eq!(run(&format!("{functions} solve_grid([[[0, 1]], [[0, 2]]], [link], prefer=[target], alternative={rank});")).unwrap(), run(expected).unwrap());
+    }
+    assert_eq!(
+        run(&format!("{functions} check_grid([[1], [1]], [link]);")).unwrap(),
+        run("[[2, \"link\"]];").unwrap()
+    );
+    assert!(
+        run("def wrong(step, previous, current) { 1; }; solve_grid([[c4]], [wrong]);")
+            .unwrap_err()
+            .source
+            .to_string()
+            .contains("must return true or false")
+    );
+}
+
+#[test]
+fn scoped_grid_keeps_older_choices_until_their_last_use_and_ranks_across_costs() {
+    let definitions = "def same(rows) { at(at(rows, 0), 0) == at(at(rows, 1), 0); };
+        def favour_one(rows) { 1 - at(at(rows, 0), 0); };
+        let grid = [[[0, 1]], [[0, 1]], [[0, 1]]];
+        let return_rule = [[[1, 3], same]];
+        let preference = [[[1, 3], favour_one]];";
+    let realization = |rank| {
+        run(&format!("{definitions} solve_grid(grid, [], across=return_rule, prefer_across=preference, alternative={rank});")).unwrap()
+    };
+    let mut found = Vec::new();
+    for rank in 1..=4 {
+        let answer = realization(rank);
+        let Value::List(rows) = &answer else {
+            panic!("Expected a grid")
+        };
+        assert_eq!(rows[0], rows[2]);
+        assert_eq!(
+            rows[0],
+            run(if rank < 3 { "[1];" } else { "[0];" }).unwrap()
+        );
+        assert!(!found.contains(&answer));
+        found.push(answer);
+    }
+    assert!(run(&format!(
+        "{definitions} solve_grid([[[0, 1]], [0], [1]], [], across=return_rule);"
+    ))
+    .is_ok());
+    let failure = run(&format!(
+        "{definitions} solve_grid([[0], [0], [1]], [], across=return_rule);"
+    ))
+    .unwrap_err();
+    assert!(
+        failure.source.to_string().contains("Step 3")
+            && failure.source.to_string().contains("same at steps [1, 3]")
+    );
+    assert_eq!(
+        run(&format!(
+            "{definitions} check_grid([[0], [0], [1]], [], across=return_rule);"
+        ))
+        .unwrap(),
+        run("[[3, \"same\", [1, 3]]];").unwrap()
+    );
+    for bad_scope in ["[]", "[0, 2]", "[2, 2]", "[3, 1]", "[1, 4]"] {
+        assert!(
+            run(&format!(
+                "{definitions} solve_grid(grid, [], across=[[{bad_scope}, same]]);"
+            ))
+            .is_err(),
+            "{bad_scope}"
+        );
+    }
+    let limited = run("def any(rows) { true; }; let choices = [range(0, 16)];
+        solve_grid([choices, choices, choices, [0]], [], across=[[[1, 2, 3, 4], any]]);")
+    .unwrap_err()
+    .source
+    .to_string();
+    assert!(
+        limited.contains("Step 3") && limited.contains("reachable histories"),
+        "{limited}"
+    );
+}
+
+#[test]
+fn imitation_study_preserves_the_answer_and_return_while_changing_the_rhythms() {
+    use carmen_lang::common::fraction::Fraction;
+    let source = carmen_lang::editor::function_study("imitation").unwrap();
+    let mut rhythms = Vec::new();
+    for realization in 1..=4 {
+        let Value::Score(score) = run_with_controls(
+            source,
+            &BTreeMap::from([("realization".into(), realization)]),
+        )
+        .unwrap() else {
+            panic!("Expected the study score");
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        assert_eq!(performance.length, Fraction::new(4, 1));
+        let [flute, clarinet] = performance.tracks.as_slice() else {
+            panic!("Expected two parts");
+        };
+        let pitch = |track: &carmen_lang::performance::PerformanceTrack, step: u32| {
+            track
+                .notes
+                .iter()
+                .find(|note| note.start == Fraction::new(step - 1, 8))
+                .map(|note| note.midi)
+        };
+        for step in [1_u32, 3, 4, 6] {
+            assert_eq!(
+                pitch(flute, step + 8),
+                pitch(clarinet, step).map(|midi| midi + 7)
+            );
+        }
+        let opening = if realization < 3 { 60 } else { 64 };
+        assert_eq!(
+            [1, 25, 32].map(|step| pitch(clarinet, step)),
+            [Some(opening); 3]
+        );
+        let upbeats = [13, 15, 29, 31].map(|step| pitch(flute, step).is_some());
+        assert_ne!(upbeats[0], upbeats[1]);
+        assert_eq!(upbeats[..2], [upbeats[3], upbeats[2]]);
+        rhythms.push(upbeats);
+    }
+    assert_ne!(rhythms[0], rhythms[1]);
+    assert_eq!(
+        run(&format!("{source}\nrule_issues;")).unwrap(),
+        Value::List(Vec::new())
+    );
+}
+
+#[test]
+fn reusable_tunings_and_composition_material_have_stable_values() {
+    for (expression, expected) in [
+        (
+            "scale_pitch(c4, -1, [0, ratio_cents(3, 2)]);",
+            "tune(g3, 2);",
+        ),
+        (
+            "[c#4 == db4, tune(c4, 25) != c4, 2/8 == 1/4, ~ == ~, c4 != ~];",
+            "[true, true, true, true, true];",
+        ),
+        ("scale_pitch(c4, 2, [0, 300], period=900);", "a4;"),
+        (
+            "euclidean(3, 8, rotation=1);",
+            "[false, true, false, false, true, false, false, true];",
+        ),
+        ("random_walk(0, 0, 1, [1, -1], 4, 27);", "[0, 1, 0, 1];"),
+        (
+            "at(tone_row_matrix(range(0, 12)), 1);",
+            "[11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];",
+        ),
+        (
+            "motif_matches([c4, d4, e4, f#4], [g3, a3, b3]);",
+            "[[1, 5], [2, 7]];",
+        ),
+        (
+            "interval_histogram([c4, tune(d4, 50), c4]);",
+            "[[-2.5, 1], [2.5, 1]];",
+        ),
+        (
+            "harmonic_changes(score { timeline { part { 1/4 [c4, c5, ~, e4]; }; }; });",
+            "[[\"0/1\", [0]], [\"1/2\", []], [\"3/4\", [4]]];",
+        ),
+    ] {
+        assert_eq!(
+            run(expression).unwrap(),
+            run(expected).unwrap(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn compressed_musicxml_uses_the_declared_partwise_score() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let path = std::env::temp_dir().join(format!(
+        "carmen-compressed-score-{}.mxl",
+        std::process::id()
+    ));
+    let Value::Score(score) = run(include_str!("../../examples/quartet-revision.carmen")).unwrap()
+    else {
+        panic!("Expected quartet")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+    let create = |root: &str| {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let deflated =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("META-INF/container.xml", deflated).unwrap();
+        write!(
+            zip,
+            "<container><rootfiles><rootfile full-path=\"{root}\"/></rootfiles></container>"
+        )
+        .unwrap();
+        zip.start_file("Score/quartet.musicxml", deflated).unwrap();
+        zip.write_all(&xml).unwrap();
+        zip.finish().unwrap();
+    };
+    create("Score/quartet.musicxml");
+    let file = carmen_lang::musicxml_import::import_musicxml_file(&path).unwrap();
+    let plain =
+        carmen_lang::musicxml_import::import_musicxml(std::str::from_utf8(&xml).unwrap()).unwrap();
+    assert_eq!(file.source, plain.source);
+    assert_eq!(file.warnings, plain.warnings);
+    create("../quartet.musicxml");
+    let error = carmen_lang::musicxml_import::import_musicxml_file(&path)
+        .err()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(error.contains("primary score path"), "{error}");
+}
+
+#[test]
+fn project_experiments_keep_comments_and_work_with_include_bindings() {
+    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/controls-study/Study.carmen");
+    let project = carmen_lang::project::ProjectSource::load(&entry).unwrap();
+    let source = carmen_lang::editor::experiment_source(
+        &project.source,
+        "answer_interval + 1 // preserve the comment",
+    )
+    .unwrap();
+    let full =
+        carmen_lang::editor::experiment_source(&project.source, "answer_interval; // default")
+            .unwrap();
+    let (Value::Number(trial), Value::Number(initial)) =
+        (run(&source).unwrap(), run(&full).unwrap())
+    else {
+        panic!("Expected two control values")
+    };
+    assert_eq!(trial, initial + 1.0);
+    assert!(carmen_lang::editor::experiment_source(&project.source, "// only a comment").is_err());
+}
+
+#[test]
 fn counterpoint_honors_fixed_notes_and_rejects_parallel_fifths() {
     let Value::List(notes) = run("counterpoint([c4, d4], [g4, [a4, b4]], 5);").unwrap() else {
         panic!("Expected a line");
@@ -165,12 +458,54 @@ fn tuning_reaches_notation_xml_round_trip_and_independent_midi_bends() {
     );
     let mut lilypond = Vec::new();
     LilyPondExporter {}.export(&score, &mut lilypond).unwrap();
-    assert!(String::from_utf8(lilypond).unwrap().contains("cih'"));
+    let lilypond = String::from_utf8(lilypond).unwrap();
+    assert!(lilypond.contains("cih'") && !lilypond.contains("carmen-eighth-tone"));
     let mut midi = Vec::new();
     MidiExporter.export(&score, &mut midi).unwrap();
     assert!(midi.windows(3).any(|bytes| bytes == [0xe1, 0, 80]));
     assert!(midi.windows(3).any(|bytes| bytes == [0x90, 60, 64]));
     assert!(midi.windows(3).any(|bytes| bytes == [0x91, 60, 64]));
+}
+
+#[test]
+fn eighth_tone_chords_keep_spelling_and_independent_bends() {
+    let Value::Score(score) = run(
+        "score { timeline { part { 1/4 (tune(c4, -25), tune(e4, 25)); 1/4 tune(css4, -25); }; }; };",
+    ).unwrap() else { panic!("Expected score") };
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<alter>-0.25</alter>") && xml.contains("<alter>1.75</alter>"));
+    let imported = carmen_lang::musicxml_import::import_musicxml(&xml).unwrap();
+    let Value::Score(imported) = run(&imported.source).unwrap() else {
+        panic!("Expected score")
+    };
+    let imported = Performance::from_score(&imported).unwrap();
+    let notes = &imported.tracks[0].notes;
+    assert_eq!(
+        notes
+            .iter()
+            .map(|note| (note.pitch.written().0, note.pitch.sounding_cents()))
+            .collect::<Vec<_>>(),
+        [('c', 5975), ('e', 6425), ('c', 6175)]
+    );
+
+    let mut midi = Vec::new();
+    MidiExporter.export(&score, &mut midi).unwrap();
+    assert!(midi.windows(3).any(|event| event == [0xe0, 0, 56]));
+    assert!(midi.windows(3).any(|event| event == [0xe1, 0, 72]));
+    assert!(midi.windows(3).any(|event| event == [0x90, 60, 64]));
+    assert!(midi.windows(3).any(|event| event == [0x91, 64, 64]));
+
+    let Value::Score(off_grid) =
+        run("score { timeline { part { 1/4 tune(c4, 24); }; }; };").unwrap()
+    else {
+        panic!("Expected score")
+    };
+    let error = LilyPondExporter {}
+        .export(&off_grid, &mut Vec::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("needs 25-cent steps"));
 }
 
 #[test]
@@ -217,13 +552,37 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
     assert!(carmen_lang::spectrum::analyze_wav(&file, 0.0, 0.18, 2).is_err());
     assert!(carmen_lang::spectrum::analyze_wav(&file, 0.7, 0.2, 2).is_err());
     let partials = carmen_lang::spectrum::analyze_wav(&file, 0.2, 0.5, 6).unwrap();
+    let settings = carmen_lang::spectrum::SequenceSettings {
+        start: 0.0,
+        window: 0.2,
+        hop: 0.2,
+        frames: 4,
+        peaks: 2,
+        quarter_tones: true,
+    };
+    let frames = carmen_lang::spectrum::analyze_sequence(&file, settings).unwrap();
     std::fs::remove_file(&file).unwrap();
     assert_eq!(partials.len(), 2, "{partials:?}");
     assert!((partials[0].hz - 460.1).abs() < 0.25, "{partials:?}");
     assert!((partials[1].hz - 713.4).abs() < 0.25, "{partials:?}");
     assert!((partials[0].dbfs + 5.2).abs() < 0.25, "{partials:?}");
-    for quarter_tones in [false, true] {
-        let source = carmen_lang::spectrum::chord_source(&partials, quarter_tones);
+    assert!(frames[0].partials.is_empty());
+    assert_eq!(frames[1].partials[0].0, frames[3].partials[0].0);
+    let source = carmen_lang::spectrum::sequence_source(&frames, true);
+    let Value::Score(score) = run(&source).unwrap() else {
+        panic!("Expected spectral sequence")
+    };
+    assert_eq!(
+        Performance::from_score(&score).unwrap().tracks[0].notes[0].start,
+        carmen_lang::common::fraction::Fraction::new(1, 8)
+    );
+    use carmen_lang::spectrum::PitchGrid;
+    for grid in [
+        PitchGrid::NearestCent,
+        PitchGrid::QuarterTone,
+        PitchGrid::EighthTone,
+    ] {
+        let source = carmen_lang::spectrum::chord_source(&partials, grid);
         let Value::Score(score) = run(&source).unwrap() else {
             panic!("Expected spectral score")
         };
@@ -232,6 +591,14 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
         assert!(performance.tracks[0]
             .notes
             .iter()
-            .all(|note| !quarter_tones || note.pitch.cents() % 50 == 0));
+            .all(|note| note.pitch.cents() % i16::from(grid as u8) == 0));
+        if grid == PitchGrid::EighthTone {
+            assert_eq!(performance.tracks[0].notes[0].pitch.sounding_cents(), 6975);
+            let mut lilypond = Vec::new();
+            LilyPondExporter {}.export(&score, &mut lilypond).unwrap();
+            assert!(String::from_utf8(lilypond)
+                .unwrap()
+                .contains("$(ly:make-pitch"));
+        }
     }
 }
