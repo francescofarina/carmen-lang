@@ -133,6 +133,46 @@ fn texture_resolves_sounding_register_held_chords_and_simultaneous_voices() {
 }
 
 #[test]
+fn computed_pitches_trace_the_expressions_that_produced_them() {
+    let input = r#"
+        // 🎼
+        let tuning = 1/8 (for (step in [1, 2]) { edo(d4, step, 48); });
+        score { timeline { part {
+            1/8 [c4, tune(d4, -25)];
+            tuning;
+            1/8 (e4, tune(g4, 25));
+        }; }; };
+    "#;
+    let Value::Score(score) = run_with_source_trace(input).unwrap() else {
+        panic!("Expected score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    let authored = performance.tracks[0]
+        .notes
+        .iter()
+        .map(|note| {
+            let span = note.source.as_ref().unwrap().authored;
+            input
+                .chars()
+                .skip(span.start.offset)
+                .take(span.end.offset - span.start.offset)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        authored,
+        [
+            "c4",
+            "tune(d4, -25)",
+            "for (step in [1, 2]) { edo(d4, step, 48); }",
+            "for (step in [1, 2]) { edo(d4, step, 48); }",
+            "(e4, tune(g4, 25))",
+            "(e4, tune(g4, 25))",
+        ]
+    );
+}
+
+#[test]
 fn source_uses_follow_transformed_notes_but_ignore_an_unrelated_equal_pitch() {
     let input = "// 🎼\nlet motif = 1/4 c4; score { timeline { part { motif; motif |> transpose(7); 1/4 c4; }; }; };";
     let Value::Score(score) = run_with_source_trace(input).unwrap() else {

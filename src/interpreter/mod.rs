@@ -1644,7 +1644,12 @@ impl Interpreter {
                     }
                 };
 
-                let source = self.note_source(pitches);
+                let source = match &pitches_val {
+                    Value::Pitch(_) | Value::Chord(_) | Value::Tuple(_) => {
+                        self.note_source(pitches)
+                    }
+                    _ => None,
+                };
                 let content = match pitches_val {
                     Value::Pitch(p) => EventContent::Note(p),
                     Value::Chord(c) => EventContent::Chord(c),
@@ -1657,6 +1662,10 @@ impl Interpreter {
                             Expression::List { elements, .. } => elements.as_slice(),
                             _ => &[],
                         };
+                        let source_at = |index| {
+                            let origin = authored.get(index).unwrap_or(pitches.as_ref());
+                            self.note_source(origin)
+                        };
                         for (index, element) in elements.into_iter().enumerate() {
                             match element {
                                 Value::MusicalEvent(mut event) => {
@@ -1667,8 +1676,7 @@ impl Interpreter {
                                 }
                                 Value::Pitch(pitch) => {
                                     let mut event = MusicalEvent::note(pitch, duration);
-                                    event.source =
-                                        authored.get(index).and_then(|expr| self.note_source(expr));
+                                    event.source = source_at(index);
                                     event.offset = current_offset;
                                     events.push(event);
                                     current_offset = (current_offset + duration.fraction)
@@ -1683,20 +1691,18 @@ impl Interpreter {
                                 }
                                 Value::Chord(chord) => {
                                     let mut chord_event = MusicalEvent::chord(chord, duration);
-                                    chord_event.source =
-                                        authored.get(index).and_then(|expr| self.note_source(expr));
+                                    chord_event.source = source_at(index);
                                     chord_event.offset = current_offset;
                                     events.push(chord_event);
                                     current_offset = (current_offset + duration.fraction)
                                         .checked(expression.span)?;
                                 }
                                 _ => {
-                                    return Err(ErrorSource::Runtime(
-                                        "Expected musical event, pitch, chord or rest in sequence"
-                                            .to_string(),
-                                    )
-                                    .with_span(expression.span)
-                                    .into())
+                                    let message =
+                                        "Expected musical event, pitch, chord or rest in sequence";
+                                    return Err(ErrorSource::Runtime(message.into())
+                                        .with_span(expression.span)
+                                        .into());
                                 }
                             }
                         }
@@ -1931,20 +1937,7 @@ impl Interpreter {
     }
 
     fn note_source(&self, expression: &SpannedExpression) -> Option<Box<NoteSource>> {
-        if !self.trace_source {
-            return None;
-        }
-        // shortcut: trace written notes and chords, extend when computed pitches need their own origin.
-        let is_literal = |expr: &SpannedExpression| {
-            matches!(expr.node, Expression::Literal(Literal::Pitch { .. }))
-        };
-        let written = match &expression.node {
-            Expression::Tuple { elements } => {
-                !elements.is_empty() && elements.iter().all(is_literal)
-            }
-            _ => is_literal(expression),
-        };
-        written.then(|| {
+        self.trace_source.then(|| {
             Box::new(NoteSource {
                 authored: expression.span,
                 transformation: None,
