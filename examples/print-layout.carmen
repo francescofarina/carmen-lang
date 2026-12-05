@@ -1,0 +1,16 @@
+score "Reading Session" {
+    @page ("a3", "landscape", 16);
+    @tempo 96;
+    timeline {
+        part "Flute" {
+            @page ("a4", "portrait", 20);
+            1/4 [g4, a4, b4, d5];
+            1/2 [c5, g4];
+        };
+        part "Cello" {
+            @page ("letter", "portrait", 19.5);
+            @clef "bass";
+            1/2 [c3, g3, f3, c3];
+        };
+    };
+};

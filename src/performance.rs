@@ -23,6 +23,7 @@ pub struct Performance {
     pub meters: BTreeMap<Fraction, (u32, u32)>,
 }
 
+#[derive(Clone)]
 pub struct PerformanceTrack {
     pub name: String,
     pub channel: Option<u8>,
@@ -30,6 +31,7 @@ pub struct PerformanceTrack {
     pub programs: BTreeMap<Fraction, u8>,
 }
 
+#[derive(Clone)]
 pub struct PerformanceNote {
     pub start: Fraction,
     pub end: Fraction,

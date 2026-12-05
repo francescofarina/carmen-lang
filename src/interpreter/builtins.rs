@@ -12,7 +12,10 @@ use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
+mod grid;
 mod harmonize;
+mod materials;
+mod ranked_paths;
 mod sequence;
 mod study;
 mod voicing;
@@ -304,6 +307,29 @@ fn phrase_pitch_slots<'a>(
     Ok(slots)
 }
 
+/// Creates an exact duration, including fractions outside the literal syntax.
+struct ExactDuration;
+impl BuiltinFunction for ExactDuration {
+    fn name(&self) -> &'static str {
+        "duration"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        if let ([Value::Number(n), Value::Number(d)], []) = (args, kwargs) {
+            let valid = |n: f64| n.fract() == 0.0 && (1.0..=f64::from(u32::MAX)).contains(&n);
+            if valid(*n) && valid(*d) {
+                return Ok(Value::Duration(Duration::from_fraction(
+                    *n as u32, *d as u32,
+                )));
+            }
+        }
+        Err(ErrorSource::Argument(
+            "duration needs a positive integer numerator and denominator".into(),
+        )
+        .with_span(*span))
+    }
+}
+
 /// Replaces the written dynamics of a phrase, one marking per note or chord.
 pub struct WithDynamics;
 impl BuiltinFunction for WithDynamics {
@@ -325,8 +351,11 @@ impl BuiltinFunction for WithDynamics {
                 Value::String(name) => name
                     .parse::<Dynamic>()
                     .map_err(|error| error.with_span(*span)),
+                Value::Number(level) if level.fract() == 0.0 && (1.0..=127.0).contains(level) => {
+                    Ok(Dynamic::Velocity(*level as u8))
+                }
                 _ => Err(ErrorSource::Type(
-                    "with_dynamics needs dynamic markings such as \"pp\", \"mf\", or \"f\"".into(),
+                    "with_dynamics needs named dynamics or integer velocities from 1 to 127".into(),
                 )
                 .with_span(*span)),
             })
@@ -897,8 +926,16 @@ impl FunctionHelp {
 }
 
 struct RegisteredBuiltin {
-    function: Box<dyn BuiltinFunction>,
+    function: Implementation,
     help: FunctionHelp,
+}
+
+type ContextualBuiltin =
+    fn(&mut super::Interpreter, &[Value], &[(String, Value)], Span) -> Result<Value>;
+
+enum Implementation {
+    Plain(Box<dyn BuiltinFunction>),
+    Contextual(ContextualBuiltin),
 }
 
 /// Search the built-in functions and aliases by name, parameters, or purpose.
@@ -1004,6 +1041,11 @@ impl BuiltinRegistry {
             "Change the rhythm of a phrase while keeping its notes, chords, rests and expression.",
         );
         registry.register(
+            Box::new(ExactDuration),
+            "numerator, denominator",
+            "Create a positive duration as an exact fraction of a whole note.",
+        );
+        registry.register(
             Box::new(WithDynamics),
             "phrase, markings",
             "Shape a phrase with new dynamics while keeping its pitches, rhythm and articulations.",
@@ -1064,6 +1106,8 @@ impl BuiltinRegistry {
             "Count pitch-class pairs by interval class, from 1 through 6.",
         );
         sequence::register(&mut registry);
+        grid::register(&mut registry);
+        materials::register(&mut registry);
 
         registry
     }
@@ -1079,6 +1123,16 @@ impl BuiltinRegistry {
         summary: &'static str,
     ) {
         let name = function.name();
+        self.insert(name, parameters, summary, Implementation::Plain(function));
+    }
+
+    fn insert(
+        &mut self,
+        name: &'static str,
+        parameters: &'static str,
+        summary: &'static str,
+        function: Implementation,
+    ) {
         let help = FunctionHelp {
             name,
             parameters,
@@ -1097,6 +1151,13 @@ impl BuiltinRegistry {
 
     pub(super) fn parameters(&self, name: &str) -> Option<&'static str> {
         self.functions.get(name).map(|entry| entry.help.parameters)
+    }
+
+    pub(super) fn contextual(&self, name: &str) -> Option<ContextualBuiltin> {
+        match self.functions.get(name)?.function {
+            Implementation::Contextual(call) => Some(call),
+            Implementation::Plain(_) => None,
+        }
     }
 
     /// Calls a builtin function by name with the provided arguments.
@@ -1119,13 +1180,16 @@ impl BuiltinRegistry {
         kwargs: &[(String, Value)],
         span: &Span,
     ) -> Result<Value> {
-        self.functions
-            .get(name)
-            .ok_or_else(|| {
-                ErrorSource::Runtime(format!("Unknown builtin function: {name}")).with_span(*span)
-            })?
-            .function
-            .call(args, kwargs, span)
+        match self.functions.get(name).map(|entry| &entry.function) {
+            Some(Implementation::Plain(function)) => function.call(args, kwargs, span),
+            Some(Implementation::Contextual(_)) => Err(ErrorSource::Runtime(format!(
+                "{name} requires a Carmen interpreter"
+            ))
+            .with_span(*span)),
+            None => Err(
+                ErrorSource::Runtime(format!("Unknown builtin function: {name}")).with_span(*span),
+            ),
+        }
     }
 
     /// Returns a list of all registered function names.

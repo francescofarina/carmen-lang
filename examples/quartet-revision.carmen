@@ -1,0 +1,58 @@
+control revision(1, 0, 4);
+
+// Bass, viola, original second violin, two candidate replacements, first violin.
+let material = [
+    [c3, g3, c4, e4, a4, c5], [a2, e3, a3, c4, f4, b4],
+    [f3, c4, f4, a4, d5, e5], [g3, d4, g4, b4, e5, g5],
+    [c3, g3, c4, e4, a4, c5], [d3, a3, d4, f4, b4, d5],
+    [f3, c4, f4, a4, d5, e5], [e3, b3, e4, g4, c5, e5],
+    [a2, e3, a3, c4, f4, a4], [c3, g3, c4, e4, a4, c5],
+    [d3, a3, d4, f4, b4, d5], [g3, d4, g4, b4, e5, g5],
+    [f3, c4, f4, a4, d5, f5], [d3, a3, d4, f4, b4, d5],
+    [g3, d4, f4, b4, e5, d5], [c3, g3, e4, e4, a4, c5],
+];
+
+def written(row) { [at(row, 0), at(row, 1), at(row, 2), at(row, 5)]; };
+
+let original = for (step in range(0, 32)) { written(at(material, (step - step % 2) / 2)); };
+let choices = for (step in range(0, 32)) {
+    let row = at(material, (step - step % 2) / 2);
+    if (step < 8 or step >= 24) { written(row); }
+    else { [at(row, 0), [at(row, 1), at(row, 1) - 2], [at(row, 2), at(row, 3), at(row, 4)], at(row, 5)]; };
+};
+
+def thirds_and_sixths_on_downbeats(step, previous, current) {
+    if (step < 9 or step > 24 or step % 2 == 0) { return true; };
+    let interval = pi(at(current, 0), at(current, 2)) % 12;
+    interval == 3 or interval == 4 or interval == 8 or interval == 9;
+};
+
+def voices_in_order(step, previous, current) {
+    pi(at(current, 0), at(current, 1), ordered=true) > 0 and
+        pi(at(current, 1), at(current, 2), ordered=true) > 0 and
+        pi(at(current, 2), at(current, 3), ordered=true) > 0;
+};
+
+def prefer_small_inner_motion(step, previous, current) {
+    if (step == 1) { return 0; };
+    pi(at(previous, 1), at(current, 1)) + pi(at(previous, 2), at(current, 2));
+};
+
+let rules = [thirds_and_sixths_on_downbeats, voices_in_order];
+let original_issues = check_grid(original, rules);
+let original_ranges = profile_grid(original);
+let revised = if (revision == 0) { original; }
+    else { solve_grid(choices, rules, prefer=[prefer_small_inner_motion], alternative=revision); };
+
+def line(voice) { for (row in revised) { at(row, voice); }; };
+
+score "Quartet Revision" {
+    @tempo 92;
+    @time_signature 4/4;
+    timeline {
+        part "Violin I" { @clef "treble"; @midi_program 41; 1/2 line(3) mp; };
+        part "Violin II" { @clef "treble"; @midi_program 41; 1/2 line(2) mp; };
+        part "Viola" { @clef "alto"; @midi_program 42; 1/2 line(1) mp; };
+        part "Cello" { @clef "bass"; @midi_program 43; 1/2 line(0) mp; };
+    };
+};

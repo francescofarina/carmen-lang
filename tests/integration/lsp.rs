@@ -85,6 +85,15 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             "textDocument/didChange",
             json!({"textDocument":{"uri":uri,"version":2},"contentChanges":[{"text":changed}]}),
         ),
+        notify(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":uri,"version":3},"contentChanges":[{"text":"include \"Motif.carmen\";"}]}),
+        ),
+        request(
+            8,
+            "workspace/executeCommand",
+            json!({"command":"carmen.evaluate","arguments":[uri,"shared_motif |> transpose(2)"]}),
+        ),
         notify("textDocument/didClose", json!({"textDocument":{"uri":uri}})),
         request(5, "shutdown", Value::Null),
         notify("exit", Value::Null),
@@ -115,7 +124,7 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             _ => {}
         }
     }
-    assert_eq!(responses.len(), 7);
+    assert_eq!(responses.len(), 8);
     assert_eq!(responses[0]["capabilities"]["positionEncoding"], "utf-16");
     assert!(responses[1]["contents"]["value"]
         .as_str()
@@ -147,6 +156,7 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     assert!(tokens.contains(&(1, 30, 5, "function")));
     assert!(tokens.iter().any(|token| token.3 == "enumMember"));
     assert!(responses[5].is_null());
+    assert_eq!(responses[6], "d4");
     let invalid = diagnostics
         .iter()
         .find(|params| params["version"] == 2)

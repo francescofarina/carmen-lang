@@ -18,7 +18,9 @@ Use **Run Score** (⌘↵) to evaluate your edits and **Play** (⇧⌘P) to list
 
 Place the source cursor at a musical statement and choose **Insert Notes** (⌥⌘N). Type pitches, select notes on the treble staff, or choose a connected MIDI input. Set the duration and choose notes or a chord, then **Insert**. Studio writes an undoable Carmen edit. **File → Open Example → Multi-movement Rehearsal** demonstrates recurring players and labeled form.
 
-**File → Import MusicXML…** opens an uncompressed UTF-8 partwise score as an editable untitled draft. Studio reports unsupported notation with its location. It preserves opening pickups, numeric tempo marks, a single General MIDI program per part and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
+**File → Import MusicXML…** opens a UTF-8 partwise score or a compressed `.mxl` archive as an editable untitled draft. Studio reports unsupported notation with its location. It preserves opening pickups, numeric tempo marks, a single General MIDI program per part and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
+
+Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Audition the new draft using **Play**, then save it as a Carmen file. Studio reports any omitted expression, such as pitch bends and sustain pedal. [MIDI import reference](language_manual.md#importing-midi)
 
 ## Passage navigation
 
@@ -66,11 +68,21 @@ Select the notes in a phrase definition and choose **Analysis → Find Selected 
 
 Open **Analysis → Texture by Section** to see each part’s sounding register and its peak number of simultaneous voices. The upper graph shows the ensemble peak by section. Click it or use the Section picker to select the corresponding passage. A chord counts as one voice, and a held note contributes to each section it overlaps.
 
+Use **Analysis → Harmonic Changes** to see where the sounding pitch-class set changes. Select a point to read its classes and show the passage up to the next change. Octave doublings count once, and cent deviations remain visible.
+
+Mark a passage with at least two attacks and choose **Analysis → Find Transposed Motif**. Studio uses the soloed or analysed part, or the first visible part, as the source. It searches the directed sounding intervals in monophonic parts. Choose an occurrence to jump to it and audition its rhythm and register.
+
 ## Auditioning variations
 
 Choose **Help → Function Lab…** to try a built-in on editable source. Run after changing the example, play it, and switch between the piano roll and notation. Use **Copy Source** to reuse the music. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. The generated chord uses those partials as tuned Carmen notes. Turn on **Quarter tones** to use the result in LilyPond notation.
 
 Select **harmonize** in Function Lab to try the eight-bar Harmony Study. Edit the default `solution` control to hear a different inner-voice realization, or change a fixed pitch or voice range and run the example again. See the [four-part harmony reference](language_manual.md#four-part-harmony) for the rules and diagnostics.
+
+Choose **Current project** in Function Lab to try expressions with the score’s functions and unsaved includes. Use **Run in Project** to see a returned value or audition a musical result. **Pin as A**, edit the expression, and run again to compare the two results on the same passage. **Append to Score** makes one undoable edit after a successful full experiment. Open the entry file before applying. Try the **solve_grid** study for a 16-bar quartet revision using [composer-defined rules](language_manual.md#composer-defined-rules).
+
+Choose **Imitation and Return** to hear how a rule can connect non-adjacent steps. Pin realization `1` as A, change the first value in `control realization(1, 1, 4)` to `2`, and run again. The flute’s upbeat shifts while the delayed answer and the return still satisfy their rules. For an impossible trial, change `+ 7` in `answer_at_the_fifth` to `+ 12`. The diagnostic names the rule and the two steps it connects. [Rules across a passage](language_manual.md#rules-across-a-passage)
+
+In Audio Spectrum, set **Frames** above one and choose the step between windows to follow partials through time. Select a point on the plot to set a new start time, then analyse again. **Play Recording** auditions the source range and **Play** auditions the generated music. Silent frames become rests.
 
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.
 
@@ -96,13 +108,19 @@ The upper **Export** group uses the selected full-score take for PDF, MIDI and L
 
 Choose **Export → PDF · Player Part** to save one player’s printable part from the selected take. **PDF · Movement** saves all players in one movement of a multi-movement score. The PDFs keep the movement’s inherited settings and rehearsal marks.
 
+Use `@page ("a3", "landscape", 16);` in the score to set its paper, orientation, and staff size. Put `@page ("letter", "portrait", 19.5);` at the start of a player part to give it a different layout. Run the score and switch between **All Players** and that player in **Notation** to check both. **PDF · Player Part** and **Deliver Movement…** use the player’s setting when there is one. [Print layout reference](language_manual.md#print-layouts-for-scores-and-parts)
+
 The lower **Export** group uses the displayed audition. **MIDI · Selected Passage…** exports all players from the explicit range. Use **MIDI · Player in Selected Passage…** to replace one lane, choosing the exported player name or `@player` ID. Both choices preserve the shared clock, clipped notes and trailing silence and start at zero. Set an explicit `@channel` to keep the player's routing stable and export the player independently of the full score’s channel budget. The stereo WAV uses the audition range and the current mute/solo mix. Playback and WAV stream the full selected duration with built-in synthesized tones. [MusicXML and MIDI support](language_manual.md#exporting-scores)
 
 ## Cue sheets and delivery
 
 **Export → Deliver Movement…** packages the active take’s score PDF, individual player PDFs, MusicXML, MIDI, full-movement reference WAV and one aligned stereo WAV per part. The PDFs reuse the movement’s clock and rehearsal marks. Every stem starts at the first beat and has the same length. The manifest lists the stems and duration. Repeating a delivery creates a new folder alongside the previous copy.
 
-Parts can set `@midi_program` to choose a General MIDI program in exports and a matching synthesized instrument family in Studio. When a movement declares `@cue`, the transport shows its timecode and can open the local picture file. The cue’s ID and revision name its delivery. MIDI carries the cue offset. The Broadcast WAV reference and stems carry the same placement sample as the manifest, which also gives the timecode for manual placement.
+Parts can set `@midi_program` to choose a General MIDI program in exports and a matching synthesized instrument family in Studio. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics in Studio playback and WAV exports. Choose **Audition output** in the transport to play the current range and mix through a connected MIDI destination. Studio uses the receiving instrument’s sound for MIDI.
+
+While the draft is playing, choose **Queue Draft at Next Bar** in the transport’s scheduling menu to evaluate a revision and apply it at the next available shared barline. The transport shows the queued bar and lets you cancel it. A later source change invalidates a queued evaluation. Playback switches when the transport reaches the boundary.
+
+When a movement declares `@cue`, open **Picture Reference** from its timecode menu. Set **File starts at** if the video’s first frame uses a nonzero timecode. **Play Score** follows the score clock, including tempo changes. The cue’s ID and revision name its delivery. MIDI carries the cue offset. The Broadcast WAV reference and stems carry the same placement sample as the manifest, which also gives the timecode for manual placement.
 
 Open **Analysis → Cue Sheet…** or choose it from the transport’s timecode menu. The sheet follows the active full-score take and lists cue starts and rehearsal marks with bar, beat, movement elapsed time, and picture timecode. Pick a movement or show the whole score. **Jump to Mark** auditions from the exact mark to the next mark or movement end on the next Play. **Export CSV…** preserves the current movement filter and named take. Movement deliveries include **Cue Sheet.csv** when the movement has cue points. Try **File → Open Example → Cue Sheet** for a tempo and meter change on the way to a picture hit.
 

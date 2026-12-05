@@ -128,6 +128,42 @@ fn failed_rhythm_csv_write_preserves_the_existing_file() {
 
 #[test]
 #[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn imported_midi_renders_polyphony_and_the_clock() {
+    let directory = RenderDirectory::new();
+    let original = directory.0.join("original.carmen");
+    let midi = directory.0.join("desk.mid");
+    let source = directory.0.join("desk.carmen");
+    fs::write(&original, "score { timeline { @time_signature 4/4; @time_signature ((3, 4), 1/8); @tempo (100, 1/8); part \"Keys\" { ([with_dynamics((1/4 c4), [93])], [1/16 ~, 1/16 d4]); }; }; };").unwrap();
+    let cli = env!("CARGO_BIN_EXE_carmen");
+    run(Command::new(cli)
+        .args(["--export", "midi"])
+        .arg(original)
+        .arg(&midi));
+    let imported = Command::new(cli)
+        .args(["--import-midi", "--grid", "16"])
+        .arg(midi)
+        .output()
+        .unwrap();
+    assert!(
+        imported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&imported.stderr)
+    );
+    fs::write(&source, imported.stdout).unwrap();
+    let rendered = directory.render(&source, "desk");
+    let zero = Fraction::new(0, 1);
+    let eighth = Fraction::new(1, 8);
+    let sixteenth = Fraction::new(1, 16);
+    assert_eq!(
+        rendered.notes,
+        [(60, zero, Fraction::new(1, 4)), (62, sixteenth, sixteenth)]
+    );
+    assert_eq!(rendered.tempos, [(zero, 500_000), (eighth, 600_000)]);
+    assert_eq!(rendered.meters, [(zero, 4, 4), (eighth, 3, 4)]);
+}
+
+#[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
 fn rendered_corpus_preserves_notes_and_context() {
     let directory = RenderDirectory::new();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
