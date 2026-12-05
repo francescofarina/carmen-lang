@@ -21,6 +21,10 @@ score "Voicing Study" {
     @time_signature 4/4;
     timeline {
         part "Harmony" { @instrument "piano"; upper; };
-        part "Pulse" { @instrument "cello"; @clef "bass"; 1/4 [c3, ~, c3, ~] p; };
+        part "Pulse" {
+            @instrument "cello";
+            @clef "bass";
+            for (bar in range(0, 4)) { 1/4 [c3, ~, c3, ~] p; };
+        };
     };
 };
