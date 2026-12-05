@@ -12,6 +12,7 @@ use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
+mod harmonize;
 mod sequence;
 mod study;
 mod voicing;
@@ -1016,6 +1017,11 @@ impl BuiltinRegistry {
             Box::new(voicing::VoiceLead),
             "from, target, low, high",
             "Voice a target chord within a register while minimizing total semitone motion.",
+        );
+        registry.register(
+            Box::new(harmonize::Harmonize),
+            "chords, ranges, fixed=..., max_leap=7, spacing=[19, 12, 12], alternative=1",
+            "Solve four voices across a chord progression using ranges, fixed notes, spacing and movement rules.",
         );
         registry.register(
             Box::new(Invert),

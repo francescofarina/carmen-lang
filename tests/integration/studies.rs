@@ -5,8 +5,9 @@ use carmen_lang::{
     },
     interpreter::Value,
     performance::{audition_score, Performance},
-    run,
+    run, run_with_controls,
 };
+use std::collections::BTreeMap;
 
 #[test]
 fn counterpoint_honors_fixed_notes_and_rejects_parallel_fifths() {
@@ -20,6 +21,110 @@ fn counterpoint_honors_fixed_notes_and_rejects_parallel_fifths() {
         run("counterpoint([c4], [d4], 5, intervals=[2]);").unwrap(),
         Value::List(vec![run("d4;").unwrap()])
     );
+}
+
+#[test]
+fn harmonize_ranks_complete_alternatives_while_preserving_the_bass_and_cadence() {
+    let source = include_str!("../../examples/harmony-study.carmen");
+    let mut solutions = Vec::new();
+    let mut costs = Vec::new();
+    for alternative in 1..=4 {
+        let controls = BTreeMap::from([("solution".to_owned(), alternative)]);
+        let Value::Score(score) = run_with_controls(source, &controls).unwrap() else {
+            panic!("Expected a four-part score");
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        let [soprano, alto, tenor, bass] = performance.tracks.as_slice() else {
+            panic!("Expected four voices");
+        };
+        for track in &performance.tracks {
+            assert_eq!(track.notes.len(), 8, "{}", track.name);
+            for (bar, note) in track.notes.iter().enumerate() {
+                assert_eq!(
+                    note.start,
+                    carmen_lang::common::fraction::Fraction::new(bar as u32, 1)
+                );
+            }
+        }
+        assert_eq!(
+            bass.notes.iter().map(|note| note.midi).collect::<Vec<_>>(),
+            [48, 45, 53, 55, 45, 53, 55, 48]
+        );
+        assert_eq!(
+            [
+                soprano.notes[0].midi,
+                soprano.notes[6].midi,
+                soprano.notes[7].midi
+            ],
+            [67, 74, 72]
+        );
+        let notes: Vec<_> = (0..8)
+            .map(|bar| [bass, tenor, alto, soprano].map(|track| i32::from(track.notes[bar].midi)))
+            .collect();
+        for &[bass, tenor, alto, soprano] in &notes {
+            assert!((1..=19).contains(&(tenor - bass)));
+            assert!((1..=12).contains(&(alto - tenor)));
+            assert!((1..=12).contains(&(soprano - alto)));
+        }
+        let mut cost = 0;
+        for pair in notes.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            for lower in 0..4 {
+                let step = to[lower] - from[lower];
+                assert!(step.abs() <= 12);
+                cost += step.abs();
+                for upper in lower + 1..4 {
+                    let old = (from[upper] - from[lower]) % 12;
+                    let new = (to[upper] - to[lower]) % 12;
+                    assert!(
+                        !matches!(old, 0 | 7)
+                            || old != new
+                            || step == 0
+                            || step.signum() != (to[upper] - from[upper]).signum()
+                    );
+                }
+            }
+        }
+        assert!(!solutions.contains(&notes));
+        solutions.push(notes);
+        costs.push(cost);
+    }
+    assert!(costs.is_sorted());
+}
+
+#[test]
+fn harmonize_explains_which_rule_blocks_a_locked_progression() {
+    let inputs = "let ranges = [(c2, c4), (c3, g4), (c4, a4), (c4, e5)];
+        let chords = [(c4, e4, g4), (d4, f4, a4)];
+        let locks = [[c3, g3, e4, c5], [d3, a3, f4, d5]];";
+    for (call, expected) in [
+        (
+            "harmonize(chords, ranges, fixed=locks);",
+            "Bar 2: all reachable connections within the leap limit contain parallel",
+        ),
+        (
+            "harmonize(chords, ranges, fixed=locks, max_leap=1);",
+            "Bar 2: no reachable voicing fits the maximum leap",
+        ),
+        (
+            "harmonize(chords, ranges, fixed=locks, spacing=[6, 12, 12]);",
+            "Bar 1: a complete ordered voicing exceeds the spacing limits",
+        ),
+        (
+            "harmonize([(c4, e4, g4)], ranges, fixed=[[d3, ~, ~, ~]]);",
+            "Bar 1: fixed bass d3 is outside the chord",
+        ),
+        (
+            "harmonize([(c4, e4, g4)], ranges, fixed=[[c3, g3, e4, c5]], alternative=2);",
+            "Only 1 distinct harmonization",
+        ),
+    ] {
+        let error = run(&format!("{inputs} {call}"))
+            .unwrap_err()
+            .source
+            .to_string();
+        assert!(error.contains(expected), "{error}");
+    }
 }
 
 #[test]

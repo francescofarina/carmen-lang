@@ -726,6 +726,22 @@ let upper = counterpoint(cantus, choices, 5);
 1/2 upper mp;
 ```
 
+#### Four-part harmony
+
+`harmonize(chords, ranges, fixed=...)` solves a four-voice progression across all its bars. Supply a triad or four-note chord for each bar. The chord's octave numbers do not fix the register. The result uses every pitch class and doubles one chord tone in a triad. The four ranges and output pitch lists are in bass, tenor, alto, soprano order. Each range is an inclusive pair `(low, high)`.
+
+```carmen
+let chords = [(c4, e4, g4), (f3, a3, c4), (c4, e4, g4)];
+let ranges = [(e2, c4), (c3, g4), (g3, d5), (c4, g5)];
+let fixed = [[c3, ~, ~, g4], ~, [c3, ~, ~, c5]];
+let voices = harmonize(chords, ranges, fixed=fixed);
+1/1 at(voices, 3);
+```
+
+Use `~` to leave a voice or whole bar free. Set `max_leap` from 1 to 24 semitones, with 7 as the default. Set `spacing` to three maximum intervals in semitones between adjacent voices, with `[19, 12, 12]` as the default. Voices remain in strict pitch order and avoid parallel fifths and octaves between any pair of parts. The solver ranks complete solutions by total semitone motion across all four voices. Set `alternative` to 2, 3, or 4 to audition the next available solutions. The search supports up to 64 bars and reports the first blocked bar with the range, harmony, spacing, or movement rule involved. Narrow the ranges or add fixed notes if the search reaches its work limit.
+
+Open [Harmony Study](../examples/harmony-study.carmen) with `carmen --try harmonize` or choose `harmonize` in Studio’s **Function Lab**. In the Lab, change the first value in `control solution(1, 1, 4)` and run again. The eight-bar progression keeps its bass and cadence pitches locked in all four alternatives.
+
 #### Microtonal pitches
 
 `tune(pitch, cents)` sets an offset from −99 to +99 cents while retaining the written base pitch. `edo(root, step, divisions)` finds a step in an equal division of the octave and rounds the result to the nearest cent. Steps can be negative or span octaves. Studio plays the tuned frequencies and places notes between semitone rows. Pitch intervals return fractional semitones where appropriate.

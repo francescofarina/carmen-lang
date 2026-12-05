@@ -1,0 +1,23 @@
+control solution(1, 1, 4);
+
+let chords = [
+    (c4, e4, g4), (a3, c4, e4), (f3, a3, c4), (g3, b3, d4, f4),
+    (a3, c4, e4), (f3, a3, c4), (g3, b3, d4, f4), (c4, e4, g4),
+];
+let ranges = [(e2, c4), (c3, g4), (g3, d5), (c4, g5)];
+let fixed = [
+    [c3, ~, ~, g4], [a2, ~, ~, ~], [f3, ~, ~, ~], [g3, ~, ~, ~],
+    [a2, ~, ~, ~], [f3, ~, ~, ~], [g3, ~, ~, d5], [c3, ~, ~, c5],
+];
+let voices = harmonize(chords, ranges, fixed=fixed, max_leap=12, alternative=solution);
+
+score "Harmony Study" {
+    @tempo 112;
+    @time_signature 4/4;
+    timeline {
+        part "Soprano" { @clef "treble"; 1/1 at(voices, 3) mp; };
+        part "Alto" { @clef "treble"; 1/1 at(voices, 2) mp; };
+        part "Tenor" { @clef "tenor"; 1/1 at(voices, 1) mp; };
+        part "Bass" { @clef "bass"; 1/1 at(voices, 0) mp; };
+    };
+};

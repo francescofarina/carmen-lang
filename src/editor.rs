@@ -5,6 +5,7 @@ use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
 use std::ops::Range;
 
 const STUDIES: &[(&str, &str)] = &[
+    ("harmonize", include_str!("../examples/harmony-study.carmen")),
     ("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
     ("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
     ("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),

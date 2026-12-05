@@ -70,6 +70,8 @@ Open **Analysis → Texture by Section** to see each part’s sounding register 
 
 Choose **Help → Function Lab…** to try a built-in on editable source. Run after changing the example, play it, and switch between the piano roll and notation. Use **Copy Source** to reuse the music. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. The generated chord uses those partials as tuned Carmen notes. Turn on **Quarter tones** to use the result in LilyPond notation.
 
+Select **harmonize** in Function Lab to try the eight-bar Harmony Study. Edit the default `solution` control to hear a different inner-voice realization, or change a fixed pitch or voice range and run the example again. See the [four-part harmony reference](language_manual.md#four-part-harmony) for the rules and diagnostics.
+
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.
 
 Open **File → Open Example → Seeded Pitch Shuffle**. In bar 2, select a note in the shuffled **Theme** part or browse via **Note Source** and choose **Try Pitch Shuffle…**. Pick a seed and use **Audition** over the current range and mix. **Apply to Draft** writes the new seed as one undoable source edit and runs the score in the background. Studio offers the control on an evaluated draft when the shuffle uses a literal piped seed in its source, such as `theme |> shuffle_pitches(7)`. The example keeps its exact rhythm and pulse in both takes.
