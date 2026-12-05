@@ -130,9 +130,10 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     );
     let semantic = &responses[0]["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"];
     let mut tokens = Vec::new();
-    let data = responses[4]["data"].as_array().unwrap();
+    let (data, remainder) = responses[4]["data"].as_array().unwrap().as_chunks::<5>();
+    assert!(remainder.is_empty());
     let (mut line, mut column) = (0, 0);
-    for chunk in data.chunks_exact(5) {
+    for chunk in data {
         let field = |index: usize| chunk[index].as_u64().unwrap() as usize;
         column = if field(0) == 0 {
             column + field(1)
