@@ -110,7 +110,7 @@ impl fmt::Display for Value {
             Value::Number(n) => write!(f, "{n}"),
             Value::String(s) => write!(f, "\"{s}\""),
             Value::Boolean(b) => write!(f, "{b}"),
-            Value::Pitch(p) => write!(f, "{}", p.to_note_name()),
+            Value::Pitch(p) => write!(f, "{}", p.source()),
             Value::PitchClass(pc) => write!(f, "{}", pc.written_note_name()),
             Value::PitchClassSet(pcs) => {
                 let mut classes: Vec<_> = pcs.classes.iter().collect();
@@ -124,11 +124,7 @@ impl fmt::Display for Value {
             Value::Attribute(attr) => write!(f, "{attr:?}"),
             Value::Rest => write!(f, "~"),
             Value::Chord(chord) => {
-                let notes: Vec<String> = chord
-                    .pitches
-                    .iter()
-                    .map(|pitch| pitch.to_note_name())
-                    .collect();
+                let notes: Vec<String> = chord.pitches.iter().map(Pitch::source).collect();
                 write!(f, "({})", notes.join(", "))
             }
             Value::List(items) => {
@@ -146,13 +142,9 @@ impl fmt::Display for Value {
             Value::MusicalEvent(event) => {
                 let duration_str = event.duration.to_fractional_string();
                 let content_str = match &event.content {
-                    EventContent::Note(pitch) => pitch.to_note_name(),
+                    EventContent::Note(pitch) => pitch.source(),
                     EventContent::Chord(chord) => {
-                        let notes: Vec<String> = chord
-                            .pitches
-                            .iter()
-                            .map(|pitch| pitch.to_note_name())
-                            .collect();
+                        let notes: Vec<String> = chord.pitches.iter().map(Pitch::source).collect();
                         format!("({})", notes.join(", "))
                     }
                     EventContent::Rest => "~".to_string(),

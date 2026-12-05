@@ -352,6 +352,7 @@ fn write_piece(
         }
         if let Some(pitch) = pitches.get(index) {
             let (step, alter, octave) = pitch.written();
+            let alter = f64::from(i16::from(alter) * 100 + pitch.cents()) / 100.0;
             if !(0..=9).contains(&octave) {
                 return Err(invalid(format!(
                     "MusicXML cannot write {} at {} whole notes",
@@ -377,6 +378,18 @@ fn write_piece(
         write!(out, "<voice>{voice}</voice><type>{}</type>", piece.kind).unwrap();
         for _ in 0..piece.dots {
             out.push_str("<dot/>");
+        }
+        if let Some(pitch) = pitches.get(index).filter(|pitch| pitch.cents() != 0) {
+            let accidental = match i16::from(pitch.written().1) * 100 + pitch.cents() {
+                -150 => Some("three-quarters-flat"),
+                -50 => Some("quarter-flat"),
+                50 => Some("quarter-sharp"),
+                150 => Some("three-quarters-sharp"),
+                _ => None,
+            };
+            if let Some(accidental) = accidental {
+                write!(out, "<accidental>{accidental}</accidental>").unwrap();
+            }
         }
         if let Some(info) = piece.tuplet {
             write!(out, "<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes><normal-type>{}</normal-type></time-modification>", info.tuplet_number, info.normal_number, piece.kind).unwrap();

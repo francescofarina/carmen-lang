@@ -3,7 +3,7 @@ use crate::errors::{CoreResult, ErrorSource};
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, Copy)]
-pub struct SpelledPitchClass(pub u8, Option<NoteSpelling>);
+pub struct SpelledPitchClass(pub u8, Option<NoteSpelling>, i16);
 
 /// Represents a pitch class in the chromatic scale (0-11).
 ///
@@ -18,7 +18,7 @@ pub type PitchClass = SpelledPitchClass;
 /// Creates a pitch class from its raw chromatic value using the legacy constructor syntax.
 #[allow(non_snake_case)]
 pub const fn PitchClass(value: u8) -> PitchClass {
-    SpelledPitchClass(value, None)
+    SpelledPitchClass(value, None, 0)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -46,7 +46,7 @@ impl NoteSpelling {
 impl PitchClass {
     /// Creates a new pitch class, automatically wrapping values to 0-11 range.
     pub fn new(value: u8) -> Self {
-        Self(value % 12, None)
+        Self(value % 12, None, 0)
     }
 
     /// Creates a pitch class from a note name and accidentals.
@@ -69,7 +69,7 @@ impl PitchClass {
             accidentals,
         };
         let pitch_class = spelling.semitones_from_c().rem_euclid(12) as u8;
-        Ok(Self(pitch_class, Some(spelling)))
+        Ok(Self(pitch_class, Some(spelling), 0))
     }
 
     /// Converts the pitch class to its enharmonic note name using sharps.
@@ -181,6 +181,35 @@ impl Pitch {
         12 * (i32::from(self.octave) + 1) + self.pitch_class.spelling().semitones_from_c()
     }
 
+    /// The tuning displacement from the written chromatic pitch.
+    pub fn cents(&self) -> i16 {
+        self.pitch_class.2
+    }
+
+    pub(crate) fn with_cents(mut self, cents: i16) -> Self {
+        self.pitch_class.2 = cents;
+        self
+    }
+
+    pub fn sounding_cents(&self) -> i32 {
+        100 * self.sounding_semitone() + i32::from(self.cents())
+    }
+
+    pub(crate) fn from_sounding_cents(cents: i32) -> Self {
+        let midi = (cents + 50) / 100;
+        Self::from_midi(midi as u8).with_cents((cents - midi * 100) as i16)
+    }
+
+    /// A Carmen expression that retains the pitch's spelling and tuning.
+    pub fn source(&self) -> String {
+        let note = self.to_note_name();
+        if self.cents() == 0 {
+            note
+        } else {
+            format!("tune({note}, {})", self.cents())
+        }
+    }
+
     /// Creates a pitch from note name, accidentals, and octave.
     pub fn from_note_name(note: &str, accidentals: i32, octave: i8) -> CoreResult<Self> {
         Ok(Self {
@@ -202,7 +231,7 @@ impl Pitch {
 
 impl PartialEq for Pitch {
     fn eq(&self, other: &Self) -> bool {
-        self.sounding_semitone() == other.sounding_semitone()
+        self.sounding_cents() == other.sounding_cents()
     }
 }
 
@@ -210,7 +239,7 @@ impl Eq for Pitch {}
 
 impl Hash for Pitch {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.sounding_semitone().hash(state);
+        self.sounding_cents().hash(state);
     }
 }
 
@@ -227,7 +256,7 @@ impl Transpose for Pitch {
             return *self;
         }
         let new_midi = (i64::from(self.to_midi()) + i64::from(semitones)).clamp(0, 127) as u8;
-        Self::from_midi(new_midi)
+        Self::from_midi(new_midi).with_cents(self.cents())
     }
 }
 
@@ -238,14 +267,13 @@ impl Invert<PitchClass> for Pitch {
             pitch_class: self.pitch_class.invert(axis),
             octave: octave.clamp(i32::from(i8::MIN), i32::from(i8::MAX)) as i8,
         }
+        .with_cents(-self.cents())
     }
 }
 
 impl Invert<Pitch> for Pitch {
     fn invert(&self, axis: &Pitch) -> Self {
-        let axis_midi = axis.to_midi() as i32;
-        let self_midi = self.to_midi() as i32;
-        let inverted_midi = (2 * axis_midi - self_midi).clamp(0, 127) as u8;
-        Self::from_midi(inverted_midi)
+        let cents = (2 * axis.sounding_cents() - self.sounding_cents()).clamp(0, 12700);
+        Self::from_sounding_cents(cents)
     }
 }

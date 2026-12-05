@@ -181,12 +181,12 @@ fn format_musical_event(event: &MusicalEvent, indent: usize) -> String {
                 "{}  {}{}{}\n",
                 indentation,
                 GREEN,
-                pitch.to_note_name(),
+                pitch.source(),
                 RESET
             ));
         }
         EventContent::Chord(chord) => {
-            let notes: Vec<String> = chord.pitches.iter().map(|p| p.to_note_name()).collect();
+            let notes: Vec<String> = chord.pitches.iter().map(|p| p.source()).collect();
             s.push_str(&format!(
                 "{}  {}{}{}\n",
                 indentation,
@@ -209,10 +209,9 @@ fn format_musical_event(event: &MusicalEvent, indent: usize) -> String {
 
             for e in events {
                 let content_str = match &e.content {
-                    EventContent::Note(p) => p.to_note_name(),
+                    EventContent::Note(p) => p.source(),
                     EventContent::Chord(c) => {
-                        let notes: Vec<String> =
-                            c.pitches.iter().map(|p| p.to_note_name()).collect();
+                        let notes: Vec<String> = c.pitches.iter().map(|p| p.source()).collect();
                         format!("({})", notes.join(", "))
                     }
                     _ => "".to_string(),

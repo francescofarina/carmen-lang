@@ -996,7 +996,25 @@ impl LilyPondExporter {
             ))
             .with_span(Span::single(Position::start())));
         }
-        let note = note_name(letter, accidentals);
+        let cents = i16::from(accidentals) * 100 + pitch.cents();
+        let note = if cents % 100 == 0 {
+            note_name(letter, (cents / 100) as i8)
+        } else {
+            let suffix = match cents {
+                -150 => "eseh",
+                -50 => "eh",
+                50 => "ih",
+                150 => "isih",
+                _ => {
+                    return Err(ErrorSource::Music(format!(
+                        "LilyPond export needs quarter-tone steps within a double accidental. Respell {} or export MusicXML.",
+                        pitch.source()
+                    ))
+                    .with_span(Span::single(Position::start())))
+                }
+            };
+            format!("{letter}{suffix}")
+        };
         let octave_marks = self.get_octave_marks(octave);
         Ok(format!("{note}{octave_marks}"))
     }

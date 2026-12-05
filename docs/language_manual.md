@@ -715,6 +715,28 @@ let answer = theme |> invert(c4) |> retrograde();
 ```
 
 
+#### Constraint-based counterpoint
+
+`counterpoint(cantus, domains, max_leap)` chooses one pitch per cantus note. A domain is a pitch or a list of possible pitches. Give a single pitch to fix an entrance, cadence or other note. The solver stays on one side of the cantus, excludes unisons and parallel fifths and octaves, and respects the maximum melodic leap. It minimizes the total semitone motion over the complete line. Supply `intervals=[...]` to change the permitted vertical interval classes. The default allows octaves, thirds, fifths and sixths. If no solution reaches a note, Carmen reports its one-based position.
+
+```carmen
+let cantus = [c4, d4, e4, d4, c4];
+let choices = [g4, [f4, a4, b4], [g4, b4, c5], [f4, a4, b4], e4];
+let upper = counterpoint(cantus, choices, 5);
+1/2 upper mp;
+```
+
+#### Microtonal pitches
+
+`tune(pitch, cents)` sets an offset from −99 to +99 cents while retaining the written base pitch. `edo(root, step, divisions)` finds a step in an equal division of the octave and rounds the result to the nearest cent. Steps can be negative or span octaves. Studio plays the tuned frequencies and places notes between semitone rows. Pitch intervals return fractional semitones where appropriate.
+
+```carmen
+let tuned = (tune(c4, 50), edo(c4, 6, 19), tune(g4, -14));
+1/2 tuned mp;
+```
+
+MusicXML carries cent offsets as decimal alterations. LilyPond engraves quarter-tone steps within a double accidental. MIDI uses pitch bend and allocates extra channels for distinct offsets within a part. It reports when the receiving MIDI channel budget is insufficient. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
+
 ### Other constructs
 - `interval_class` or `ic`: returns the interval class of a given interval
 ```carmen
@@ -774,6 +796,8 @@ comparison. [Studio guide](studio_guide.md#saved-takes-and-comparisons)
 
 ### Running Scripts
 
+Use `carmen --try counterpoint` to print an executable example. Save it to a file to change the domains and render another solution. In Studio, **Help → Function Lab…** opens editable examples with playback and a piano roll.
+
 To execute a Carmen script file, pass the filename as an argument to the `carmen` command:
 
 ```bash
@@ -824,6 +848,17 @@ Press **Tab** after typing part of a function or variable name. Press **Tab**
 again to list ambiguous matches and see function signatures. Enter
 `\functions` to browse built-ins or `\functions rhythm` to search by name or
 description. From the shell, use `carmen --functions rhythm`.
+
+### Analysing a recording
+
+Select a window in a mono or stereo PCM or float WAV. Specify a start time and window length in seconds, then the number of peaks to keep. Carmen estimates frequencies and levels, and prints a standalone score with a chord you can audition or reuse. Append `quarter-tone` to fit the chord to a quarter-tone grid for engraving. The reported frequencies and levels retain the measured values.
+
+```sh
+carmen --spectrum bell.wav 0.25 0.5 6 > partials.carmen
+carmen --export musicxml partials.carmen partials.musicxml
+```
+
+In **Function Lab**, select **Audio spectrum** to choose the WAV and see its detected peaks alongside the source. Use a longer window when separating closely spaced partials.
 
 ### Importing MusicXML
 

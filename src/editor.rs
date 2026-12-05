@@ -4,6 +4,29 @@ use crate::interpreter::builtins::{function_help, search_functions, FunctionHelp
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
 use std::ops::Range;
 
+const STUDIES: &[(&str, &str)] = &[
+    ("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
+    ("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
+    ("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
+    ("voice_lead", include_str!("../examples/voicing-study.carmen")),
+    ("with_rhythm", "let theme = [1/4 c4, 1/4 d4, 1/4 g4, 1/4 e4];\ntheme;\ntheme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\n"),
+    ("with_articulations", "let theme = 1/4 [c4, e4, g4, c5] mp;\ntheme;\ntheme |> with_articulations([\"staccato\", [\"staccato\", \"accent\"], [], \"tenuto\"]);\n"),
+];
+
+pub fn function_study(name: &str) -> Option<&'static str> {
+    STUDIES
+        .iter()
+        .find_map(|&(key, source)| (key == name).then_some(source))
+}
+
+/// The executable examples and their built-in documentation for editor clients.
+pub fn function_studies_json() -> String {
+    serde_json::Value::Array(STUDIES.iter().map(|&(name, source)| {
+        let help = function_help(name).expect("studies refer to registered built-ins");
+        serde_json::json!({"name":name, "signature":help.signature(), "summary":help.summary, "source":source})
+    }).collect()).to_string()
+}
+
 /// Find visible names and the UTF-8 byte range to replace, even in an incomplete draft.
 pub fn source_completions(
     source: &str,

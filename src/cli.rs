@@ -164,11 +164,39 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             crate::interpreter::builtins::print_functions(query.first().map_or("", String::as_str));
             Ok(())
         }
+        [_, flag, name] if flag == "--try" => {
+            let source = crate::editor::function_study(name)
+                .ok_or_else(|| ErrorSource::Cli(format!("No interactive example for {name}")))?;
+            print!("{source}");
+            Ok(())
+        }
         [_, flag] if flag == "--lsp" => {
             crate::lsp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
         }
         [_, flag] if flag == "--mcp" => {
             crate::mcp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
+        }
+        [_, flag, input, start, seconds, peaks, grid @ ..]
+            if flag == "--spectrum" && (grid.is_empty() || grid == ["quarter-tone"]) =>
+        {
+            let partials = crate::spectrum::analyze_wav(
+                std::path::Path::new(input),
+                start
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid start time".into()))?,
+                seconds
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid window length".into()))?,
+                peaks
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid peak count".into()))?,
+            )
+            .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+            print!(
+                "{}",
+                crate::spectrum::chord_source(&partials, !grid.is_empty())
+            );
+            Ok(())
         }
         [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
         [_, flag, input] if flag == "--import-musicxml" => {
@@ -220,6 +248,10 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
+    eprintln!("  --try <function>            Print an executable example");
+    eprintln!(
+        "  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone]   Print partials as Carmen"
+    );
     eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
     eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");
     eprintln!("  --midi-clip [--player <name>] <start> <end> <file> [output]  Export a passage in whole-note coordinates");

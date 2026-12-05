@@ -885,7 +885,7 @@ fn collect(
         let end = (start + event.duration.fraction).checked(SPAN)?;
         let mut pitches: Vec<_> = pitches
             .iter()
-            .map(|pitch| (pitch.sounding_semitone(), pitch.to_note_name()))
+            .map(|pitch| (pitch.sounding_semitone(), pitch.source()))
             .collect();
         pitches.sort_unstable();
         let mut attributes = event.attributes.clone();
