@@ -76,7 +76,7 @@ fn value<'a>(node: Xml<'a>, name: &str) -> Option<&'a str> {
         .map(str::trim)
 }
 
-fn quote(text: &str) -> String {
+pub(crate) fn quote(text: &str) -> String {
     format!(
         "\"{}\"",
         text.replace('\\', "\\\\")

@@ -20,6 +20,8 @@ Place the source cursor at a musical statement and choose **Insert Notes** (⌥�
 
 **File → Import MusicXML…** opens a UTF-8 partwise score or a compressed `.mxl` archive as an editable untitled draft. Studio reports unsupported notation with its location. It preserves opening pickups, numeric tempo marks, a single General MIDI program per part and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
 
+Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Audition the new draft using **Play**, then save it as a Carmen file. Studio reports any omitted expression, such as pitch bends and sustain pedal. [MIDI import reference](language_manual.md#importing-midi)
+
 ## Passage navigation
 
 The form ruler above the score shows movements, rehearsal sections, the audition range and the visible piano-roll window. Click a section or choose it from **Form** to select it. Drag across the ruler to scroll the piano roll. Orange ticks mark written changes when viewing one of the two compared takes.

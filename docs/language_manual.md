@@ -427,6 +427,8 @@ Sets the time signature as `@time_signature NUMERATOR/DENOMINATOR`. LilyPond exp
 
 Playback, bar navigation where available, and MusicXML use 4/4 when a score supplies no time signature. LilyPond can leave the default meter implicit.
 
+To place a shared change at an exact position, use `@tempo (100, 3/8);` or `@time_signature ((3, 4), 3/8);` in the timeline. The position is a duration measured from its start. Use this form when a change falls inside a held note or between attacks in all voices.
+
 Use `@pickup 1/4;` at the start of a timeline for a one-quarter opening
 measure in a longer meter. LilyPond engraves the pickup, and MusicXML labels
 it as measure 0. Studio and Changed Bars count it as the first navigable bar.
@@ -661,13 +663,14 @@ diff original.csv revised.csv
 ```
 
 - `with_rhythm(phrase, durations)` changes the exact duration of each note, chord, or rest in order and recalculates the onsets. Give one positive duration per event, including rests. It keeps pitch spelling, dynamics, and articulations. See the [three-section Rhythm Study](../examples/rhythm-study.carmen) for a variation against an unchanged pulse.
+- `duration(numerator, denominator)` creates an exact fraction of a whole note from two positive integers. Use it in a `with_rhythm` duration list or as a position for a shared change. It can express fractions outside the literal notation, such as `duration(127, 1920)` from a MIDI performance.
 
 ```carmen
 let theme = [1/4 c4 p, 1/4 (eb4, g4) accent, 1/4 ~, 1/4 f4];
 let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
 ```
 
-- `with_dynamics(phrase, markings)` replaces a phrase’s dynamic markings while keeping its pitches, durations, rests and articulations. Supply one marking per note or chord. A chord shares one marking and rests consume none. Quote names such as `"p"`, `"mf"` and `"f"` in the list. The last marking carries forward in the part until the next marking. See the [three-section Dynamics Study](../examples/dynamics-study.carmen) for an answer that grows louder against an unchanged pulse.
+- `with_dynamics(phrase, markings)` replaces a phrase’s dynamic markings while keeping its pitches, durations, rests and articulations. Supply one marking per note or chord. A chord shares one marking and rests consume none. Use quoted names such as `"p"`, `"mf"` and `"f"`, or integers from 1 to 127 for exact playback velocities. The last marking carries forward in the part until the next marking. See the [three-section Dynamics Study](../examples/dynamics-study.carmen) for an answer that grows louder against an unchanged pulse.
 
 ```carmen
 let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
@@ -956,6 +959,17 @@ import with the affected part and measure. It joins adjacent tied notes and chor
 pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
 unsupported notation. Review grace notes, repeats and section layout against
 the original before using the imported score for delivery.
+
+### Importing MIDI
+
+```sh
+carmen --import-midi sketch.mid > sketch.carmen
+carmen --import-midi --grid 16 sketch.mid > sketch-sixteenths.carmen
+```
+
+Import a Type 0 or Type 1 Standard MIDI File with ticks per beat. Each sounding track and channel becomes an editable part. Import keeps note attacks, key releases, attack velocities, the shared tempo and meter changes, and each part’s opening General MIDI program. Carmen infers chords and voices from overlapping notes. The first command keeps the original tick positions as exact fractions. `--grid 16` rounds attacks and releases to sixteenths and gives every note at least one grid step. Use `--grid 12` for eighth-note triplets or another number from 1 to 128 for that many steps per whole note.
+
+In Studio, choose **File → Import MIDI…** and pick **Original Timing** or a grid. Review the result in piano roll or notation and save the draft as `.carmen`. For engraving, choose a grid that matches the shortest notes you want to write. Carmen reports omitted pitch bends, pedal and controller data, and later program changes. Keep the original MIDI for playback automation. Use MusicXML to bring in already engraved notation.
 
 ### Exporting Scores
 

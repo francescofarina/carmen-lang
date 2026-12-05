@@ -305,7 +305,9 @@ fn dynamics_study_keeps_written_notes_timing_and_articulation() {
         r#"["p"]"#,
         r#"["p", "pp", "mf", "ff"]"#,
         r#"["p", "bad", "f"]"#,
-        "[p, 80, mf]",
+        "[p, 0, mf]",
+        "[p, 128, mf]",
+        "[p, 80.5, mf]",
     ] {
         let variant = source.replace(r#"["p", "mf", "f"]"#, invalid);
         assert!(run(&variant).is_err(), "{invalid}");

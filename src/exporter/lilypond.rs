@@ -555,7 +555,8 @@ impl LilyPondExporter {
             (tempos, Some(marks))
         });
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
-        if emit_meter.is_some() {
+        if let Some(changes) = emit_meter {
+            let zero = Fraction::new(0, 1);
             if let Some(pickup) = meters.pickup {
                 commands
                     .entry(Fraction::new(0, 1))
@@ -564,6 +565,27 @@ impl LilyPondExporter {
                         "\\partial 1*{}/{}",
                         pickup.numerator, pickup.denominator
                     ));
+            }
+            let span = Span::single(Position::start());
+            let pickup = meters.pickup.unwrap_or(zero);
+            let mut origin = pickup;
+            let mut previous = Fraction::new(1, 1);
+            for (&at, &(numerator, denominator)) in changes {
+                if at > origin {
+                    let elapsed = (at - origin).checked(span)?;
+                    let bars = (elapsed / previous).checked(span)?;
+                    let start =
+                        (origin + previous * (bars.numerator / bars.denominator)).checked(span)?;
+                    let remainder = (at - start).checked(span)?;
+                    if remainder != zero {
+                        commands.entry(start).or_default().push(format!(
+                            "\\partial 1*{}/{}",
+                            remainder.numerator, remainder.denominator
+                        ));
+                    }
+                }
+                origin = at.max(pickup);
+                previous = Fraction::new(numerator, denominator);
             }
         }
         for (&at, labels) in rehearsal.into_iter().flatten() {
@@ -1154,7 +1176,7 @@ impl LilyPondExporter {
                     crate::core::Dynamic::Ff => "ff",
                     crate::core::Dynamic::Fff => "fff",
                     crate::core::Dynamic::Ffff => "ffff",
-                    crate::core::Dynamic::Velocity(_) => "",
+                    crate::core::Dynamic::Velocity(_) => return String::new(),
                 }
             )
         } else {

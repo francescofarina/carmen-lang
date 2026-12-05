@@ -1285,16 +1285,28 @@ impl Interpreter {
                 Err(EvalExit::Return(Box::new(val)))
             }
             Statement::Metadata { key, value, .. } => {
-                let evaluated_value = self.evaluate_expression(value)?;
+                let mut evaluated_value = self.evaluate_expression(value)?;
                 let metadata_key = MetadataKey::try_from(Value::String(key.clone()))
                     .map_err(|e| e.with_span(value.span))?;
+                let mut time_offset = self.current_time_offset;
+                if matches!(
+                    metadata_key,
+                    MetadataKey::Tempo | MetadataKey::TimeSignature
+                ) {
+                    if let Value::Tuple(values) = &mut evaluated_value {
+                        if let [_, Value::Duration(position)] = values.as_slice() {
+                            time_offset = position.fraction.checked(value.span)?;
+                            evaluated_value = values.remove(0);
+                        }
+                    }
+                }
                 let metadata_value =
                     self.create_metadata_value(&metadata_key, evaluated_value, &value.span)?;
 
                 let change = ContextChange {
                     key: metadata_key,
                     value: metadata_value,
-                    time_offset: self.current_time_offset,
+                    time_offset,
                 };
                 Ok(Value::ContextChange(change))
             }

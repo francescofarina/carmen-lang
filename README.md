@@ -31,6 +31,7 @@
 - **Context Management:** Control tempo, time signatures, key signatures, and clefs at any point in the score.
 - **Extensible and Modular:** Define reusable musical patterns with functions and extend musical parts to build complex compositions from simpler blocks.
 - **Score Export:** Write LilyPond for engraving, MusicXML for editable notation, Type 1 MIDI for playback and DAW exchange, or a plain text summary.
+- **Score Import:** Turn MusicXML notation or a MIDI arrangement into editable Carmen. MIDI import offers exact timing or an optional grid. [MIDI import](docs/language_manual.md#importing-midi)
 - **Developer Tools:** Includes tools for tokenizing, parsing, and inspecting the Abstract Syntax Tree (AST) of Carmen code for debugging and analysis.
 
 ## Prerequisites

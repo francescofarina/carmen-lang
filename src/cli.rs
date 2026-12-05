@@ -230,6 +230,13 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             print!("{}", imported.source);
             Ok(())
         }
+        [_, flag, input] if flag == "--import-midi" => import_midi(input, None),
+        [_, flag, option, steps, input] if flag == "--import-midi" && option == "--grid" => {
+            let steps = steps
+                .parse()
+                .map_err(|_| ErrorSource::Cli("Expected an integer MIDI grid size".into()))?;
+            import_midi(input, Some(steps))
+        }
         [_, flag, input] if flag == "--parse" => parse_file(input),
         [_, flag, input] if flag == "--tokenize" => tokenize_file(input),
         [_, flag, input, output @ ..] if flag == "--inspect" && output.len() <= 1 => {
@@ -240,6 +247,16 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             Err(ErrorSource::Cli("Invalid command arguments".into()))
         }
     }
+}
+
+fn import_midi(input: &str, grid: Option<u16>) -> Result<(), ErrorSource> {
+    let imported = crate::midi_import::import_midi_file(Path::new(input), grid)
+        .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+    for warning in imported.warnings {
+        eprintln!("MIDI import: {warning}");
+    }
+    print!("{}", imported.source);
+    Ok(())
 }
 
 /// Prints comprehensive usage information for the CLI.
@@ -259,6 +276,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
+    eprintln!("  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)");
     eprintln!("  --try <function>            Print an executable example");
     eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
     eprintln!(

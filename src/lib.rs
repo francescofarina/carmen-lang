@@ -26,6 +26,7 @@ pub mod interpreter;
 pub mod lexer;
 mod lsp;
 mod mcp;
+pub mod midi_import;
 pub mod musicxml_import;
 pub mod parser;
 pub mod performance;
