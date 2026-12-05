@@ -1,0 +1,13 @@
+# Carmen for VS Code
+
+Open a saved `.carmen` file to get highlighting, completion, hover help, and syntax and include diagnostics from the Carmen language server. Open included files in the same window so the server can see their unsaved edits.
+
+1. Install the matching Carmen CLI with `cargo install carmen-lang --locked` and check `carmen --version` in your terminal.
+2. Download the Carmen `.vsix` from the language release and choose **Extensions → Install from VSIX…**.
+3. Open a Carmen file and hover over `voice_lead` or `with_rhythm`. If VS Code cannot find the CLI, set **Carmen › Executable Path** to its absolute path in User Settings, then reload the window.
+
+Use the integrated terminal to run `carmen score.carmen` or export a score with `carmen --export musicxml score.carmen score.musicxml`.
+
+## Package from source
+
+From this directory, run `bun install --frozen-lockfile` and `bun run package`. The extension packages independently of the CLI.

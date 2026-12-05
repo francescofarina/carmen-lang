@@ -13,6 +13,7 @@ use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
 mod sequence;
+mod voicing;
 
 /// Trait defining the interface for builtin functions.
 ///
@@ -378,6 +379,104 @@ fn replace_dynamics(
         }
     };
     true
+}
+
+struct WithArticulations;
+impl BuiltinFunction for WithArticulations {
+    fn name(&self) -> &'static str {
+        "with_articulations"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let invalid = |message: &str| ErrorSource::Argument(message.into()).with_span(*span);
+        let ([phrase, Value::List(groups)], []) = (args, kwargs) else {
+            return Err(invalid(
+                "with_articulations needs a timed phrase and a list of articulation groups",
+            ));
+        };
+        let mut groups = groups.iter();
+        let mut output = phrase.clone();
+        replace_articulations(&mut output, &mut groups, *span)?;
+        if groups.next().is_some() {
+            return Err(invalid(
+                "with_articulations needs one group per note or chord",
+            ));
+        }
+        Ok(output)
+    }
+}
+
+fn replace_articulations(
+    value: &mut Value,
+    groups: &mut std::slice::Iter<'_, Value>,
+    span: Span,
+) -> Result<()> {
+    fn replace(
+        event: &mut MusicalEvent,
+        groups: &mut std::slice::Iter<'_, Value>,
+        span: Span,
+    ) -> Result<()> {
+        let slur =
+            |attribute: &Attribute| matches!(attribute, Attribute::SlurStart | Attribute::SlurEnd);
+        match &mut event.content {
+            EventContent::Sequence(children) => {
+                event.attributes.retain(slur);
+                for child in children {
+                    replace(child, groups, span)?;
+                }
+            }
+            EventContent::Rest => {}
+            EventContent::Note(_) | EventContent::Chord(_) => {
+                let group = groups.next().ok_or_else(|| {
+                    ErrorSource::Argument(
+                        "with_articulations needs one group per note or chord".into(),
+                    )
+                    .with_span(span)
+                })?;
+                let values = match group {
+                    Value::List(values) => values,
+                    value => std::slice::from_ref(value),
+                };
+                event.attributes.retain(slur);
+                for value in values {
+                    let attribute = match value {
+                        Value::Attribute(attribute) => *attribute,
+                        Value::String(name) => name
+                            .parse::<Attribute>()
+                            .map_err(|error| error.with_span(span))?,
+                        _ => {
+                            return Err(ErrorSource::Type("Expected an articulation name".into())
+                                .with_span(span))
+                        }
+                    };
+                    if slur(&attribute) {
+                        return Err(ErrorSource::Argument(
+                            "Keep slur endpoints on the written phrase".into(),
+                        )
+                        .with_span(span));
+                    }
+                    if !event.attributes.contains(&attribute) {
+                        event.attributes.push(attribute);
+                    }
+                }
+                mark_transformed(&mut event.source, span);
+            }
+        }
+        Ok(())
+    }
+
+    match value {
+        Value::MusicalEvent(event) => replace(event, groups, span),
+        Value::List(items) => {
+            for item in items {
+                replace_articulations(item, groups, span)?;
+            }
+            Ok(())
+        }
+        _ => {
+            Err(ErrorSource::Type("with_articulations needs a timed phrase".into()).with_span(span))
+        }
+    }
 }
 
 /// Applies one exact duration per note, chord, or rest in a phrase.
@@ -903,6 +1002,16 @@ impl BuiltinRegistry {
             Box::new(WithDynamics),
             "phrase, markings",
             "Shape a phrase with new dynamics while keeping its pitches, rhythm and articulations.",
+        );
+        registry.register(
+            Box::new(WithArticulations),
+            "phrase, groups",
+            "Change staccato, accent and tenuto while keeping pitches, rhythm, dynamics and slurs.",
+        );
+        registry.register(
+            Box::new(voicing::VoiceLead),
+            "from, target, low, high",
+            "Voice a target chord within a register while minimizing total semitone motion.",
         );
         registry.register(
             Box::new(Invert),

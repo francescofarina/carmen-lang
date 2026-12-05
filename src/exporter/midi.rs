@@ -217,7 +217,8 @@ impl MidiExporter {
             }
             for note in &part.notes {
                 let start = ticks(note.start);
-                let end = ticks(note.end);
+                let written_end = ticks(note.end);
+                let end = ticks(note.sounding_end).max(start + 1).min(written_end);
                 if clip.is_some() && (end <= origin || start >= limit) {
                     continue;
                 }

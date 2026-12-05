@@ -1,0 +1,26 @@
+control close_voicing(0, 0, 1);
+control detached(0, 0, 1);
+
+let opening = (c4, e4, g4, c5);
+let subdominant = (f3, a3, c4, f4);
+let dominant = (g3, b3, d4, f4);
+let close_subdominant = voice_lead(opening, subdominant, c4, f5);
+let close_dominant = voice_lead(close_subdominant, dominant, c4, f5);
+let return_home = voice_lead(close_dominant, opening, c4, f5);
+let progression = [1/2 opening mp, 1/2 ~, 1/2 subdominant, 1/2 ~,
+                   1/2 dominant mf, 1/2 ~, 1/2 opening p, 1/2 ~];
+let voiced = if (close_voicing == 1) {
+    progression |> with_pitches([opening, close_subdominant, close_dominant, return_home]);
+} else { progression; };
+let upper = if (detached == 1) {
+    voiced |> with_articulations(["staccato", ["staccato", "accent"], "tenuto", []]);
+} else { voiced; };
+
+score "Voicing Study" {
+    @tempo 88;
+    @time_signature 4/4;
+    timeline {
+        part "Harmony" { @instrument "piano"; upper; };
+        part "Pulse" { @instrument "cello"; @clef "bass"; 1/4 [c3, ~, c3, ~] p; };
+    };
+};

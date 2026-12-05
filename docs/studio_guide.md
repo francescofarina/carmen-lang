@@ -80,6 +80,8 @@ Open **File → Open Example → Pitch Study** and audition `colour` at `0` and 
 
 Open **File → Open Example → Dynamics Study** to hear `with_dynamics` shape the answer from piano to forte while the written notes, rhythm and lower pulse stay fixed. Edit the list of markings and choose **Run Score** to audition another contour.
 
+Open **File → Open Example → Voicing Study** and set `close_voicing` to `1` in **Controls** to pull the progression into a common register. Set `detached` to `1` to shorten the first two chords and accent the second. Compare notation and piano roll over the same pulse, then save the trial source or export it to MIDI and MusicXML.
+
 Open **File → Open Example → Rhythm Study** to hear a theme, a rhythmic variation, and a return against the same lower part. Edit the four durations in `with_rhythm` to try a new timing pattern. Use **Go to Bars… → Form Outline** to audition a section.
 
 ## Notation and export

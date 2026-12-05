@@ -126,6 +126,8 @@ Carmen provides flags to inspect the compilation process, which is useful for de
 - `--inspect`: Provides a more detailed, human-readable view of the AST.
 - `--lsp`: Provides completion, hover help, and syntax diagnostics to editors through the [language server](docs/language_manual.md#editor-integration).
 
+Open your project in [VS Code](editors/vscode/README.md) or [Neovim](editors/neovim/README.md) for in-editor highlighting, completion, help and diagnostics.
+
 ```bash
 carmen --parse your_script.carmen
 ```

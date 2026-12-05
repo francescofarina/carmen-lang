@@ -1,0 +1,44 @@
+{
+  "name": "carmen",
+  "displayName": "Carmen",
+  "description": "Compose in Carmen with score-aware syntax, completion, hover help and diagnostics.",
+  "version": "0.1.0",
+  "publisher": "francescofarina",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/francescofarina/carmen-lang.git",
+    "directory": "editors/vscode"
+  },
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.cjs",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onLanguage:carmen"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "contributes": {
+    "languages": [
+      {
+        "id": "carmen",
+        "aliases": ["Carmen"],
+        "extensions": [".carmen"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "configuration": {
+      "title": "Carmen",
+      "properties": {
+        "carmen.executablePath": {
+          "type": "string",
+          "default": "carmen",
+          "scope": "machine",
+          "description": "Path to the Carmen CLI. Use carmen to find it on PATH. Reload the window after changing the path."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "package": "cp ../../LICENSE.MIT LICENSE.txt && cp ../../LICENSE.Apache LICENSE.Apache && bunx @vscode/vsce package"
+  },
+  "dependencies": { "vscode-languageclient": "9.0.1" }
+}

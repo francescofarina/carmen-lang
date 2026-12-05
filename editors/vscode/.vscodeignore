@@ -1,0 +1,5 @@
+.gitignore
+.vscodeignore
+bun.lock
+dist/**
+*.vsix
