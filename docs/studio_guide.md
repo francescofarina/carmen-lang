@@ -68,7 +68,7 @@ Open **Analysis → Texture by Section** to see each part’s sounding register 
 
 ## Auditioning variations
 
-Choose **Help → Function Lab…** to try a built-in on editable source beside a piano roll. Run after changing the example, play the result, then copy the source into your score. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. The generated chord uses those partials as tuned Carmen notes. Turn on **Quarter tones** to use the result in LilyPond notation.
+Choose **Help → Function Lab…** to try a built-in on editable source. Run after changing the example, play it, and switch between the piano roll and notation. Use **Copy Source** to reuse the music. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. The generated chord uses those partials as tuned Carmen notes. Turn on **Quarter tones** to use the result in LilyPond notation.
 
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.
 

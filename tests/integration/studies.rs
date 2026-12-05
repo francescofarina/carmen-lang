@@ -111,8 +111,9 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
     wav.finalize().unwrap();
     assert!(carmen_lang::spectrum::analyze_wav(&file, 0.0, 0.18, 2).is_err());
     assert!(carmen_lang::spectrum::analyze_wav(&file, 0.7, 0.2, 2).is_err());
-    let partials = carmen_lang::spectrum::analyze_wav(&file, 0.2, 0.5, 2).unwrap();
+    let partials = carmen_lang::spectrum::analyze_wav(&file, 0.2, 0.5, 6).unwrap();
     std::fs::remove_file(&file).unwrap();
+    assert_eq!(partials.len(), 2, "{partials:?}");
     assert!((partials[0].hz - 460.1).abs() < 0.25, "{partials:?}");
     assert!((partials[1].hz - 713.4).abs() < 0.25, "{partials:?}");
     assert!((partials[0].dbfs + 5.2).abs() < 0.25, "{partials:?}");
