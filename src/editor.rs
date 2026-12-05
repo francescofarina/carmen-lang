@@ -34,6 +34,12 @@ const STUDIES: &[Study] = &[
     Study::builtin("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
     Study::builtin("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
     Study::builtin("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
+    Study {
+        name: "eighth-tones",
+        function: "edo",
+        title: Some("Between Semitones"),
+        source: include_str!("../examples/eighth-tones.carmen"),
+    },
     Study::builtin("scale_pitch", "let ratios = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];\n1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, ratios); }) mp;\n"),
     Study::builtin("voice_lead", include_str!("../examples/voicing-study.carmen")),
     Study::builtin("with_pitches", "let theme = 1/4 [c4, e4, ~, g4] mp;\nlet answer = theme |> with_pitches([d4, f4, ab4]);\n[theme, answer];\n"),

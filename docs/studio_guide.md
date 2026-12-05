@@ -74,7 +74,9 @@ Mark a passage with at least two attacks and choose **Analysis → Find Transpos
 
 ## Auditioning variations
 
-Choose **Help → Function Lab…** to try a built-in on editable source. Run after changing the example, play it, and switch between the piano roll and notation. Use **Copy Source** to reuse the music. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. The generated chord uses those partials as tuned Carmen notes. Turn on **Quarter tones** to use the result in LilyPond notation.
+Choose **Help → Function Lab…** to try a built-in on editable source. Run after changing the example, play it, and switch between the piano roll and notation. Use **Copy Source** to reuse the music. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. Under **Pitch grid**, choose **Eighth tones (25¢)** or **Quarter tones (50¢)** to engrave the generated music. **Nearest cent** gives finer resolution for playback.
+
+Choose **Between Semitones** in Function Lab to hear an eighth-tone flute and viola duet. Use **Show Notation** to see `+25¢` or `−25¢` beside the nearest semitone accidental. The same signs appear in a player’s PDF. [Microtonal pitch reference](language_manual.md#microtonal-pitches)
 
 Select **harmonize** in Function Lab to try the eight-bar Harmony Study. Edit the default `solution` control to hear a different inner-voice realization, or change a fixed pitch or voice range and run the example again. See the [four-part harmony reference](language_manual.md#four-part-harmony) for the rules and diagnostics.
 

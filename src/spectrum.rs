@@ -161,6 +161,24 @@ pub struct SequenceSettings {
     pub quarter_tones: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PitchGrid {
+    NearestCent = 1,
+    EighthTone = 25,
+    QuarterTone = 50,
+}
+
+impl From<bool> for PitchGrid {
+    fn from(quarter_tones: bool) -> Self {
+        if quarter_tones {
+            Self::QuarterTone
+        } else {
+            Self::NearestCent
+        }
+    }
+}
+
 pub struct SpectralFrame {
     pub start: f64,
     pub partials: Vec<(usize, Partial)>,
@@ -229,8 +247,16 @@ pub fn analyze_sequence(
 }
 
 pub fn sequence_source_json(path: &Path, settings: SequenceSettings) -> Result<String, String> {
+    sequence_source_json_with_grid(path, settings, settings.quarter_tones.into())
+}
+
+pub fn sequence_source_json_with_grid(
+    path: &Path,
+    settings: SequenceSettings,
+    grid: PitchGrid,
+) -> Result<String, String> {
     let frames = analyze_sequence(path, settings)?;
-    let source = sequence_source(&frames, settings.quarter_tones);
+    let source = sequence_source(&frames, grid);
     let partials: Vec<_> = frames.iter().flat_map(|frame| {
         frame.partials.iter().map(|(track, partial)| {
             serde_json::json!({"track":track, "time":frame.start, "hz":partial.hz, "dbfs":partial.dbfs})
@@ -239,9 +265,10 @@ pub fn sequence_source_json(path: &Path, settings: SequenceSettings) -> Result<S
     Ok(serde_json::json!({"source":source,"partials":partials}).to_string())
 }
 
-pub fn sequence_source(frames: &[SpectralFrame], quarter_tones: bool) -> String {
+pub fn sequence_source(frames: &[SpectralFrame], grid: impl Into<PitchGrid>) -> String {
     use std::fmt::Write;
 
+    let grid = grid.into();
     let mut data = String::new();
     let mut notes = String::new();
     let tempo = frames
@@ -268,7 +295,7 @@ pub fn sequence_source(frames: &[SpectralFrame], quarter_tones: bool) -> String 
             Some(level) if level < -6.0 => " mf",
             Some(_) => " f",
         };
-        let chord = pitch_source(frame.partials.iter().map(|(_, peak)| peak), quarter_tones);
+        let chord = pitch_source(frame.partials.iter().map(|(_, peak)| peak), grid);
         writeln!(notes, "            1/8 {chord}{dynamic};").unwrap();
     }
     format!("// Frames contain start seconds and [track ID, Hz, dBFS] for each partial.\nlet spectral_frames = [\n{data}];\n\nscore \"Spectral Sequence\" {{\n    @tempo {tempo};\n    timeline {{\n        part \"Partials\" {{\n{notes}        }};\n    }};\n}};\n")
@@ -280,10 +307,10 @@ pub fn analyze_source_json(
     start: f64,
     seconds: f64,
     peaks: usize,
-    quarter_tones: bool,
+    grid: impl Into<PitchGrid>,
 ) -> Result<String, String> {
     let partials = analyze_wav(path, start, seconds, peaks)?;
-    let source = chord_source(&partials, quarter_tones);
+    let source = chord_source(&partials, grid);
     let partials: Vec<_> = partials
         .into_iter()
         .map(|part| serde_json::json!({"hz":part.hz,"dbfs":part.dbfs}))
@@ -292,8 +319,8 @@ pub fn analyze_source_json(
 }
 
 /// Render the analysis as a standalone audition with peak data and an editable chord.
-pub fn chord_source(partials: &[Partial], quarter_tones: bool) -> String {
-    let chord = pitch_source(partials.iter(), quarter_tones);
+pub fn chord_source(partials: &[Partial], grid: impl Into<PitchGrid>) -> String {
+    let chord = pitch_source(partials.iter(), grid.into());
     let frequencies = partials
         .iter()
         .map(|partial| format!("{:.3}", partial.hz))
@@ -307,8 +334,8 @@ pub fn chord_source(partials: &[Partial], quarter_tones: bool) -> String {
     format!("// Peaks in descending level. Frequencies in Hz, levels in dBFS.\nlet frequencies_hz = [{frequencies}];\nlet levels_dbfs = [{levels}];\nlet spectral_chord = {chord};\n\nscore \"Spectral Study\" {{\n    timeline {{ part \"Partials\" {{ 1/1 spectral_chord mp; }}; }};\n}};\n")
 }
 
-fn pitch_source<'a>(partials: impl Iterator<Item = &'a Partial>, quarter_tones: bool) -> String {
-    let step = if quarter_tones { 50.0 } else { 1.0 };
+fn pitch_source<'a>(partials: impl Iterator<Item = &'a Partial>, grid: PitchGrid) -> String {
+    let step = f64::from(grid as u8);
     let mut cents: Vec<_> = partials
         .map(|partial| {
             let cent = 6900.0 + 1200.0 * (partial.hz / 440.0).log2();

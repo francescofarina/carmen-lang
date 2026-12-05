@@ -24,13 +24,17 @@ impl RenderDirectory {
             .args(["--export", "lilypond"])
             .arg(source)
             .arg(&lilypond));
+        self.engrave(&lilypond, name);
+        self.midi(name)
+    }
+
+    fn engrave(&self, lilypond: &Path, name: &str) {
         run(Command::new("lilypond")
             .arg("-o")
             .arg(self.0.join(name))
-            .arg(&lilypond));
+            .arg(lilypond));
         let pdf = fs::read(self.0.join(name).with_extension("pdf")).unwrap();
         assert!(pdf.starts_with(b"%PDF-"), "Invalid PDF from {name}");
-        self.midi(name)
     }
 
     fn midi(&self, name: &str) -> Midi {
@@ -160,6 +164,42 @@ fn imported_midi_renders_polyphony_and_the_clock() {
     );
     assert_eq!(rendered.tempos, [(zero, 500_000), (eighth, 600_000)]);
     assert_eq!(rendered.meters, [(zero, 4, 4), (eighth, 3, 4)]);
+}
+
+#[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn eighth_tones_render_in_the_written_octave() {
+    let directory = RenderDirectory::new();
+    let source = directory.0.join("eighth-tones.carmen");
+    fs::write(&source, "score { timeline { part { 1/8 [tune(cbb4, 25), tune(cb4, -25), tune(cb4, 25), tune(c4, -25), tune(c4, 25), tune(cs4, -25), tune(cs4, 25), tune(css4, -25)]; }; }; };").unwrap();
+    let lilypond = directory.0.join("eighth-tones.ly");
+    run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "lilypond"])
+        .arg(source)
+        .arg(&lilypond));
+    directory.engrave(&lilypond, "eighth-tones");
+    assert!(!directory.0.join("eighth-tones.midi").exists());
+    let monophonic = fs::read_to_string(&lilypond)
+        .unwrap()
+        .replace("  \\layout { }", "  \\layout { }\n  \\midi { }");
+    fs::write(&lilypond, monophonic).unwrap();
+    directory.engrave(&lilypond, "eighth-tones");
+    let rendered = directory.midi("eighth-tones");
+    let eighth = Fraction::new(1, 8);
+    assert_eq!(
+        rendered.notes,
+        [58, 59, 59, 60, 60, 61, 61, 62]
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| (key, Fraction::new(index as u32, 8), eighth))
+            .collect::<Vec<_>>()
+    );
+    for index in 0..8 {
+        let expected = if index % 2 == 0 { 9216 } else { 7168 };
+        assert!(rendered
+            .bends
+            .contains(&(Fraction::new(index, 8), 0, expected)));
+    }
 }
 
 #[test]

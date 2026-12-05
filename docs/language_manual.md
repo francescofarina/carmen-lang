@@ -807,7 +807,9 @@ let tuned = (tune(c4, 50), edo(c4, 6, 19), tune(g4, -14));
 1/2 tuned mp;
 ```
 
-MusicXML carries cent offsets as decimal alterations. LilyPond engraves quarter-tone steps within a double accidental. MIDI uses pitch bend and allocates extra channels for distinct offsets within a part. It reports when the receiving MIDI channel budget is insufficient. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
+Use `edo(root, step, 48)` or a multiple of 25 cents with `tune` to write eighth tones. LilyPond engraves 25-cent steps through double flats and double sharps. The eighth-tone accidental shows the nearest semitone sign with its signed cent adjustment. For example, `tune(d4, 75)` prints D-sharp with `−25¢`. Quarter-tone accidentals use their usual signs. Run `carmen --try eighth-tones` or choose **Between Semitones** in Studio’s **Function Lab** to hear and print a flute and viola study. [Study source](../examples/eighth-tones.carmen)
+
+MusicXML carries cent offsets as decimal alterations. The receiving editor determines how it displays those pitches. Use the PDF for the signed cent notation. For eighth-tone playback, use `carmen --export midi` or Studio’s MIDI export. Carmen allocates separate pitch-bend channels for distinct offsets within a part and reports when the MIDI channel budget is insufficient. LilyPond shares a pitch bend across notes on the same channel, so Carmen’s eighth-tone `.ly` files generate engraving output only. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
 
 Use `ratio_cents(numerator, denominator)` to express a tuning ratio as a cent interval and reuse a list of offsets with `scale_pitch(root, degree, offsets, period=1200)`. Start the list with zero and keep offsets in increasing order below the period. Degree zero is the root. Negative degrees and degrees beyond the list repeat by the period. The result rounds to the nearest cent.
 
@@ -932,16 +934,16 @@ description. From the shell, use `carmen --functions rhythm`.
 
 ### Analysing a recording
 
-Select a window in a mono or stereo PCM or float WAV. Specify a start time and window length in seconds, then the number of peaks to keep. Carmen estimates frequencies and levels, and prints a standalone score with a chord you can audition or reuse. Append `quarter-tone` to fit the chord to a quarter-tone grid for engraving. The reported frequencies and levels retain the measured values.
+Select a window in a mono or stereo PCM or float WAV. Specify a start time and window length in seconds, then the number of peaks to keep. Carmen estimates frequencies and levels, and prints a standalone score with a chord you can audition or reuse. Append `eighth-tone` or `quarter-tone` to fit the generated pitches to a 25-cent or 50-cent grid for engraving. The reported frequencies and levels retain the measured values.
 
 ```sh
-carmen --spectrum bell.wav 0.25 0.5 6 > partials.carmen
+carmen --spectrum bell.wav 0.25 0.5 6 eighth-tone > partials.carmen
 carmen --export musicxml partials.carmen partials.musicxml
 ```
 
 In **Function Lab**, select **Audio spectrum** to choose the WAV and see its detected peaks alongside the source. The analysis filters weak peaks and separates nearby peaks by the resolution of the window. Use a longer window when separating closely spaced partials.
 
-Run successive windows with `carmen --spectrum-sequence bell.wav 0 0.2 0.25 16 6 quarter-tone`. The arguments after the file are the start in seconds, window length, step between windows, frame count, and maximum peaks per frame. The output stores each frame’s time and its `[track ID, Hz, dBFS]` records. A track continues when a nearby peak persists in the next frame. Chords use the measured frequencies, dynamics follow peak level, and empty frames become rests. The generated tempo approximates the frame spacing on an eighth-note grid. Use **Frames** in Studio’s Audio Spectrum to plot the tracks and hear the original range beside the derived score.
+Run successive windows with `carmen --spectrum-sequence bell.wav 0 0.2 0.25 16 6 eighth-tone`. The arguments after the file are the start in seconds, window length, step between windows, frame count, and maximum peaks per frame. The output stores each frame’s time and its `[track ID, Hz, dBFS]` records. A track continues when a nearby peak persists in the next frame. Chords follow the detected frequencies and selected pitch grid, dynamics follow peak level, and empty frames become rests. The generated tempo approximates the frame spacing as eighth-note durations. Use **Frames** in Studio’s Audio Spectrum to plot the tracks and hear the original range beside the derived score.
 
 ### Importing MusicXML
 

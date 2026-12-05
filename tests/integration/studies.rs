@@ -458,12 +458,54 @@ fn tuning_reaches_notation_xml_round_trip_and_independent_midi_bends() {
     );
     let mut lilypond = Vec::new();
     LilyPondExporter {}.export(&score, &mut lilypond).unwrap();
-    assert!(String::from_utf8(lilypond).unwrap().contains("cih'"));
+    let lilypond = String::from_utf8(lilypond).unwrap();
+    assert!(lilypond.contains("cih'") && !lilypond.contains("carmen-eighth-tone"));
     let mut midi = Vec::new();
     MidiExporter.export(&score, &mut midi).unwrap();
     assert!(midi.windows(3).any(|bytes| bytes == [0xe1, 0, 80]));
     assert!(midi.windows(3).any(|bytes| bytes == [0x90, 60, 64]));
     assert!(midi.windows(3).any(|bytes| bytes == [0x91, 60, 64]));
+}
+
+#[test]
+fn eighth_tone_chords_keep_spelling_and_independent_bends() {
+    let Value::Score(score) = run(
+        "score { timeline { part { 1/4 (tune(c4, -25), tune(e4, 25)); 1/4 tune(css4, -25); }; }; };",
+    ).unwrap() else { panic!("Expected score") };
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<alter>-0.25</alter>") && xml.contains("<alter>1.75</alter>"));
+    let imported = carmen_lang::musicxml_import::import_musicxml(&xml).unwrap();
+    let Value::Score(imported) = run(&imported.source).unwrap() else {
+        panic!("Expected score")
+    };
+    let imported = Performance::from_score(&imported).unwrap();
+    let notes = &imported.tracks[0].notes;
+    assert_eq!(
+        notes
+            .iter()
+            .map(|note| (note.pitch.written().0, note.pitch.sounding_cents()))
+            .collect::<Vec<_>>(),
+        [('c', 5975), ('e', 6425), ('c', 6175)]
+    );
+
+    let mut midi = Vec::new();
+    MidiExporter.export(&score, &mut midi).unwrap();
+    assert!(midi.windows(3).any(|event| event == [0xe0, 0, 56]));
+    assert!(midi.windows(3).any(|event| event == [0xe1, 0, 72]));
+    assert!(midi.windows(3).any(|event| event == [0x90, 60, 64]));
+    assert!(midi.windows(3).any(|event| event == [0x91, 64, 64]));
+
+    let Value::Score(off_grid) =
+        run("score { timeline { part { 1/4 tune(c4, 24); }; }; };").unwrap()
+    else {
+        panic!("Expected score")
+    };
+    let error = LilyPondExporter {}
+        .export(&off_grid, &mut Vec::new())
+        .unwrap_err();
+    assert!(error.to_string().contains("needs 25-cent steps"));
 }
 
 #[test]
@@ -534,8 +576,13 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
         Performance::from_score(&score).unwrap().tracks[0].notes[0].start,
         carmen_lang::common::fraction::Fraction::new(1, 8)
     );
-    for quarter_tones in [false, true] {
-        let source = carmen_lang::spectrum::chord_source(&partials, quarter_tones);
+    use carmen_lang::spectrum::PitchGrid;
+    for grid in [
+        PitchGrid::NearestCent,
+        PitchGrid::QuarterTone,
+        PitchGrid::EighthTone,
+    ] {
+        let source = carmen_lang::spectrum::chord_source(&partials, grid);
         let Value::Score(score) = run(&source).unwrap() else {
             panic!("Expected spectral score")
         };
@@ -544,6 +591,14 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
         assert!(performance.tracks[0]
             .notes
             .iter()
-            .all(|note| !quarter_tones || note.pitch.cents() % 50 == 0));
+            .all(|note| note.pitch.cents() % i16::from(grid as u8) == 0));
+        if grid == PitchGrid::EighthTone {
+            assert_eq!(performance.tracks[0].notes[0].pitch.sounding_cents(), 6975);
+            let mut lilypond = Vec::new();
+            LilyPondExporter {}.export(&score, &mut lilypond).unwrap();
+            assert!(String::from_utf8(lilypond)
+                .unwrap()
+                .contains("$(ly:make-pitch"));
+        }
     }
 }

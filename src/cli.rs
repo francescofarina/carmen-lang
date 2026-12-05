@@ -16,6 +16,7 @@ use crate::cue_sheet::{compare_cue_timing, cue_points, cue_sheet_csv, cue_timing
 use crate::exporter::{midi::MidiExporter, write_export_file};
 use crate::performance::Performance;
 use crate::project::ProjectSource;
+use crate::spectrum::PitchGrid;
 use crate::{
     errors::{reporter, AddSpan, CarmenError, ErrorSource, Position, Span},
     parse, run, run_with_controls, tokenize, ExportConfig, ExportFormat, ExportManager,
@@ -171,8 +172,9 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             crate::mcp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
         }
         [_, flag, input, start, window, hop, count, peaks, grid @ ..]
-            if flag == "--spectrum-sequence" && (grid.is_empty() || grid == ["quarter-tone"]) =>
+            if flag == "--spectrum-sequence" =>
         {
+            let grid = spectral_grid(grid)?;
             let invalid = |_| {
                 ErrorSource::Cli(
                     "Expected numeric start, window, step, frame count and peak count".into(),
@@ -188,19 +190,15 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                 peaks: peaks
                     .parse()
                     .map_err(|_| ErrorSource::Cli("Invalid peak count".into()))?,
-                quarter_tones: !grid.is_empty(),
+                quarter_tones: grid == PitchGrid::QuarterTone,
             };
             let frames = crate::spectrum::analyze_sequence(Path::new(input), settings)
                 .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
-            print!(
-                "{}",
-                crate::spectrum::sequence_source(&frames, settings.quarter_tones)
-            );
+            print!("{}", crate::spectrum::sequence_source(&frames, grid));
             Ok(())
         }
-        [_, flag, input, start, seconds, peaks, grid @ ..]
-            if flag == "--spectrum" && (grid.is_empty() || grid == ["quarter-tone"]) =>
-        {
+        [_, flag, input, start, seconds, peaks, grid @ ..] if flag == "--spectrum" => {
+            let grid = spectral_grid(grid)?;
             let partials = crate::spectrum::analyze_wav(
                 std::path::Path::new(input),
                 start
@@ -214,10 +212,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     .map_err(|_| ErrorSource::Cli("Invalid peak count".into()))?,
             )
             .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
-            print!(
-                "{}",
-                crate::spectrum::chord_source(&partials, !grid.is_empty())
-            );
+            print!("{}", crate::spectrum::chord_source(&partials, grid));
             Ok(())
         }
         [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
@@ -259,6 +254,17 @@ fn import_midi(input: &str, grid: Option<u16>) -> Result<(), ErrorSource> {
     Ok(())
 }
 
+fn spectral_grid(options: &[String]) -> Result<PitchGrid, ErrorSource> {
+    match options {
+        [] => Ok(PitchGrid::NearestCent),
+        [name] if name == "quarter-tone" => Ok(PitchGrid::QuarterTone),
+        [name] if name == "eighth-tone" => Ok(PitchGrid::EighthTone),
+        _ => Err(ErrorSource::Cli(
+            "Choose quarter-tone or eighth-tone for the spectral pitch grid".into(),
+        )),
+    }
+}
+
 /// Prints comprehensive usage information for the CLI.
 fn print_usage(program_name: &str) {
     eprintln!("Usage: {program_name} [options] [file]");
@@ -279,11 +285,9 @@ fn print_usage(program_name: &str) {
     eprintln!("  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)");
     eprintln!("  --try <function>            Print an executable example");
     eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
+    eprintln!("  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone|eighth-tone]");
     eprintln!(
-        "  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone]   Print partials as Carmen"
-    );
-    eprintln!(
-        "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone]"
+        "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone|eighth-tone]"
     );
     eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
     eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");
