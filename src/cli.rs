@@ -77,6 +77,21 @@ fn run_cli_app() -> Result<(), ErrorSource> {
     }
 
     if let [_, flag, rest @ ..] = args.as_slice() {
+        if flag == "--eval" {
+            let [file, expression] = rest else {
+                return Err(ErrorSource::Cli(
+                    "Usage: --eval <entry.carmen> <expression>".into(),
+                ));
+            };
+            let source = read_file_source(file)?;
+            let trial = crate::editor::experiment_source(&source.source, expression)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            if !matches!(value, Value::Nil) {
+                println!("{value}");
+            }
+            return Ok(());
+        }
         if flag == "--compare-cues" {
             return match rest {
                 [before, after] => compare_cues(before, after),
@@ -176,6 +191,34 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         [_, flag] if flag == "--mcp" => {
             crate::mcp::run().map_err(|error| ErrorSource::Cli(error.to_string()))
         }
+        [_, flag, input, start, window, hop, count, peaks, grid @ ..]
+            if flag == "--spectrum-sequence" && (grid.is_empty() || grid == ["quarter-tone"]) =>
+        {
+            let invalid = |_| {
+                ErrorSource::Cli(
+                    "Expected numeric start, window, step, frame count and peak count".into(),
+                )
+            };
+            let settings = crate::spectrum::SequenceSettings {
+                start: start.parse().map_err(invalid)?,
+                window: window.parse().map_err(invalid)?,
+                hop: hop.parse().map_err(invalid)?,
+                frames: count
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid frame count".into()))?,
+                peaks: peaks
+                    .parse()
+                    .map_err(|_| ErrorSource::Cli("Invalid peak count".into()))?,
+                quarter_tones: !grid.is_empty(),
+            };
+            let frames = crate::spectrum::analyze_sequence(Path::new(input), settings)
+                .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+            print!(
+                "{}",
+                crate::spectrum::sequence_source(&frames, settings.quarter_tones)
+            );
+            Ok(())
+        }
         [_, flag, input, start, seconds, peaks, grid @ ..]
             if flag == "--spectrum" && (grid.is_empty() || grid == ["quarter-tone"]) =>
         {
@@ -200,10 +243,8 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         }
         [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
         [_, flag, input] if flag == "--import-musicxml" => {
-            let xml = std::fs::read_to_string(input)
+            let imported = crate::musicxml_import::import_musicxml_file(Path::new(input))
                 .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
-            let imported =
-                crate::musicxml_import::import_musicxml(&xml).map_err(ErrorSource::Cli)?;
             for warning in imported.warnings {
                 eprintln!("MusicXML import: {warning}");
             }
@@ -249,8 +290,12 @@ fn print_usage(program_name: &str) {
     eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
     eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
     eprintln!("  --try <function>            Print an executable example");
+    eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
     eprintln!(
         "  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone]   Print partials as Carmen"
+    );
+    eprintln!(
+        "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone]"
     );
     eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
     eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");

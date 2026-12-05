@@ -17,6 +17,7 @@
   "activationEvents": ["onLanguage:carmen"],
   "capabilities": { "untrustedWorkspaces": { "supported": false } },
   "contributes": {
+    "commands": [{ "command": "carmen.evaluate", "title": "Carmen: Try Expression in Project" }],
     "languages": [
       {
         "id": "carmen",

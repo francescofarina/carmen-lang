@@ -739,6 +739,7 @@ pub enum MetadataKey {
     Player,
     TransposeInstrument,
     MidiProgram,
+    Harmonics,
     Cue,
     ReplacePitch,
 }
@@ -761,6 +762,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Player => write!(f, "player"),
             MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
             MetadataKey::MidiProgram => write!(f, "midi_program"),
+            MetadataKey::Harmonics => write!(f, "harmonics"),
             MetadataKey::Cue => write!(f, "cue"),
             MetadataKey::ReplacePitch => write!(f, "replace_pitch"),
         }
@@ -775,6 +777,7 @@ pub enum MetadataValue {
     InstrumentTransposition(i8, i8),
     String(String),
     Number(f64),
+    Harmonics(Vec<f64>),
     TimeSignature(u32, u32),
     Pickup(Fraction),
     KeySignature(KeySignature),
@@ -800,6 +803,7 @@ impl std::fmt::Display for MetadataValue {
             }
             MetadataValue::String(s) => write!(f, "\"{s}\""),
             MetadataValue::Number(n) => write!(f, "{n}"),
+            MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
             MetadataValue::TimeSignature(num, den) => write!(f, "{num}/{den}"),
             MetadataValue::Pickup(length) => write!(f, "{length}"),
             MetadataValue::KeySignature(ks) => write!(f, "{ks}"),

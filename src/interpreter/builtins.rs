@@ -12,7 +12,10 @@ use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
+mod grid;
 mod harmonize;
+mod materials;
+mod ranked_paths;
 mod sequence;
 mod study;
 mod voicing;
@@ -897,8 +900,16 @@ impl FunctionHelp {
 }
 
 struct RegisteredBuiltin {
-    function: Box<dyn BuiltinFunction>,
+    function: Implementation,
     help: FunctionHelp,
+}
+
+type ContextualBuiltin =
+    fn(&mut super::Interpreter, &[Value], &[(String, Value)], Span) -> Result<Value>;
+
+enum Implementation {
+    Plain(Box<dyn BuiltinFunction>),
+    Contextual(ContextualBuiltin),
 }
 
 /// Search the built-in functions and aliases by name, parameters, or purpose.
@@ -1064,6 +1075,8 @@ impl BuiltinRegistry {
             "Count pitch-class pairs by interval class, from 1 through 6.",
         );
         sequence::register(&mut registry);
+        grid::register(&mut registry);
+        materials::register(&mut registry);
 
         registry
     }
@@ -1079,6 +1092,16 @@ impl BuiltinRegistry {
         summary: &'static str,
     ) {
         let name = function.name();
+        self.insert(name, parameters, summary, Implementation::Plain(function));
+    }
+
+    fn insert(
+        &mut self,
+        name: &'static str,
+        parameters: &'static str,
+        summary: &'static str,
+        function: Implementation,
+    ) {
         let help = FunctionHelp {
             name,
             parameters,
@@ -1097,6 +1120,13 @@ impl BuiltinRegistry {
 
     pub(super) fn parameters(&self, name: &str) -> Option<&'static str> {
         self.functions.get(name).map(|entry| entry.help.parameters)
+    }
+
+    pub(super) fn contextual(&self, name: &str) -> Option<ContextualBuiltin> {
+        match self.functions.get(name)?.function {
+            Implementation::Contextual(call) => Some(call),
+            Implementation::Plain(_) => None,
+        }
     }
 
     /// Calls a builtin function by name with the provided arguments.
@@ -1119,13 +1149,16 @@ impl BuiltinRegistry {
         kwargs: &[(String, Value)],
         span: &Span,
     ) -> Result<Value> {
-        self.functions
-            .get(name)
-            .ok_or_else(|| {
-                ErrorSource::Runtime(format!("Unknown builtin function: {name}")).with_span(*span)
-            })?
-            .function
-            .call(args, kwargs, span)
+        match self.functions.get(name).map(|entry| &entry.function) {
+            Some(Implementation::Plain(function)) => function.call(args, kwargs, span),
+            Some(Implementation::Contextual(_)) => Err(ErrorSource::Runtime(format!(
+                "{name} requires a Carmen interpreter"
+            ))
+            .with_span(*span)),
+            None => Err(
+                ErrorSource::Runtime(format!("Unknown builtin function: {name}")).with_span(*span),
+            ),
+        }
     }
 
     /// Returns a list of all registered function names.

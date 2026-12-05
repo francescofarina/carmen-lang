@@ -3,6 +3,8 @@
 use crate::core::Pitch;
 use hound::{SampleFormat, WavReader};
 use rustfft::{num_complex::Complex, FftPlanner};
+use std::fs::File;
+use std::io::BufReader;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy)]
@@ -17,12 +19,33 @@ pub fn analyze_wav(
     seconds: f64,
     peaks: usize,
 ) -> Result<Vec<Partial>, String> {
-    let mut reader = WavReader::open(path).map_err(|error| error.to_string())?;
+    let mut reader = open_wav(path)?;
+    let mut fft = FftPlanner::new();
+    let retained = analyze_frame(&mut reader, &mut fft, start, seconds, peaks)?;
+    if retained.is_empty() {
+        return Err("The selected window has no clear peaks in the playable register".into());
+    }
+    Ok(retained)
+}
+
+fn open_wav(path: &Path) -> Result<WavReader<BufReader<File>>, String> {
+    let reader = WavReader::open(path).map_err(|error| error.to_string())?;
     let spec = reader.spec();
-    let channels = usize::from(spec.channels);
-    if !(1..=2).contains(&channels) || !(8000..=192000).contains(&spec.sample_rate) {
+    if !(1..=2).contains(&spec.channels) || !(8000..=192000).contains(&spec.sample_rate) {
         return Err("Choose a mono or stereo WAV with a sample rate from 8 to 192 kHz".into());
     }
+    Ok(reader)
+}
+
+fn analyze_frame(
+    reader: &mut WavReader<BufReader<File>>,
+    planner: &mut FftPlanner<f64>,
+    start: f64,
+    seconds: f64,
+    peaks: usize,
+) -> Result<Vec<Partial>, String> {
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels);
     if !start.is_finite()
         || start < 0.0
         || !(0.1..=4.0).contains(&seconds)
@@ -62,7 +85,7 @@ pub fn analyze_wav(
         return Err("The audio window has missing or invalid samples".into());
     }
     let size = frames.next_power_of_two();
-    let fft = FftPlanner::<f64>::new().plan_fft_forward(size);
+    let fft = planner.plan_fft_forward(size);
     let mut power = vec![0.0; size / 2 + 1];
     let window: Vec<_> = (0..frames)
         .map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / frames as f64).cos())
@@ -125,10 +148,130 @@ pub fn analyze_wav(
             }
         }
     }
-    if retained.is_empty() {
-        return Err("The selected window has no clear peaks in the playable register".into());
-    }
     Ok(retained)
+}
+
+#[derive(Clone, Copy)]
+pub struct SequenceSettings {
+    pub start: f64,
+    pub window: f64,
+    pub hop: f64,
+    pub frames: usize,
+    pub peaks: usize,
+    pub quarter_tones: bool,
+}
+
+pub struct SpectralFrame {
+    pub start: f64,
+    pub partials: Vec<(usize, Partial)>,
+}
+
+/// Track nearby peaks across successive frames. An empty frame retains silence in the generated score.
+pub fn analyze_sequence(
+    path: &Path,
+    settings: SequenceSettings,
+) -> Result<Vec<SpectralFrame>, String> {
+    if !(1..=128).contains(&settings.frames) || !(0.025..=4.0).contains(&settings.hop) {
+        return Err("Choose 1 to 128 frames and a step from 0.025 to 4 seconds".into());
+    }
+    let mut reader = open_wav(path)?;
+    let rate = f64::from(reader.spec().sample_rate);
+    if settings.start + settings.hop * (settings.frames - 1) as f64 + settings.window
+        > f64::from(reader.duration()) / rate + 0.5 / rate
+    {
+        return Err("The last frame extends beyond the audio file".into());
+    }
+    if settings.window * settings.frames as f64 * rate > 8_000_000.0 {
+        return Err("Shorten the window or use fewer frames for this recording".into());
+    }
+    let mut planner = FftPlanner::new();
+    let mut next_id = 1;
+    let mut frames: Vec<SpectralFrame> = Vec::with_capacity(settings.frames);
+    for index in 0..settings.frames {
+        let start = settings.start + settings.hop * index as f64;
+        let peaks = analyze_frame(
+            &mut reader,
+            &mut planner,
+            start,
+            settings.window,
+            settings.peaks,
+        )?;
+        let last = frames
+            .last()
+            .map_or(&[][..], |frame| frame.partials.as_slice());
+        let mut used = vec![false; last.len()];
+        let partials = peaks
+            .into_iter()
+            .map(|peak| {
+                let closest = last
+                    .iter()
+                    .zip(&used)
+                    .enumerate()
+                    .filter_map(|(index, ((id, before), used))| {
+                        let cents = (1200.0 * (peak.hz / before.hz).log2()).abs();
+                        (!used && cents <= 80.0).then_some((index, *id, cents))
+                    })
+                    .min_by(|a, b| a.2.total_cmp(&b.2));
+                let id = if let Some((index, id, _)) = closest {
+                    used[index] = true;
+                    id
+                } else {
+                    let id = next_id;
+                    next_id += 1;
+                    id
+                };
+                (id, peak)
+            })
+            .collect();
+        frames.push(SpectralFrame { start, partials });
+    }
+    Ok(frames)
+}
+
+pub fn sequence_source_json(path: &Path, settings: SequenceSettings) -> Result<String, String> {
+    let frames = analyze_sequence(path, settings)?;
+    let source = sequence_source(&frames, settings.quarter_tones);
+    let partials: Vec<_> = frames.iter().flat_map(|frame| {
+        frame.partials.iter().map(|(track, partial)| {
+            serde_json::json!({"track":track, "time":frame.start, "hz":partial.hz, "dbfs":partial.dbfs})
+        })
+    }).collect();
+    Ok(serde_json::json!({"source":source,"partials":partials}).to_string())
+}
+
+pub fn sequence_source(frames: &[SpectralFrame], quarter_tones: bool) -> String {
+    use std::fmt::Write;
+
+    let mut data = String::new();
+    let mut notes = String::new();
+    let tempo = frames
+        .get(1)
+        .zip(frames.first())
+        .map_or(120, |(second, first)| {
+            (30.0 / (second.start - first.start))
+                .round()
+                .clamp(8.0, 1200.0) as u32
+        });
+    for frame in frames {
+        let items = frame
+            .partials
+            .iter()
+            .map(|(track, partial)| format!("[{track}, {:.3}, {:.2}]", partial.hz, partial.dbfs))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(data, "    [{:.6}, [{items}]],", frame.start).unwrap();
+        let dynamic = match frame.partials.first().map(|(_, peak)| peak.dbfs) {
+            None => "",
+            Some(level) if level < -36.0 => " pp",
+            Some(level) if level < -24.0 => " p",
+            Some(level) if level < -12.0 => " mp",
+            Some(level) if level < -6.0 => " mf",
+            Some(_) => " f",
+        };
+        let chord = pitch_source(frame.partials.iter().map(|(_, peak)| peak), quarter_tones);
+        writeln!(notes, "            1/8 {chord}{dynamic};").unwrap();
+    }
+    format!("// Frames contain start seconds and [track ID, Hz, dBFS] for each partial.\nlet spectral_frames = [\n{data}];\n\nscore \"Spectral Sequence\" {{\n    @tempo {tempo};\n    timeline {{\n        part \"Partials\" {{\n{notes}        }};\n    }};\n}};\n")
 }
 
 /// The data and executable fragment from the same analysis pass.
@@ -150,24 +293,7 @@ pub fn analyze_source_json(
 
 /// Render the analysis as a standalone audition with peak data and an editable chord.
 pub fn chord_source(partials: &[Partial], quarter_tones: bool) -> String {
-    let step = if quarter_tones { 50.0 } else { 1.0 };
-    let mut cents: Vec<_> = partials
-        .iter()
-        .map(|partial| {
-            let cent = 6900.0 + 1200.0 * (partial.hz / 440.0).log2();
-            ((cent / step).round() * step) as i32
-        })
-        .collect();
-    cents.sort_unstable();
-    cents.dedup();
-    let pitches: Vec<_> = cents
-        .into_iter()
-        .map(|value| Pitch::from_sounding_cents(value.clamp(0, 12700)).source())
-        .collect();
-    let chord = match pitches.as_slice() {
-        [pitch] => pitch.clone(),
-        _ => format!("({})", pitches.join(", ")),
-    };
+    let chord = pitch_source(partials.iter(), quarter_tones);
     let frequencies = partials
         .iter()
         .map(|partial| format!("{:.3}", partial.hz))
@@ -179,4 +305,25 @@ pub fn chord_source(partials: &[Partial], quarter_tones: bool) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("// Peaks in descending level. Frequencies in Hz, levels in dBFS.\nlet frequencies_hz = [{frequencies}];\nlet levels_dbfs = [{levels}];\nlet spectral_chord = {chord};\n\nscore \"Spectral Study\" {{\n    timeline {{ part \"Partials\" {{ 1/1 spectral_chord mp; }}; }};\n}};\n")
+}
+
+fn pitch_source<'a>(partials: impl Iterator<Item = &'a Partial>, quarter_tones: bool) -> String {
+    let step = if quarter_tones { 50.0 } else { 1.0 };
+    let mut cents: Vec<_> = partials
+        .map(|partial| {
+            let cent = 6900.0 + 1200.0 * (partial.hz / 440.0).log2();
+            ((cent / step).round() * step) as i32
+        })
+        .collect();
+    cents.sort_unstable();
+    cents.dedup();
+    let pitches: Vec<_> = cents
+        .into_iter()
+        .map(|value| Pitch::from_sounding_cents(value.clamp(0, 12700)).source())
+        .collect();
+    match pitches.as_slice() {
+        [] => "~".into(),
+        [pitch] => pitch.clone(),
+        _ => format!("({})", pitches.join(", ")),
+    }
 }

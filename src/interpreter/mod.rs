@@ -605,6 +605,7 @@ impl TryFrom<Value> for MetadataKey {
                 "player" => Ok(MetadataKey::Player),
                 "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
                 "midi_program" => Ok(MetadataKey::MidiProgram),
+                "harmonics" => Ok(MetadataKey::Harmonics),
                 "cue" => Ok(MetadataKey::Cue),
                 "replace_pitch" => Ok(MetadataKey::ReplacePitch),
                 _ => Err(ErrorSource::Argument(format!("Invalid metadata key: {s}"))),
@@ -1052,6 +1053,30 @@ impl Interpreter {
                 )
                 .with_span(*span)),
             },
+            MetadataKey::Harmonics => {
+                let error = || {
+                    ErrorSource::Music(
+                        "Supply 1 to 16 harmonic levels from 0 to 1, including an audible level"
+                            .into(),
+                    )
+                    .with_span(*span)
+                };
+                if let Value::List(values) = value {
+                    if (1..=16).contains(&values.len()) {
+                        let levels = values
+                            .into_iter()
+                            .map(|value| match value {
+                                Value::Number(level) if (0.0..=1.0).contains(&level) => Ok(level),
+                                _ => Err(error()),
+                            })
+                            .collect::<Result<Vec<_>>>()?;
+                        if levels.iter().any(|level| *level > 0.0) {
+                            return Ok(MetadataValue::Harmonics(levels));
+                        }
+                    }
+                }
+                Err(error())
+            }
             MetadataKey::TransposeInstrument => {
                 if let Value::Tuple(values) = value {
                     if let [Value::Number(diatonic), Value::Number(chromatic)] = values.as_slice() {
@@ -1716,7 +1741,9 @@ impl Interpreter {
                                     part.set_offset(Fraction::from_decimal(*offset, span)?);
                                 }
                                 (
-                                    MetadataKey::TransposeInstrument | MetadataKey::MidiProgram,
+                                    MetadataKey::TransposeInstrument
+                                    | MetadataKey::MidiProgram
+                                    | MetadataKey::Harmonics,
                                     _,
                                 ) if change.time_offset.numerator != 0 => {
                                     return Err(ErrorSource::Music(format!(
@@ -2091,7 +2118,19 @@ impl Interpreter {
                 }
             }
             Value::BuiltinFunction(name) => {
-                let value = self.environment.builtins.call(name, args, kwargs, span)?;
+                let value = if let Some(call) = self.environment.builtins.contextual(name) {
+                    if self.call_depth >= 24 {
+                        return Err(ErrorSource::Runtime("Function call depth exceeded".into())
+                            .with_span(*span)
+                            .into());
+                    }
+                    self.call_depth += 1;
+                    let result = call(self, args, kwargs, *span);
+                    self.call_depth -= 1;
+                    result?
+                } else {
+                    self.environment.builtins.call(name, args, kwargs, span)?
+                };
                 self.charge(value.clone_work(), *span)?;
                 Ok(value)
             }

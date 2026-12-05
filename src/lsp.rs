@@ -31,6 +31,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         "textDocumentSync": {"openClose": true, "change": 1},
         "completionProvider": {},
         "hoverProvider": true,
+        "executeCommandProvider": {"commands": ["carmen.evaluate"]},
         "semanticTokensProvider": {
             "legend": {"tokenTypes": TOKEN_TYPES, "tokenModifiers": []},
             "full": true
@@ -114,6 +115,12 @@ fn update_document(notification: Notification, docs: &mut Documents) -> Option<S
 
 fn answer(request: Request, docs: &Documents) -> Response {
     let method = request.method.as_str();
+    if method == "workspace/executeCommand" && request.params["command"] == "carmen.evaluate" {
+        return match experiment(&request.params["arguments"], docs) {
+            Ok(result) => Response::new_ok(request.id, result),
+            Err(error) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, error),
+        };
+    }
     if !matches!(
         method,
         "textDocument/completion" | "textDocument/hover" | "textDocument/semanticTokens/full"
@@ -162,6 +169,28 @@ fn answer(request: Request, docs: &Documents) -> Response {
         }
     });
     Response::new_ok(request.id, result)
+}
+
+fn experiment(arguments: &Value, docs: &Documents) -> Result<String, String> {
+    let uri = arguments[0].as_str().ok_or("Choose an entry document")?;
+    let document = docs
+        .get(uri)
+        .ok_or("Open the Carmen entry document before evaluating")?;
+    let snippet = arguments[1]
+        .as_str()
+        .ok_or("Enter a Carmen expression to try")?;
+    let project = if let Some(path) = &document.path {
+        ProjectSource::expand_with_drafts(path, document.text.clone(), &project_drafts(docs))
+            .map_err(|error| error.to_string())?
+            .source
+    } else {
+        document.text.clone()
+    };
+    let source =
+        crate::editor::experiment_source(&project, snippet).map_err(|error| error.to_string())?;
+    crate::run(&source)
+        .map(|value| value.to_string())
+        .map_err(|error| error.to_string())
 }
 
 fn semantic_tokens(source: &str) -> Vec<usize> {

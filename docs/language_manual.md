@@ -187,6 +187,8 @@ Set a 1-based General MIDI program with `@midi_program 74;` at the start of
 a part. Whole-score MIDI can change programs when that player returns in a
 new movement.
 
+For Studio’s built-in audio and WAV exports, `@harmonics [1, 0.5, 0.2];` at the start of a part defines its additive sound. The first level is the fundamental, followed by ascending harmonics. Supply 1 to 16 levels from 0 to 1. Studio omits partials above its playback bandwidth. MIDI receivers use the assigned instrument and program.
+
 For an instrument written at transposed pitch, put
 `@transpose_instrument (-1, -2);` at the start of the part. The pair gives
 the written-to-sounding interval in diatonic steps and semitones. This
@@ -742,6 +744,40 @@ Use `~` to leave a voice or whole bar free. Set `max_leap` from 1 to 24 semitone
 
 Open [Harmony Study](../examples/harmony-study.carmen) with `carmen --try harmonize` or choose `harmonize` in Studio’s **Function Lab**. In the Lab, change the first value in `control solution(1, 1, 4)` and run again. The eight-bar progression keeps its bass and cadence pitches locked in all four alternatives.
 
+#### Composer-defined rules
+
+`solve_grid(grid, rules, prefer=[], alternative=1)` fills a sequence of steps. Each row contains one cell per voice or parameter. A cell can fix a pitch, rest, duration, boolean or number, or list the permitted choices. Index rows from 1 in rules and access cells with zero-based `at`.
+
+```carmen
+def avoid_unisons(step, previous, current) {
+    pi(at(current, 0), at(current, 1)) > 0;
+};
+let grid = solve_grid([[c4, [c4, e4]], [d4, [d4, f4]]], [avoid_unisons]);
+1/2 (for (step in grid) { at(step, 1); });
+```
+
+A rule takes `(step, previous, current)` and returns a boolean. `previous` is empty at step 1. A preference takes the same arguments and returns a nonnegative integer cost. Total cost is summed across the passage, and `alternative=2` through `8` request successively ranked realizations where available. `check_grid(written, rules)` applies the same rules to an already filled grid and returns `[step, rule_name]` for each failure. Use pure functions so rule results depend only on their inputs and the project bindings they read.
+
+Use `profile_grid(written)` to derive starting ranges and movement limits from authored notes. Each column reports `[lowest_pitch, highest_pitch, largest_leap_in_semitones, sounded_cells]`. It measures leaps between consecutive sounding cells and skips rests. You can reuse those values in another rule or adjust them before solving.
+
+Use [Quartet Revision](../examples/quartet-revision.carmen) via `carmen --try solve_grid` or Studio’s **Function Lab**. Set `revision` to `0` to hear the written quartet. In alternatives `1` through `4`, only the inner parts in bars 5–12 may change. The rule asks for thirds and sixths above the bass on downbeats and the preference favours small inner-voice motion. `original_issues` shows the steps that fail the downbeat rule. The solver has a bounded search and supports current-step and adjacent-step relationships. Define the rhythm grid before solving and use the resulting cells in a timed phrase.
+
+#### Composition material and analysis
+
+- `euclidean(pulses, steps, rotation=0)` returns a list of booleans with evenly distributed attacks. Positive rotation moves attacks to the right.
+- `random_walk(start, minimum, maximum, steps, length, seed)` returns integer values starting at `start`. Each choice must remain inside the bounds. Repeated steps in the list give those steps more weight. The same seed reproduces the walk.
+- `tone_row_matrix(row)` returns twelve rows of twelve numeric pitch classes. Supply twelve distinct pitches, pitch classes, or integers from 0 to 11. The first row is your original row.
+- `motif_matches(line, motif)` finds overlapping, transposed occurrences in a list of pitches. Each match is `[one_based_step, transposition_in_semitones]`. Intervals account for tuning offsets. `interval_histogram(line)` returns `[signed_semitones, count]` for adjacent notes.
+- `harmonic_changes(score)` returns `[whole_note_fraction, pitch_classes]` at each change in the set of sounding pitches. The time is an exact fraction string and classes are semitones from C modulo twelve. Held and octave-doubled notes count once. A rest inside the score has an empty set.
+
+```carmen
+let rhythm = euclidean(3, 8);
+let degrees = random_walk(0, 0, 7, [1, -1, 2], 8, 47);
+1/8 (for (step in range(0, 8)) {
+    if (at(rhythm, step)) { edo(c4, at(degrees, step), 12); } else { ~; };
+});
+```
+
 #### Microtonal pitches
 
 `tune(pitch, cents)` sets an offset from −99 to +99 cents while retaining the written base pitch. `edo(root, step, divisions)` finds a step in an equal division of the octave and rounds the result to the nearest cent. Steps can be negative or span octaves. Studio plays the tuned frequencies and places notes between semitone rows. Pitch intervals return fractional semitones where appropriate.
@@ -752,6 +788,13 @@ let tuned = (tune(c4, 50), edo(c4, 6, 19), tune(g4, -14));
 ```
 
 MusicXML carries cent offsets as decimal alterations. LilyPond engraves quarter-tone steps within a double accidental. MIDI uses pitch bend and allocates extra channels for distinct offsets within a part. It reports when the receiving MIDI channel budget is insufficient. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
+
+Use `ratio_cents(numerator, denominator)` to express a tuning ratio as a cent interval and reuse a list of offsets with `scale_pitch(root, degree, offsets, period=1200)`. Start the list with zero and keep offsets in increasing order below the period. Degree zero is the root. Negative degrees and degrees beyond the list repeat by the period. The result rounds to the nearest cent.
+
+```carmen
+let just_scale = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];
+1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, just_scale); });
+```
 
 ### Other constructs
 - `interval_class` or `ic`: returns the interval class of a given interval
@@ -786,6 +829,8 @@ Run `carmen --version` to check which CLI build is active. In Studio, open **Car
 Start the language server with `carmen --lsp`. It communicates over standard input and output. The server provides syntax highlighting, name completion, built-in help on hover, and syntax and include diagnostics while editing. Open project includes in the same editor session to use their unsaved contents.
 
 Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runtime files](../editors/neovim/README.md). Point your editor at the `carmen` executable if it is outside your `PATH`. Hover over a built-in such as `range` to find its arguments and purpose. The CLI's `--functions` command searches the same catalog.
+
+Run **Carmen: Try Expression in Project** in VS Code or `:CarmenEvaluate` in Neovim with the project entry open. The trial can use bindings defined in open, unsaved includes. It displays the result while leaving the score file available for editing. From a shell, `carmen --eval score.carmen 'my_motif |> transpose(7)'` evaluates against the saved entry and its dependencies.
 
 ### LLM integration
 
@@ -876,13 +921,15 @@ carmen --export musicxml partials.carmen partials.musicxml
 
 In **Function Lab**, select **Audio spectrum** to choose the WAV and see its detected peaks alongside the source. The analysis filters weak peaks and separates nearby peaks by the resolution of the window. Use a longer window when separating closely spaced partials.
 
+Run successive windows with `carmen --spectrum-sequence bell.wav 0 0.2 0.25 16 6 quarter-tone`. The arguments after the file are the start in seconds, window length, step between windows, frame count, and maximum peaks per frame. The output stores each frame’s time and its `[track ID, Hz, dBFS]` records. A track continues when a nearby peak persists in the next frame. Chords use the measured frequencies, dynamics follow peak level, and empty frames become rests. The generated tempo approximates the frame spacing on an eighth-note grid. Use **Frames** in Studio’s Audio Spectrum to plot the tracks and hear the original range beside the derived score.
+
 ### Importing MusicXML
 
 ```sh
 carmen --import-musicxml ensemble.musicxml > ensemble.carmen
 ```
 
-Import an uncompressed UTF-8 partwise MusicXML file to create editable Carmen
+Import a UTF-8 partwise `.musicxml` or `.xml` file, or a compressed `.mxl` archive, to create editable Carmen
 source. The importer retains written pitches, chords, rests, independent
 voices, basic clefs and keys, regular meters, opening pickups, playback tempos,
 constant part transposition and a single General MIDI program per part. Numeric

@@ -1,14 +1,16 @@
 //! Source assistance shared by Studio and the language server.
 
 use crate::interpreter::builtins::{function_help, search_functions, FunctionHelp};
-use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
+use crate::lexer::{source_bindings, syntax_spans, SyntaxKind, TokenType};
 use std::ops::Range;
 
 const STUDIES: &[(&str, &str)] = &[
+    ("solve_grid", include_str!("../examples/quartet-revision.carmen")),
     ("harmonize", include_str!("../examples/harmony-study.carmen")),
     ("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
     ("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
     ("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
+    ("scale_pitch", "let ratios = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];\n1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, ratios); }) mp;\n"),
     ("voice_lead", include_str!("../examples/voicing-study.carmen")),
     ("with_pitches", "let theme = 1/4 [c4, e4, ~, g4] mp;\nlet answer = theme |> with_pitches([d4, f4, ab4]);\n[theme, answer];\n"),
     ("with_rhythm", "let theme = [1/4 c4, 1/4 d4, 1/4 g4, 1/4 e4];\nlet answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);\n[theme, answer];\n"),
@@ -29,6 +31,35 @@ pub fn function_studies_json() -> String {
         let help = function_help(name).expect("studies refer to registered built-ins");
         serde_json::json!({"name":name, "signature":help.signature(), "summary":help.summary, "source":source})
     }).collect()).to_string()
+}
+
+/// Append a scratch expression without editing the project or changing its include root.
+pub fn experiment_source(project: &str, expression: &str) -> crate::errors::Result<String> {
+    use crate::errors::{AddSpan, ErrorSource, Position, Span};
+
+    let tokens = crate::tokenize(expression)?;
+    let last = tokens
+        .iter()
+        .rev()
+        .find(|token| !matches!(token.token_type, TokenType::Eof | TokenType::Comment(_)));
+    let Some(last) = last else {
+        return Err(
+            ErrorSource::Argument("Enter a Carmen expression to try".into())
+                .with_span(Span::single(Position::start())),
+        );
+    };
+    if matches!(last.token_type, TokenType::Semicolon) {
+        return Ok(format!("{project}\n{expression}\n"));
+    }
+    let end = expression
+        .char_indices()
+        .nth(last.span.end.offset)
+        .map_or(expression.len(), |(start, _)| start);
+    Ok(format!(
+        "{project}\n{};{}\n",
+        &expression[..end],
+        &expression[end..]
+    ))
 }
 
 /// Find visible names and the UTF-8 byte range to replace, even in an incomplete draft.

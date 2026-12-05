@@ -10,6 +10,184 @@ use carmen_lang::{
 use std::collections::BTreeMap;
 
 #[test]
+fn quartet_rules_check_and_revise_only_unlocked_inner_parts() {
+    let source = include_str!("../../examples/quartet-revision.carmen");
+    let play = |revision| {
+        let Value::Score(score) =
+            run_with_controls(source, &BTreeMap::from([("revision".into(), revision)])).unwrap()
+        else {
+            panic!("Expected score")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let original = play(0);
+    let mut took = Vec::new();
+    for revision in 1..=4 {
+        let performance = play(revision);
+        assert_eq!(
+            performance.length,
+            carmen_lang::common::fraction::Fraction::new(16, 1)
+        );
+        let mut realized = Vec::new();
+        for (voice, (before, after)) in original.tracks.iter().zip(&performance.tracks).enumerate()
+        {
+            assert_eq!(before.notes.len(), 32);
+            assert_eq!(before.notes.len(), after.notes.len());
+            for (index, (old, new)) in before.notes.iter().zip(&after.notes).enumerate() {
+                assert_eq!(
+                    (old.start, old.end, old.velocity),
+                    (new.start, new.end, new.velocity)
+                );
+                if voice == 0 || voice == 3 || !(8..24).contains(&index) {
+                    assert_eq!(old.pitch, new.pitch);
+                }
+                if voice == 1 && (8..24).contains(&index) && index % 2 == 0 {
+                    let bass = performance.tracks[3].notes[index].midi;
+                    assert!(matches!((new.midi - bass) % 12, 3 | 4 | 8 | 9));
+                }
+                realized.push(new.midi);
+            }
+        }
+        assert!(!took.contains(&realized));
+        took.push(realized);
+    }
+    let checked = run(&format!("{source}\noriginal_issues;")).unwrap();
+    assert!(matches!(checked, Value::List(issues) if issues.len() == 8));
+    let impossible = source.replace(
+        "interval == 3 or interval == 4 or interval == 8 or interval == 9",
+        "interval == 1",
+    );
+    let result = run(&impossible).unwrap_err().source.to_string();
+    assert!(
+        result.contains("Step 9") && result.contains("thirds_and_sixths_on_downbeats"),
+        "{result}"
+    );
+}
+
+#[test]
+fn grid_preferences_rank_complete_paths_and_check_reports_each_failed_rule() {
+    let functions = "def link(step, previous, current) { if (step == 1) { return true; }; at(previous, 0) != at(current, 0); };
+        def target(step, previous, current) { at(current, 0); };";
+    for (rank, expected) in [(1, "[[1], [0]];"), (2, "[[0], [2]];"), (3, "[[1], [2]];")] {
+        assert_eq!(run(&format!("{functions} solve_grid([[[0, 1]], [[0, 2]]], [link], prefer=[target], alternative={rank});")).unwrap(), run(expected).unwrap());
+    }
+    assert_eq!(
+        run(&format!("{functions} check_grid([[1], [1]], [link]);")).unwrap(),
+        run("[[2, \"link\"]];").unwrap()
+    );
+    assert!(
+        run("def wrong(step, previous, current) { 1; }; solve_grid([[c4]], [wrong]);")
+            .unwrap_err()
+            .source
+            .to_string()
+            .contains("must return true or false")
+    );
+}
+
+#[test]
+fn reusable_tunings_and_composition_material_have_stable_values() {
+    for (expression, expected) in [
+        (
+            "scale_pitch(c4, -1, [0, ratio_cents(3, 2)]);",
+            "tune(g3, 2);",
+        ),
+        ("scale_pitch(c4, 2, [0, 300], period=900);", "a4;"),
+        (
+            "euclidean(3, 8, rotation=1);",
+            "[false, true, false, false, true, false, false, true];",
+        ),
+        ("random_walk(0, 0, 1, [1, -1], 4, 27);", "[0, 1, 0, 1];"),
+        (
+            "at(tone_row_matrix(range(0, 12)), 1);",
+            "[11, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];",
+        ),
+        (
+            "motif_matches([c4, d4, e4, f#4], [g3, a3, b3]);",
+            "[[1, 5], [2, 7]];",
+        ),
+        (
+            "interval_histogram([c4, tune(d4, 50), c4]);",
+            "[[-2.5, 1], [2.5, 1]];",
+        ),
+        (
+            "harmonic_changes(score { timeline { part { 1/4 [c4, c5, ~, e4]; }; }; });",
+            "[[\"0/1\", [0]], [\"1/2\", []], [\"3/4\", [4]]];",
+        ),
+    ] {
+        assert_eq!(
+            run(expression).unwrap(),
+            run(expected).unwrap(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn compressed_musicxml_uses_the_declared_partwise_score() {
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    let path = std::env::temp_dir().join(format!(
+        "carmen-compressed-score-{}.mxl",
+        std::process::id()
+    ));
+    let Value::Score(score) = run(include_str!("../../examples/quartet-revision.carmen")).unwrap()
+    else {
+        panic!("Expected quartet")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+    let create = |root: &str| {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let deflated =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("META-INF/container.xml", deflated).unwrap();
+        write!(
+            zip,
+            "<container><rootfiles><rootfile full-path=\"{root}\"/></rootfiles></container>"
+        )
+        .unwrap();
+        zip.start_file("Score/quartet.musicxml", deflated).unwrap();
+        zip.write_all(&xml).unwrap();
+        zip.finish().unwrap();
+    };
+    create("Score/quartet.musicxml");
+    let file = carmen_lang::musicxml_import::import_musicxml_file(&path).unwrap();
+    let plain =
+        carmen_lang::musicxml_import::import_musicxml(std::str::from_utf8(&xml).unwrap()).unwrap();
+    assert_eq!(file.source, plain.source);
+    assert_eq!(file.warnings, plain.warnings);
+    create("../quartet.musicxml");
+    let error = carmen_lang::musicxml_import::import_musicxml_file(&path)
+        .err()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(error.contains("primary score path"), "{error}");
+}
+
+#[test]
+fn project_experiments_keep_comments_and_work_with_include_bindings() {
+    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/controls-study/Study.carmen");
+    let project = carmen_lang::project::ProjectSource::load(&entry).unwrap();
+    let source = carmen_lang::editor::experiment_source(
+        &project.source,
+        "answer_interval + 1 // preserve the comment",
+    )
+    .unwrap();
+    let full =
+        carmen_lang::editor::experiment_source(&project.source, "answer_interval; // default")
+            .unwrap();
+    let (Value::Number(trial), Value::Number(initial)) =
+        (run(&source).unwrap(), run(&full).unwrap())
+    else {
+        panic!("Expected two control values")
+    };
+    assert_eq!(trial, initial + 1.0);
+    assert!(carmen_lang::editor::experiment_source(&project.source, "// only a comment").is_err());
+}
+
+#[test]
 fn counterpoint_honors_fixed_notes_and_rejects_parallel_fifths() {
     let Value::List(notes) = run("counterpoint([c4, d4], [g4, [a4, b4]], 5);").unwrap() else {
         panic!("Expected a line");
@@ -217,11 +395,30 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
     assert!(carmen_lang::spectrum::analyze_wav(&file, 0.0, 0.18, 2).is_err());
     assert!(carmen_lang::spectrum::analyze_wav(&file, 0.7, 0.2, 2).is_err());
     let partials = carmen_lang::spectrum::analyze_wav(&file, 0.2, 0.5, 6).unwrap();
+    let settings = carmen_lang::spectrum::SequenceSettings {
+        start: 0.0,
+        window: 0.2,
+        hop: 0.2,
+        frames: 4,
+        peaks: 2,
+        quarter_tones: true,
+    };
+    let frames = carmen_lang::spectrum::analyze_sequence(&file, settings).unwrap();
     std::fs::remove_file(&file).unwrap();
     assert_eq!(partials.len(), 2, "{partials:?}");
     assert!((partials[0].hz - 460.1).abs() < 0.25, "{partials:?}");
     assert!((partials[1].hz - 713.4).abs() < 0.25, "{partials:?}");
     assert!((partials[0].dbfs + 5.2).abs() < 0.25, "{partials:?}");
+    assert!(frames[0].partials.is_empty());
+    assert_eq!(frames[1].partials[0].0, frames[3].partials[0].0);
+    let source = carmen_lang::spectrum::sequence_source(&frames, true);
+    let Value::Score(score) = run(&source).unwrap() else {
+        panic!("Expected spectral sequence")
+    };
+    assert_eq!(
+        Performance::from_score(&score).unwrap().tracks[0].notes[0].start,
+        carmen_lang::common::fraction::Fraction::new(1, 8)
+    );
     for quarter_tones in [false, true] {
         let source = carmen_lang::spectrum::chord_source(&partials, quarter_tones);
         let Value::Score(score) = run(&source).unwrap() else {
