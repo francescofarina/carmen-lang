@@ -12,7 +12,9 @@ async function activate(context) {
     { documentSelector: [{ scheme: "file", language: "carmen" }] },
   );
   const results = vscode.window.createOutputChannel("Carmen Expressions");
-  context.subscriptions.push(results, vscode.commands.registerCommand("carmen.evaluate", async () => {
+  let panel;
+  let latestAudition = 0;
+  const run = async (command) => {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== "carmen" || !client.isRunning()) {
       vscode.window.showErrorMessage("Open the Carmen entry file and start the language server first.");
@@ -23,16 +25,42 @@ async function activate(context) {
       prompt: "Evaluate in the active Carmen entry file, including its open unsaved dependencies",
     });
     if (!expression?.trim()) return;
+    const audition = command === "carmen.audition";
+    const revision = audition ? ++latestAudition : 0;
     try {
       const value = await client.sendRequest("workspace/executeCommand", {
-        command: "carmen.evaluate", arguments: [editor.document.uri.toString(), expression],
+        command, arguments: [editor.document.uri.toString(), expression],
       });
-      results.appendLine(value);
-      results.show(true);
+      if (audition) {
+        if (revision !== latestAudition) return;
+        if (!panel) {
+          panel = vscode.window.createWebviewPanel("carmenAudition", "Carmen Audition", vscode.ViewColumn.Beside);
+          panel.onDidDispose(() => { panel = undefined; });
+          context.subscriptions.push(panel);
+        } else {
+          panel.reveal();
+        }
+        const audio = Buffer.from(value.wav).toString("base64");
+        panel.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
+          <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:">
+          <title>Carmen Audition</title></head><body>
+          <p>${value.truncated ? "First 12 seconds of the expression" : "Expression preview"}</p>
+          <audio controls aria-label="Carmen expression preview" src="data:audio/wav;base64,${audio}"></audio>
+          </body></html>`;
+      } else {
+        results.appendLine(value);
+        results.show(true);
+      }
     } catch (error) {
+      if (audition && revision !== latestAudition) return;
       vscode.window.showErrorMessage(error.message);
     }
-  }));
+  };
+  context.subscriptions.push(
+    results,
+    vscode.commands.registerCommand("carmen.evaluate", () => run("carmen.evaluate")),
+    vscode.commands.registerCommand("carmen.audition", () => run("carmen.audition")),
+  );
   try {
     await client.start();
   } catch {

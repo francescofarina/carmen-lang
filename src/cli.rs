@@ -93,6 +93,28 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             }
             return Ok(());
         }
+        if flag == "--audition" {
+            let [file, expression, destination] = rest else {
+                return Err(ErrorSource::Cli(
+                    "Usage: --audition <entry.carmen> <expression> <preview.wav>".into(),
+                ));
+            };
+            let source = read_file_source(file)?;
+            let trial = crate::editor::experiment_source(&source.source, expression)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let preview = crate::audition::render(&value).map_err(ErrorSource::Cli)?;
+            write_export_file(destination, |file| {
+                file.write_all(&preview.wav).map_err(|error| {
+                    ErrorSource::Cli(error.to_string()).with_span(Span::single(Position::start()))
+                })
+            })
+            .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            if preview.truncated {
+                eprintln!("Preview limited to the first 12 seconds.");
+            }
+            return Ok(());
+        }
         if flag == "--compare-cues" {
             return match rest {
                 [before, after] => compare_cues(before, after),
@@ -302,6 +324,9 @@ fn print_usage(program_name: &str) {
     eprintln!("  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)");
     eprintln!("  --try <function>            Print an executable example");
     eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
+    eprintln!(
+        "  --audition <entry.carmen> <expression> <preview.wav>  Render an expression preview"
+    );
     eprintln!("  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone|eighth-tone]");
     eprintln!(
         "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone|eighth-tone|data]"

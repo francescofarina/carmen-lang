@@ -13,6 +13,7 @@
 
 pub mod analysis;
 pub mod ast;
+mod audition;
 pub mod cli;
 pub mod common;
 pub mod core;
