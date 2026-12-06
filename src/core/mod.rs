@@ -739,6 +739,7 @@ pub enum MetadataKey {
     Player,
     TransposeInstrument,
     MidiProgram,
+    MidiEvent,
     Harmonics,
     Page,
     HeadingFont,
@@ -764,6 +765,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Player => write!(f, "player"),
             MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
             MetadataKey::MidiProgram => write!(f, "midi_program"),
+            MetadataKey::MidiEvent => write!(f, "midi_event"),
             MetadataKey::Harmonics => write!(f, "harmonics"),
             MetadataKey::Page => write!(f, "page"),
             MetadataKey::HeadingFont => write!(f, "heading_font"),
@@ -782,11 +784,30 @@ pub enum MetadataValue {
     String(String),
     Number(f64),
     Harmonics(Vec<f64>),
+    MidiEvent(Fraction, MidiEvent),
     Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
     Pickup(Fraction),
     KeySignature(KeySignature),
     Clef(Clef),
+}
+
+/// A channel message carried with a written part at an exact score position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiEvent {
+    Control(u8, u8),
+    Bend(i16),
+    Program(u8),
+}
+
+impl std::fmt::Display for MidiEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Control(controller, value) => write!(f, "\"cc\", {controller}, {value}"),
+            Self::Bend(value) => write!(f, "\"bend\", {value}"),
+            Self::Program(program) => write!(f, "\"program\", {program}"),
+        }
+    }
 }
 
 impl std::fmt::Display for MetadataValue {
@@ -808,6 +829,7 @@ impl std::fmt::Display for MetadataValue {
             }
             MetadataValue::String(s) => write!(f, "\"{s}\""),
             MetadataValue::Number(n) => write!(f, "{n}"),
+            MetadataValue::MidiEvent(time, event) => write!(f, "({time}, {event})"),
             MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
             MetadataValue::Page(paper, landscape, points) => {
                 let orientation = if *landscape { "landscape" } else { "portrait" };

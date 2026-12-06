@@ -1014,9 +1014,15 @@ carmen --import-midi sketch.mid > sketch.carmen
 carmen --import-midi --grid 16 sketch.mid > sketch-sixteenths.carmen
 ```
 
-Import a Type 0 or Type 1 Standard MIDI File with ticks per beat. Each sounding track and channel becomes an editable part. Import keeps note attacks, key releases, attack velocities, the shared tempo and meter changes, and each part’s opening General MIDI program. Carmen infers chords and voices from overlapping notes. The first command keeps the original tick positions as exact fractions. `--grid 16` rounds attacks and releases to sixteenths and gives every note at least one grid step. Use `--grid 12` for eighth-note triplets or another number from 1 to 128 for that many steps per whole note.
+Import a Type 0 or Type 1 Standard MIDI File with ticks per beat. Each sounding track and channel becomes an editable part. Import keeps note attacks, key releases, attack velocities, sustain and other MIDI controllers, bends, program changes, tempo and meter. Carmen infers chords and voices from overlapping notes. The first command keeps the original tick positions as exact fractions. `--grid 16` rounds attacks and releases to sixteenths and gives every note at least one grid step. Use `--grid 12` for eighth-note triplets or another number from 1 to 128 for that many steps per whole note. Controller, bend and program timings keep their original positions.
 
-In Studio, choose **File → Import MIDI…** and pick **Original Timing** or a grid. Review the result in piano roll or notation and save the draft as `.carmen`. For engraving, choose a grid that matches the shortest notes you want to write. Carmen reports omitted pitch bends, pedal and controller data, and later program changes. Keep the original MIDI for playback automation. Use MusicXML to bring in already engraved notation.
+In Studio, choose **File → Import MIDI…** and pick **Original Timing** or a grid. Review the result in piano roll or notation and save the draft as `.carmen`. For engraving, choose a grid that matches the shortest notes you want to write. Hear the channel automation through Studio’s MIDI output or export to your DAW. Use MusicXML to bring in already engraved notation.
+
+#### Edit MIDI expression
+
+Edit `@midi_event` declarations at the start of a part. Each has a part-relative offset in whole notes, then a message. Use `"cc"` with a controller and value from 0 to 127, `"bend"` with a signed MIDI bend from −8192 to +8191, or `"program"` with a General MIDI program from 1 to 128. For example, `@midi_event (1/8, "cc", 11, 96);` sets expression at an eighth-note offset. Sustain works through CC 64 and written note durations still follow the key releases. [Pedal and Bend](../examples/expressive-midi.carmen)
+
+Carmen applies channel messages before simultaneous note events on export. Keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
 
 ### Exporting Scores
 
