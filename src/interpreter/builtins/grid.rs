@@ -100,7 +100,12 @@ fn arguments(step: usize, previous: &Value, current: &Value) -> [Value; 3] {
     ]
 }
 
-fn call(engine: &mut Interpreter, rule: &Value, args: &[Value], span: Span) -> Result<Value> {
+pub(super) fn call(
+    engine: &mut Interpreter,
+    rule: &Value,
+    args: &[Value],
+    span: Span,
+) -> Result<Value> {
     engine.charge(1 + args.iter().map(Value::clone_work).sum::<usize>(), span)?;
     engine
         .call_function(rule, args, &[], &span)
@@ -338,6 +343,21 @@ fn solve(
     kwargs: &[(String, Value)],
     span: Span,
 ) -> Result<Value> {
+    solve_steps(engine, args, kwargs, None, span)
+}
+
+pub(super) struct PassageStep {
+    pub(super) location: String,
+    pub(super) held: Vec<usize>,
+}
+
+pub(super) fn solve_steps(
+    engine: &mut Interpreter,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+    passage: Option<&[PassageStep]>,
+    span: Span,
+) -> Result<Value> {
     let (grid, rules) = input(args, span)?;
     let mut preferences: Option<&[Value]> = None;
     let mut alternative = None;
@@ -383,6 +403,7 @@ fn solve(
     }]];
     for (index, row) in grid.iter().enumerate() {
         let step = index + 1;
+        let position = passage.map(|steps| &steps[index]);
         decks.push(states(row, step, span)?);
         let previous = rows.last().expect("sentinel or previous step");
         let mut candidates: Vec<Node<GridState>> = Vec::new();
@@ -397,6 +418,18 @@ fn solve(
                 let before = index
                     .checked_sub(1)
                     .map_or(&empty, |previous| &decks[previous][node.value.candidate]);
+                if let Some(position) = position {
+                    let (Value::List(before), Value::List(current)) = (before, value) else {
+                        unreachable!("grid candidates are rows");
+                    };
+                    if position
+                        .held
+                        .iter()
+                        .any(|&lane| before[lane] != current[lane])
+                    {
+                        continue;
+                    }
+                }
                 let args = arguments(step, before, value);
                 for (rule, rejected) in rules.iter().zip(&mut rejected) {
                     if !allows(engine, rule, &args, step, span)? {
@@ -501,7 +534,8 @@ fn solve(
                     .join(", ");
             return Err(invalid(
                 format!(
-                    "Step {step}: no reachable candidate passes the rules. Rejected by {failed}"
+                    "{}: no reachable candidate passes the rules. Rejected by {failed}",
+                    position.map_or_else(|| format!("Step {step}"), |at| at.location.clone())
                 ),
                 span,
             ));

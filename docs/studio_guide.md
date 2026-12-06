@@ -164,6 +164,22 @@ Choose **Imitation and Return** to hear how a rule can connect non-adjacent step
 
 Open **File → Open Example → A Quartet Revision** and choose bar 2. In **Controls**, audition realization `0` for the written quartet and `1` through `4` for different replacements. The tenor opening and alto answer can change while the other notes keep their pitches and timing. In **Function Lab → Current project**, run `original_issues;` to see the named rule each original attack failed. [Apply rules to written parts](language_manual.md#apply-rules-to-written-parts)
 
+#### Revise a passage with a suspension
+
+1. Open **File → Open Example → Suspension Study**. Choose bars 2–4
+   with **Go to Bars…** and listen to the written reading.
+2. Open **Controls → realization** and audition `1`, `2` and `3`.
+   Listen for the alto’s C holding over the bass change in bar 3 and
+   resolving on its second beat. The outer voices and written rhythms
+   stay fixed.
+3. Choose **Apply to Draft** when you want to keep a reading. Save the
+   score, or use **Save Trial Source…** to keep a standalone alternative.
+   Use **Notation** to check the tie across bars 2 and 3.
+
+Open **Function Lab → Current project** and try `positions;` to see
+the attacks, holds and releases that the rules inspect.
+[Passage constraint reference](language_manual.md#revise-independently-timed-voices)
+
 ### From recording to score
 
 In Function Lab, select **Audio spectrum** and choose a WAV. Set a start

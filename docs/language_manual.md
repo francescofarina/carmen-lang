@@ -982,6 +982,95 @@ carmen --set realization=2 --export lilypond Revise.carmen Revised.ly
 
 To revise an imported work, save the output of `--import-musicxml` and bind its score with `let original = score …` as in [the quartet source](../examples/scoped-quartet/Original.carmen). Run `check_grid` on the original rows to see which constraints they fail, then use `solve_grid` with the freedoms you choose. The cited step numbers count the selected attacks, starting at one.
 
+### Revise independently timed voices
+
+Use `score_passage(score, voices, first_bar, last_bar, movement_number=1)`
+to read a written passage with staggered attacks, releases and sustained notes.
+Select players or explicit staff voices as with `score_pitch_grid`. The
+inclusive bar numbers are local to the chosen movement. Each row has
+`[bar, beat, pitches, states]`. Carmen adds a row at each selected barline
+and wherever a selected voice attacks or releases within the passage.
+Beats start at 1 and use the current meter’s denominator.
+
+| State | Meaning |
+| --- | --- |
+| `"attack"` | This voice begins a note at this point. |
+| `"hold"` | A note that began earlier continues at the same pitch. |
+| `"release"` | The note ends here and the voice has no new attack. |
+| `"rest"` | The voice remains silent. |
+
+The `pitches` list follows the requested voice order and uses `~` for
+silence. It describes the written pitches and durations. For example,
+a written staccato note can release earlier in audio than it does in
+this grid.
+
+Use `solve_passage(score, voices, first_bar, last_bar, domains, rules,
+movement_number=1, prefer=[], alternative=1, across=[], prefer_across=[])`
+to return the complete revised score. Give each voice a domain for its
+notes that fit wholly inside the selection.
+
+| Domain | What it allows |
+| --- | --- |
+| `~` | Keep every pitch in that voice as written. |
+| `e4` or `[d4, e4, g4]` | Use a fixed pitch or an explicit palette. |
+| `(g3, c4)` | Use the inclusive chromatic range. |
+| A function taking `(bar, beat, written)` | Return a pitch or list for that attack. Use this to lock a cadence or change a palette by harmony. |
+
+Rule functions still take `(step, previous, current)`. The last two
+arguments are the lists of pitches, with an empty previous list at the
+first step. Use `at(positions, step - 1)` to read the row’s bar, beat
+and attack states from `score_passage`. Charge preferences at an attack
+when you want a cost counted once for each changed note. Scoped rules
+and costs use the same one-based rows. `alternative=2` through `8`
+request ranked realizations where available.
+
+```carmen export
+let reading = score "Two moving lines" {
+    @time_signature 4/4;
+    timeline {
+        part "Bass" { 1/2 [c3, d3]; };
+        part "Upper" { 3/4 e4; 1/4 f4; };
+    };
+};
+def keep_above(step, previous, current) {
+    pi(at(current, 0), at(current, 1), ordered=true) > 0;
+};
+solve_passage(reading, ["Bass", "Upper"], 1, 1, [~, (d4, g4)], [keep_above]);
+```
+
+The upper voice has one pitch from beat 1 through beat 3, even when
+the bass moves. Both voices keep their attacks, releases, durations and
+expression. A note that crosses either end of the selected bars takes
+part in the rules with its original pitch. Joined ties remain intact.
+Select single-note voices and up to 256 time points. If a search is too
+wide, reduce the pitch palettes or the number of bars.
+
+In [Suspension Study](../examples/suspension-study.carmen), the alto
+holds C4 as the bass moves from F to G and then resolves to B3. Lock the
+bass and soprano and compare three realizations of the inner voices.
+
+```sh
+carmen --try solve_passage > Suspension.carmen
+carmen --eval Suspension.carmen 'positions;'
+carmen --set realization=1 --export wav Suspension.carmen First.wav
+carmen --set realization=2 --export wav Suspension.carmen Second.wav
+carmen --set realization=3 --export musicxml Suspension.carmen Third.musicxml
+```
+
+To check a conflict, evaluate the following in the study. The rule asks
+the held C4 to be absent on the first beat of bar 3. Carmen reports
+`Bar 3, beat 1` and `no_suspension`.
+
+```text
+def no_suspension(step, previous, current) {
+    let position = at(positions, step - 1);
+    at(position, 0) != 3 or at(position, 1) != 1 or at(current, 2) != c4;
+};
+solve_passage(reading, voices, 2, 4, domains, [no_suspension]);
+```
+
+[Listen to the four readings](https://www.carmen-lang.org/examples/suspension-study)
+
 ### Composition material and analysis
 
 - `euclidean(pulses, steps, rotation=0)` returns a list of booleans with evenly distributed attacks. Positive rotation moves attacks to the right.

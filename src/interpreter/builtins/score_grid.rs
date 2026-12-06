@@ -1,9 +1,12 @@
-use super::{mark_transformed, sequence::integer, BuiltinFunction, BuiltinRegistry};
+use super::{
+    grid, mark_transformed, sequence::integer, BuiltinFunction, BuiltinRegistry, Implementation,
+};
 use crate::common::fraction::Fraction;
 use crate::core::{EventContent, MusicalEvent, Part, Pitch, Score};
-use crate::errors::{AddSpan, ErrorSource, Result, Span};
-use crate::interpreter::Value;
-use crate::performance::Performance;
+use crate::errors::{AddSpan, CarmenError, ErrorSource, Result, Span};
+use crate::interpreter::{Interpreter, Value};
+use crate::performance::{Performance, PerformanceMovement};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 pub(super) fn register(registry: &mut BuiltinRegistry) {
@@ -17,11 +20,23 @@ pub(super) fn register(registry: &mut BuiltinRegistry) {
         "score, voices, first_bar, last_bar, pitches, movement_number=1",
         "Replace the selected written pitches while preserving the rest of the score.",
     );
+    registry.register(
+        Box::new(ScoreGrid::Passage),
+        "score, voices, first_bar, last_bar, movement_number=1",
+        "Read bar, beat, pitches and attack, hold, release or rest for independently timed voices.",
+    );
+    registry.insert(
+        "solve_passage",
+        "score, voices, first_bar, last_bar, domains, rules, movement_number=1, prefer=[], alternative=1, across=[], prefer_across=[]",
+        "Find new pitches in a written polyphonic passage while preserving rhythms and held notes.",
+        Implementation::Contextual(solve_passage),
+    );
 }
 
 enum ScoreGrid {
     Read,
     Replace,
+    Passage,
 }
 
 impl BuiltinFunction for ScoreGrid {
@@ -29,71 +44,24 @@ impl BuiltinFunction for ScoreGrid {
         match self {
             Self::Read => "score_pitch_grid",
             Self::Replace => "with_score_pitch_grid",
+            Self::Passage => "score_passage",
         }
     }
 
     fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
         let invalid = |message: &str| ErrorSource::Argument(message.into()).with_span(*span);
         let (args, replacement) = match (self, args) {
-            (Self::Read, args) => (args, None),
+            (Self::Read | Self::Passage, args) => (args, None),
             (Self::Replace, [selection @ .., Value::List(rows)]) => (selection, Some(rows)),
             _ => return Err(invalid("Supply a grid of replacement pitches")),
         };
-        let [Value::Score(score), Value::List(voices), Value::Number(first), Value::Number(last)] =
-            args
-        else {
-            return Err(invalid(
-                "Supply a score, a list of voices and first and last bar numbers",
-            ));
-        };
-        let movement = match kwargs {
-            [] => 1,
-            [(name, Value::Number(number))] if name == "movement_number" => {
-                positive(*number, "Movement", *span)?
-            }
-            _ => return Err(invalid("Use one optional movement number")),
-        };
-        let first = positive(*first, "First bar", *span)?;
-        let last = positive(*last, "Last bar", *span)?;
-        if !(1..=16).contains(&voices.len()) {
-            return Err(invalid("Select 1 to 16 distinct voices"));
+        let movement = movement_number(kwargs, *span)?;
+        let passage = matches!(self, Self::Passage);
+        let selection = Selection::new(args, movement, passage, *span)?;
+        if passage {
+            return Ok(selection.read(&selection.moments(*span)?));
         }
-        let selected = score
-            .movement_score(movement)
-            .ok_or_else(|| invalid("The selected movement is absent from the score"))?;
-        let (_, movements) = Performance::from_score_with_movements(&selected)?;
-        let window = movements
-            .first()
-            .ok_or_else(|| invalid("The movement is empty"))?
-            .bar_range(first..=last)
-            .map_err(|error| error.source.with_span(*span))?;
-        let timeline = selected
-            .timelines()
-            .next()
-            .expect("selected movement exists")
-            .0;
-        let mut lanes = Vec::new();
-        for voice in voices {
-            let lane = Lane::select(&timeline.parts, voice, *span)?;
-            if lanes.iter().any(|(other, _)| *other == lane) {
-                return Err(invalid("Select each voice only once"));
-            }
-            let part = &timeline.parts[lane.part];
-            let mut slots = Vec::new();
-            collect(
-                lane.events(part),
-                part.offset,
-                &window,
-                &mut Vec::new(),
-                &mut slots,
-                *span,
-            )?;
-            slots.sort_unstable_by_key(|slot| slot.start);
-            if slots.windows(2).any(|pair| pair[0].end > pair[1].start) {
-                return Err(invalid("A selected voice has overlapping notes"));
-            }
-            lanes.push((lane, slots));
-        }
+        let Selection { score, lanes, .. } = selection;
         let first_lane = &lanes[0].1;
         if !(1..=256).contains(&first_lane.len()) {
             return Err(invalid(
@@ -128,6 +96,391 @@ impl BuiltinFunction for ScoreGrid {
             ))
         }
     }
+}
+
+fn invalid(message: impl Into<String>, span: Span) -> CarmenError {
+    ErrorSource::Argument(message.into()).with_span(span)
+}
+
+fn movement_number(kwargs: &[(String, Value)], span: Span) -> Result<usize> {
+    match kwargs {
+        [] => Ok(1),
+        [(name, Value::Number(number))] if name == "movement_number" => {
+            positive(*number, "Movement", span)
+        }
+        _ => Err(invalid("Use one optional movement_number", span)),
+    }
+}
+
+struct Selection<'a> {
+    score: &'a Score,
+    lanes: Vec<(Lane, Vec<Slot>)>,
+    window: Range<Fraction>,
+    clock: PerformanceMovement,
+}
+
+impl<'a> Selection<'a> {
+    fn new(args: &'a [Value], movement: usize, overlap: bool, span: Span) -> Result<Self> {
+        let [Value::Score(score), Value::List(voices), Value::Number(first), Value::Number(last)] =
+            args
+        else {
+            return Err(invalid(
+                "Supply a score, a list of voices and first and last bar numbers",
+                span,
+            ));
+        };
+        let first = positive(*first, "First bar", span)?;
+        let last = positive(*last, "Last bar", span)?;
+        if !(1..=16).contains(&voices.len()) {
+            return Err(invalid("Select 1 to 16 distinct voices", span));
+        }
+        let selected = score
+            .movement_score(movement)
+            .ok_or_else(|| invalid("The selected movement is absent from the score", span))?;
+        let (_, movements) = Performance::from_score_with_movements(&selected)?;
+        let clock = movements
+            .into_iter()
+            .next()
+            .ok_or_else(|| invalid("The movement is empty", span))?;
+        let window = clock
+            .bar_range(first..=last)
+            .map_err(|error| error.source.with_span(span))?;
+        let timeline = selected.timelines().next().expect("validated movement").0;
+        let mut lanes = Vec::new();
+        for voice in voices {
+            let lane = Lane::select(&timeline.parts, voice, span)?;
+            if lanes.iter().any(|(other, _)| *other == lane) {
+                return Err(invalid("Select each voice only once", span));
+            }
+            let part = &timeline.parts[lane.part];
+            let mut slots = Vec::new();
+            collect(
+                lane.events(part),
+                part.offset,
+                &window,
+                overlap,
+                &mut Vec::new(),
+                &mut slots,
+                span,
+            )?;
+            slots.sort_unstable_by_key(|slot| slot.start);
+            if slots.windows(2).any(|pair| pair[0].end > pair[1].start) {
+                return Err(invalid("A selected voice has overlapping notes", span));
+            }
+            lanes.push((lane, slots));
+        }
+        Ok(Self {
+            score,
+            lanes,
+            window,
+            clock,
+        })
+    }
+
+    fn moments(&self, span: Span) -> Result<Vec<Moment>> {
+        let grid = self.clock.measure_grid()?;
+        let mut times = BTreeSet::from([self.window.start]);
+        times.extend(
+            grid.iter()
+                .map(|bar| bar.start)
+                .filter(|at| self.window.contains(at)),
+        );
+        for (_, slots) in &self.lanes {
+            for slot in slots {
+                times.extend(
+                    [slot.start, slot.end]
+                        .into_iter()
+                        .filter(|at| self.window.contains(at)),
+                );
+            }
+        }
+        if times.len() > 256 {
+            return Err(invalid(
+                "The passage has more than 256 time points. Select fewer bars",
+                span,
+            ));
+        }
+        times
+            .into_iter()
+            .map(|at| {
+                let bar = grid.partition_point(|bar| bar.start <= at);
+                let start = grid[bar - 1].start;
+                let denominator = self
+                    .clock
+                    .meter
+                    .range(..=start)
+                    .next_back()
+                    .map_or(4, |(_, &(_, unit))| unit);
+                let beat = (Fraction::new(1, 1) + (at - start) * Fraction::new(denominator, 1))
+                    .checked(span)?;
+                let cells = self
+                    .lanes
+                    .iter()
+                    .map(|(_, slots)| {
+                        let Some(index) = slots
+                            .partition_point(|slot| slot.start <= at)
+                            .checked_sub(1)
+                        else {
+                            return Cell::Rest;
+                        };
+                        let slot = &slots[index];
+                        if slot.start == at {
+                            Cell::Attack(index)
+                        } else if at < slot.end {
+                            Cell::Hold(index)
+                        } else if at == slot.end {
+                            Cell::Release
+                        } else {
+                            Cell::Rest
+                        }
+                    })
+                    .collect();
+                Ok(Moment { bar, beat, cells })
+            })
+            .collect()
+    }
+
+    fn read(&self, moments: &[Moment]) -> Value {
+        Value::List(
+            moments
+                .iter()
+                .map(|moment| {
+                    Value::List(vec![
+                        Value::Number(moment.bar as f64),
+                        Value::Number(moment.beat.to_f64()),
+                        Value::List(
+                            moment
+                                .cells
+                                .iter()
+                                .zip(&self.lanes)
+                                .map(|(cell, (_, slots))| {
+                                    cell.slot().map_or(Value::Rest, |index| {
+                                        Value::Pitch(slots[index].pitch)
+                                    })
+                                })
+                                .collect(),
+                        ),
+                        Value::List(
+                            moment
+                                .cells
+                                .iter()
+                                .map(|cell| Value::String(cell.name().into()))
+                                .collect(),
+                        ),
+                    ])
+                })
+                .collect(),
+        )
+    }
+}
+
+struct Moment {
+    bar: usize,
+    beat: Fraction,
+    cells: Vec<Cell>,
+}
+
+impl Moment {
+    fn location(&self) -> String {
+        let beat = if self.beat.denominator == 1 {
+            self.beat.numerator.to_string()
+        } else {
+            self.beat.to_string()
+        };
+        format!("Bar {}, beat {beat}", self.bar)
+    }
+}
+
+enum Cell {
+    Attack(usize),
+    Hold(usize),
+    Release,
+    Rest,
+}
+
+impl Cell {
+    fn slot(&self) -> Option<usize> {
+        match self {
+            Self::Attack(index) | Self::Hold(index) => Some(*index),
+            Self::Release | Self::Rest => None,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Attack(_) => "attack",
+            Self::Hold(_) => "hold",
+            Self::Release => "release",
+            Self::Rest => "rest",
+        }
+    }
+}
+
+enum Domain<'a> {
+    Written,
+    Fixed(Pitch),
+    Choices(&'a [Value]),
+    Range(Pitch, Pitch),
+    Function(&'a Value),
+}
+
+impl<'a> Domain<'a> {
+    fn new(value: &'a Value, span: Span) -> Result<Self> {
+        match value {
+            Value::Rest => Ok(Self::Written),
+            Value::Pitch(pitch) => Ok(Self::Fixed(*pitch)),
+            Value::List(choices) if pitch_choices(choices) => Ok(Self::Choices(choices)),
+            Value::Chord(chord) => match chord.pitches.as_slice() {
+                [low, high] if low.cents() == 0 && high.cents() == 0 &&
+                    (0..=127).contains(&low.sounding_semitone()) &&
+                    (low.sounding_semitone()..=127).contains(&high.sounding_semitone()) =>
+                    Ok(Self::Range(*low, *high)),
+                _ => Err(invalid("Use an increasing chromatic pitch range (low, high) within MIDI 0–127", span)),
+            },
+            Value::Function { params, .. } if params.len() == 3 => Ok(Self::Function(value)),
+            _ => Err(invalid(
+                "Give each voice ~, a pitch, a pitch list, a range (low, high), or a function taking (bar, beat, written)",
+                span,
+            )),
+        }
+    }
+
+    fn choices(
+        &self,
+        engine: &mut Interpreter,
+        moment: &Moment,
+        written: Pitch,
+        span: Span,
+    ) -> Result<Value> {
+        match self {
+            Self::Written => Ok(Value::Pitch(written)),
+            Self::Fixed(pitch) => Ok(Value::Pitch(*pitch)),
+            Self::Choices(choices) => Ok(Value::List(choices.to_vec())),
+            Self::Range(low, high) => Ok(Value::List(
+                (low.to_midi()..=high.to_midi())
+                    .map(|midi| {
+                        let pitch = Pitch::from_midi(midi);
+                        Value::Pitch(if pitch == written {
+                            written
+                        } else if pitch == *low {
+                            *low
+                        } else if pitch == *high {
+                            *high
+                        } else {
+                            pitch
+                        })
+                    })
+                    .collect(),
+            )),
+            Self::Function(function) => {
+                let result = grid::call(
+                    engine,
+                    function,
+                    &[
+                        Value::Number(moment.bar as f64),
+                        Value::Number(moment.beat.to_f64()),
+                        Value::Pitch(written),
+                    ],
+                    span,
+                )?;
+                match &result {
+                    Value::Pitch(_) => Ok(result),
+                    Value::List(choices) if pitch_choices(choices) => Ok(result),
+                    _ => Err(invalid(format!("{}: the pitch domain function must return a pitch or a nonempty pitch list", moment.location()), span)),
+                }
+            }
+        }
+    }
+}
+
+fn pitch_choices(choices: &[Value]) -> bool {
+    (1..=256).contains(&choices.len())
+        && choices
+            .iter()
+            .all(|choice| matches!(choice, Value::Pitch(_)))
+}
+
+fn solve_passage(
+    engine: &mut Interpreter,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+    span: Span,
+) -> Result<Value> {
+    let [selection @ .., Value::List(domains), rules @ Value::List(_)] = args else {
+        return Err(invalid(
+            "Supply a score passage, voice domains and a list of rules",
+            span,
+        ));
+    };
+    let (movement_options, options): (Vec<_>, Vec<_>) = kwargs
+        .iter()
+        .cloned()
+        .partition(|(key, _)| key == "movement_number");
+    let movement = movement_number(&movement_options, span)?;
+    let selection = Selection::new(selection, movement, true, span)?;
+    if domains.len() != selection.lanes.len() {
+        return Err(invalid("Supply one pitch domain per selected voice", span));
+    }
+    let domains = domains
+        .iter()
+        .map(|value| Domain::new(value, span))
+        .collect::<Result<Vec<_>>>()?;
+    let moments = selection.moments(span)?;
+    let mut pitches: Vec<Vec<_>> = selection
+        .lanes
+        .iter()
+        .map(|(_, slots)| slots.iter().map(|slot| Value::Pitch(slot.pitch)).collect())
+        .collect();
+    let mut rows = Vec::new();
+    let mut steps = Vec::new();
+    for (index, moment) in moments.iter().enumerate() {
+        let mut row = Vec::new();
+        let mut held = Vec::new();
+        for (lane, cell) in moment.cells.iter().enumerate() {
+            if let Cell::Attack(note) = cell {
+                let slot = &selection.lanes[lane].1[*note];
+                if slot.end <= selection.window.end {
+                    pitches[lane][*note] =
+                        domains[lane].choices(engine, moment, slot.pitch, span)?;
+                }
+            }
+            if index > 0 && matches!(cell, Cell::Hold(_)) {
+                held.push(lane);
+            }
+            row.push(
+                cell.slot()
+                    .map_or(Value::Rest, |note| pitches[lane][note].clone()),
+            );
+        }
+        steps.push(grid::PassageStep {
+            location: moment.location(),
+            held,
+        });
+        rows.push(Value::List(row));
+    }
+    let Value::List(solution) = grid::solve_steps(
+        engine,
+        &[Value::List(rows), rules.clone()],
+        &options,
+        Some(&steps),
+        span,
+    )?
+    else {
+        unreachable!("grid solver returns a row for every moment");
+    };
+    let mut score = selection.score.clone();
+    let parts = movement_parts(&mut score, movement);
+    for (moment, row) in moments.iter().zip(solution) {
+        let Value::List(row) = row else {
+            unreachable!("grid solver returns lists of pitches and rests");
+        };
+        for ((cell, pitch), (lane, slots)) in moment.cells.iter().zip(row).zip(&selection.lanes) {
+            if let (Cell::Attack(note), Value::Pitch(pitch)) = (cell, pitch) {
+                set_pitch(parts, lane, &slots[*note], pitch, span)?;
+            }
+        }
+    }
+    Ok(Value::Score(score))
 }
 
 fn positive(value: f64, label: &str, span: Span) -> Result<usize> {
@@ -233,6 +586,7 @@ fn collect(
     events: &[MusicalEvent],
     base: Fraction,
     window: &Range<Fraction>,
+    overlap: bool,
     path: &mut Vec<usize>,
     slots: &mut Vec<Slot>,
     span: Span,
@@ -240,13 +594,15 @@ fn collect(
     for (index, event) in events.iter().enumerate() {
         let start = (base + event.offset).checked(span)?;
         path.push(index);
+        let end = (start + event.duration.fraction).checked(span)?;
+        let included =
+            window.contains(&start) || (overlap && start < window.start && end > window.start);
         match &event.content {
             EventContent::Sequence(children) => {
-                collect(children, start, window, path, slots, span)?
+                collect(children, start, window, overlap, path, slots, span)?
             }
-            EventContent::Note(pitch) if window.contains(&start) => {
-                let end = (start + event.duration.fraction).checked(span)?;
-                if end > window.end {
+            EventContent::Note(pitch) if included => {
+                if !overlap && end > window.end {
                     return Err(ErrorSource::Argument(
                         "The selected passage ends inside a note".into(),
                     )
@@ -259,7 +615,7 @@ fn collect(
                     path: path.clone(),
                 });
             }
-            EventContent::Chord(_) if window.contains(&start) => {
+            EventContent::Chord(_) if included => {
                 return Err(ErrorSource::Argument(
                     "Select single-note voices to make a pitch grid".into(),
                 )
@@ -289,17 +645,7 @@ fn replace(
         return Err(invalid());
     }
     let mut result = score.clone();
-    let timeline = result
-        .timeline
-        .iter_mut()
-        .chain(
-            result
-                .movements
-                .iter_mut()
-                .map(|movement| &mut movement.timeline),
-        )
-        .nth(movement - 1)
-        .expect("validated movement");
+    let parts = movement_parts(&mut result, movement);
     for (row, value) in rows.iter().enumerate() {
         let Value::List(pitches) = value else {
             return Err(invalid());
@@ -311,19 +657,35 @@ fn replace(
             let Value::Pitch(new) = new else {
                 return Err(invalid());
             };
-            let slot = &slots[row];
-            if new.written() != slot.pitch.written() || new.cents() != slot.pitch.cents() {
-                let event = event_at(lane.events_mut(&mut timeline.parts[lane.part]), &slot.path)
-                    .ok_or_else(|| {
-                    ErrorSource::Argument("The written note could not be replaced".into())
-                        .with_span(span)
-                })?;
-                event.content = EventContent::Note(*new);
-                mark_transformed(&mut event.source, span);
-            }
+            set_pitch(parts, lane, &slots[row], *new, span)?;
         }
     }
     Ok(Value::Score(result))
+}
+
+fn movement_parts(score: &mut Score, movement: usize) -> &mut [Part] {
+    &mut score
+        .timeline
+        .iter_mut()
+        .chain(
+            score
+                .movements
+                .iter_mut()
+                .map(|movement| &mut movement.timeline),
+        )
+        .nth(movement - 1)
+        .expect("validated movement")
+        .parts
+}
+
+fn set_pitch(parts: &mut [Part], lane: &Lane, slot: &Slot, pitch: Pitch, span: Span) -> Result<()> {
+    if pitch.written() != slot.pitch.written() || pitch.cents() != slot.pitch.cents() {
+        let event = event_at(lane.events_mut(&mut parts[lane.part]), &slot.path)
+            .ok_or_else(|| invalid("The written note could not be replaced", span))?;
+        event.content = EventContent::Note(pitch);
+        mark_transformed(&mut event.source, span);
+    }
+    Ok(())
 }
 
 fn event_at<'a>(events: &'a mut [MusicalEvent], path: &[usize]) -> Option<&'a mut MusicalEvent> {
