@@ -890,3 +890,56 @@ fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn synth_changes_partial_strength_and_preserves_audio_alignment() {
+    use carmen_lang::audio::{AudioRender, SAMPLE_RATE};
+    let source = include_str!("../../examples/harmonic-envelope.carmen");
+    let render = |filtered| {
+        let Value::Score(score) =
+            run_with_controls(source, &BTreeMap::from([("filtered".into(), filtered)])).unwrap()
+        else {
+            panic!("Expected the instrument study")
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        let length = performance.length.to_f64();
+        let render = AudioRender::new(&score, &performance, 0.0..length, |_| true).unwrap();
+        (performance, render)
+    };
+    let (dry_score, dry) = render(0);
+    let (wet_score, wet) = render(1);
+    assert_eq!(dry.frame_count(), wet.frame_count());
+    assert_eq!(dry.frame_count(), SAMPLE_RATE as usize * 4);
+    assert_eq!(
+        dry_score.tracks[0].notes[0].start,
+        wet_score.tracks[0].notes[0].start
+    );
+    assert_eq!(
+        dry_score.tracks[0].notes[0].pitch,
+        wet_score.tracks[0].notes[0].pitch
+    );
+    let second_partial = |render: &AudioRender, start| {
+        let mut left = vec![0.0; 4410];
+        let mut right = vec![0.0; left.len()];
+        assert_eq!(render.fill(start, &mut left, &mut right), left.len());
+        let phase_step = 880.0 * std::f64::consts::TAU / f64::from(SAMPLE_RATE);
+        left.iter()
+            .enumerate()
+            .map(|(index, sample)| f64::from(*sample) * ((start + index) as f64 * phase_step).sin())
+            .sum::<f64>()
+            .abs()
+    };
+    let early = second_partial(&dry, 6_615);
+    let late = second_partial(&dry, 66_150);
+    assert!(
+        late > early * 2.0,
+        "The drafted harmonic target did not increase the second partial"
+    );
+    assert!(
+        second_partial(&wet, 66_150) < late * 0.5,
+        "The cutoff did not attenuate the late second partial"
+    );
+
+    assert!(run("score { timeline { part { @synth (0, 2, 2, 0, [], 0); 1/4 a4; }; }; };").is_err());
+    assert!(run("score { @synth (0, 2, 1, 0, [], 0); };").is_err());
+}

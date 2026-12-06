@@ -2,7 +2,7 @@
   "name": "carmen",
   "displayName": "Carmen",
   "description": "Compose in Carmen with score-aware syntax, completion, hover help and diagnostics.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "francescofarina",
   "license": "MIT OR Apache-2.0",
   "repository": {

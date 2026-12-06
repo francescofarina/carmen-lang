@@ -134,6 +134,8 @@ The lower **Export** group uses the displayed audition. **MIDI · Selected Passa
 
 Parts can set `@midi_program` to choose a General MIDI program in exports and a matching synthesized instrument family in Studio. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics in Studio playback and WAV exports. Choose **Audition output** in the transport to play the current range and mix through a connected MIDI destination. Studio uses the receiving instrument’s sound for MIDI.
 
+Open **File → Open Example → Harmonic Envelope** to audition an instrument with an envelope and a changing harmonic balance. Try `filtered` at 0 and 1 in **Controls** to hear the cutoff alter the timbre over the same passage. Export each take as WAV to compare them on the same clock. [Programmable synthesis](language_manual.md#programmable-synthesis)
+
 While the draft is playing, choose **Queue Draft at Next Bar** in the transport’s scheduling menu to evaluate a revision and apply it at the next available shared barline. The transport shows the queued bar and lets you cancel it. A later source change invalidates a queued evaluation. Playback switches when the transport reaches the boundary.
 
 When a movement declares `@cue`, open **Picture Reference** from its timecode menu. Set **File starts at** if the video’s first frame uses a nonzero timecode. **Play Score** follows the score clock, including tempo changes. The cue’s ID and revision name its delivery. MIDI carries the cue offset. The Broadcast WAV reference and stems carry the same placement sample as the manifest, which also gives the timecode for manual placement.
