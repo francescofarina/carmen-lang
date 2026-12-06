@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/francescofarina/carmen-lang/compare/v0.7.0...v0.8.0) - 2026-12-06
+
+### Added
+
+- render programmable synthesis from Carmen scores ([#59](https://github.com/francescofarina/carmen-lang/pull/59))
+- add weighted choices, rhythm sieves, and symbol rewrites ([#58](https://github.com/francescofarina/carmen-lang/pull/58))
+- preserve channel expression in editable MIDI imports ([#57](https://github.com/francescofarina/carmen-lang/pull/57))
+- audition musical expressions in editor projects ([#56](https://github.com/francescofarina/carmen-lang/pull/56))
+- revise selected score voices with constraint grids ([#55](https://github.com/francescofarina/carmen-lang/pull/55))
+- import Scala scales and engrave arbitrary cent offsets ([#54](https://github.com/francescofarina/carmen-lang/pull/54))
+
+### Other
+
+- Compose with measured spectral partial tracks ([#52](https://github.com/francescofarina/carmen-lang/pull/52))
+
 ## [0.7.0](https://github.com/francescofarina/carmen-lang/compare/v0.6.0...v0.7.0) - 2026-12-06
 
 ### Added
