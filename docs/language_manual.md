@@ -150,7 +150,7 @@ settings such as tempo and clef follow the [context hierarchy](#score-context-hi
 - **Pitch Class:** a group of pitches with the same or enharmonic name, regardless of octave. Can be specified using the note name without octave (e.g., `c`, `d#`, `eb`) or using the integer representation (0-11).
 
 - **Pitch-class set**. An unordered collection of distinct pitch classes,
-  such as `{0, 1, 4}`. [Open Music Theory, Pitch and Pitch Class](https://viva.pressbooks.pub/openmusictheory/chapter/pitch-and-pitch-class/)
+  such as `{0, 1, 4}`. [Open Music Theory, Pitch and Pitch Class](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/08%3A_20th-_and_21st-Century_Techniques/8.02%3A_Pitch_and_Pitch_Class)
 
 - **Chord:** A collection of pitches played simultaneously, represented as a tuple of pitches, e.g. `(c4, e4, g4)` for a C major chord.
 
@@ -226,7 +226,7 @@ Write tuplets with exact whole-note fractions. Three `1/12` notes fit
 one quarter-note beat because `3 × 1/12 = 1/4`. Two `1/24`
 notes fit in one of those triplet slots. In compound meter, the felt
 beat can differ from the quarter-note unit used by Carmen’s tempo clock.
-[Open Music Theory, Other Rhythmic Essentials](https://viva.pressbooks.pub/openmusictheorycopy/chapter/other-rhythmic-essentials/)
+[Open Music Theory, Other Rhythmic Essentials](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/01%3A_Fundamentals/1.11%3A_Other_Rhythmic_Essentials)
 
 ```carmen
 1/12 [c3, d, e]; // Three eighth-note triplets in one quarter-note beat
@@ -611,7 +611,7 @@ minute. For a passage starting at the second quarter note and ending
 just before the fourth, use Studio range **2** to **4** or CLI clip
 coordinates `1/4 3/4`. A tempo change alters the elapsed seconds and
 leaves these written positions intact.
-[Open Music Theory, Compound Meter and Time Signatures](https://viva.pressbooks.pub/openmusictheory/chapter/compound-meters-and-time-signatures/)
+[Open Music Theory, Compound Meter and Time Signatures](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/01%3A_Fundamentals/1.10%3A_Compound_Meter_and_Time_Signatures)
 
 ## Programming Constructs
 
@@ -892,7 +892,7 @@ score "Contrary cadence" {
 Review direct fifths and octaves, repeated intervals and melodic contour
 separately when following a first-species method. The built-in solver
 enforces its stated rules and leaves those choices to the composer.
-[Open Music Theory, First-Species Counterpoint](https://viva.pressbooks.pub/openmusictheory/chapter/first-species-counterpoint/)
+[Open Music Theory, First-Species Counterpoint](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_1e_%28Wharton_and_Shaffer_Eds%29/02%3A_Voice-Leading_and_Model_Composition/2.03%3A_Strict_Two-Voice_Composition_-_Composing_a_First-Species_Counterpoint)
 
 ### Four-part harmony
 
@@ -915,7 +915,7 @@ establish the cadence. Check leading-tone resolution and doubling by ear
 and in the score. A solution with the smallest total motion can still
 give an undesirable melodic line in one voice. Use a grid rule when you
 want a resolution enforced at a specific step.
-[Guide to SATB Part-Writing](https://milnepublishing.geneseo.edu/fundamentals-function-form-workbook/front-matter/guide-to-satb-part-writing/)
+[Multimodal Musicianship, SATB Part Writing](https://pressbooks.macalester.digital/multimodalmusicianship/chapter/satb-part-writing/)
 
 ### Composer-defined rules
 
@@ -1007,7 +1007,7 @@ let first_row = at(matrix, 0);
 Split the row into three four-note phrases and use a different register
 for each. Compare the sound of those changes while keeping the classes
 and their order fixed.
-[Open Music Theory, Basics of Twelve-Tone Theory](https://viva.pressbooks.pub/openmusictheory/chapter/basics-of-twelve-tone-theory/)
+[Open Music Theory, Basics of Twelve-Tone Theory](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/09%3A_Twelve-Tone_Music/9.01%3A_Basics_of_Twelve-Tone_Theory)
 
 Try [Recurrence Study](../examples/recurrence-study.carmen) with `carmen --try recurrence` or in Studio’s Function Lab. A sieve places the flute attacks, a symbolic rewrite sets their register, and seeded weights select the pitches. Change the seed to hear different pitches over the same rhythm and cello line.
 
@@ -1038,7 +1038,7 @@ One cent is a hundredth of an equal-tempered semitone. A frequency
 ratio `r` spans `1200 × log₂(r)` cents. A 5:4 major third is about
 386 cents, so it sounds about 14 cents below the equal-tempered third.
 Play both thirds over the same root and listen for how the beating changes.
-[Huygens-Fokker, Scales and Temperaments](https://ww.huygens-fokker.org/microtonality/scales.html)
+[Huygens-Fokker, Scales and Temperaments](https://www.huygens-fokker.org/microtonality/scales.html)
 
 ```carmen
 let just_scale = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];
@@ -1083,7 +1083,7 @@ In textbook exercises, normal order usually retains the original pitch
 classes. Carmen’s `normal_form` also transposes that arrangement to zero.
 An interval-class vector tells you which intervals are present and how
 often. Use prime form to test transposition and inversion equivalence.
-[Open Music Theory, Set Class and Prime Form](https://viva.pressbooks.pub/openmusictheory/chapter/set-class-and-prime-form/)
+[Open Music Theory, Set Class and Prime Form](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/08%3A_20th-_and_21st-Century_Techniques/8.05%3A_Set_Class_and_Prime_Form)
 
 ```carmen
 normal_form({5, 8, 9, 1}); // {0, 3, 4, 8}
