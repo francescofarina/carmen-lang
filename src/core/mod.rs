@@ -741,6 +741,7 @@ pub enum MetadataKey {
     MidiProgram,
     Harmonics,
     Page,
+    HeadingFont,
     Cue,
     ReplacePitch,
 }
@@ -765,6 +766,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::MidiProgram => write!(f, "midi_program"),
             MetadataKey::Harmonics => write!(f, "harmonics"),
             MetadataKey::Page => write!(f, "page"),
+            MetadataKey::HeadingFont => write!(f, "heading_font"),
             MetadataKey::Cue => write!(f, "cue"),
             MetadataKey::ReplacePitch => write!(f, "replace_pitch"),
         }
@@ -1478,12 +1480,15 @@ impl Score {
                 pad(&mut voice.events)?;
             }
         }
-        let page = part
-            .context_changes
-            .iter()
-            .rev()
-            .find(|change| change.key == MetadataKey::Page)
-            .cloned();
+        for key in [MetadataKey::Page, MetadataKey::HeadingFont] {
+            score.context_changes.extend(
+                part.context_changes
+                    .iter()
+                    .rev()
+                    .find(|change| change.key == key)
+                    .cloned(),
+            );
+        }
         timeline.parts = vec![part];
         timeline
             .context_changes
@@ -1516,7 +1521,6 @@ impl Score {
                     value: MetadataValue::String(label),
                 })
             }));
-        score.context_changes.extend(page);
         Ok(score)
     }
 

@@ -1402,6 +1402,83 @@ fn print_layouts_override_only_the_selected_player_and_preserve_exchange() {
 }
 
 #[test]
+fn print_headings_use_the_score_font_and_player_overrides() {
+    let source = r#"
+        score "Fractures & returns" {
+            @composer "Carmen";
+            @heading_font "Space Grotesk";
+            @page ("a4", "portrait", 16);
+            movement "Étude II" { timeline {
+                part "Flute" { 1/1 tune(d4, 25); };
+                part "Viola" { @heading_font "Times New Roman"; 1/1 a3; };
+                part "Cello" { @heading_font "default"; 1/1 a2; };
+            }; };
+        };
+    "#;
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected a score");
+    };
+    let engrave = |score: &carmen_lang::core::Score, fallback: Option<&str>| {
+        let mut output = Vec::new();
+        LilyPondExporter {}
+            .export_with_heading_font(score, &mut output, fallback)
+            .unwrap();
+        String::from_utf8(output).unwrap()
+    };
+    let full = engrave(&score, Some("Another font"));
+    assert!(full.contains(
+        r#"title = \markup \override #'(font-name . "Space Grotesk, Bold") "Fractures & returns""#
+    ));
+    assert!(
+        full.contains(r#"piece = \markup \override #'(font-name . "Space Grotesk,") "Étude II""#)
+    );
+    assert!(full.contains(r#"composer = "Carmen""#));
+    assert!(full.contains("set-global-staff-size 16"));
+    assert!(full.contains("independent eighth-tone pitch bends"));
+    assert!(!full.contains("Another font") && !full.contains("Times New Roman"));
+    let inherited = engrave(&score.player_part(1, 1).unwrap(), None);
+    assert!(inherited.contains("Space Grotesk, Bold"));
+    let override_notation = engrave(&score.player_part(1, 2).unwrap(), None);
+    assert!(override_notation.contains("Times New Roman, Bold"));
+    let default = engrave(&score.player_part(1, 3).unwrap(), Some("Another font"));
+    assert!(default.contains(r#"title = "Fractures & returns""#));
+    assert!(!default.contains("font-name ."));
+
+    let plain = source
+        .lines()
+        .map(|line| {
+            line.split_once("@heading_font")
+                .map_or(line.to_owned(), |(before, rest)| {
+                    format!("{before}{}", rest.split_once(';').unwrap().1)
+                })
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Value::Score(plain) = run(&plain).unwrap() else {
+        panic!("Expected a score");
+    };
+    assert!(engrave(&plain, Some("Space Grotesk")).contains("Space Grotesk, Bold"));
+    for exporter in [&MidiExporter as &dyn Exporter, &MusicXmlExporter] {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        exporter.export(&plain, &mut before).unwrap();
+        exporter.export(&score, &mut after).unwrap();
+        assert_eq!(before, after);
+    }
+
+    for invalid in [
+        r#"score { @heading_font " "; };"#,
+        r#"score { @heading_font "One, Two"; };"#,
+        r#"score { @heading_font 12; };"#,
+        r#"score { timeline { @heading_font "Space Grotesk"; }; };"#,
+        r#"score { movement { @heading_font "Space Grotesk"; }; };"#,
+        r#"score { timeline { part { 1/4 c4; @heading_font "Space Grotesk"; }; }; };"#,
+    ] {
+        assert!(run(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn movement_navigation_uses_local_measures_and_preserves_the_selected_context() {
     let Value::Score(score) = run(r#"
         score "Long form" { @composer "Ensemble"; @tempo 96;

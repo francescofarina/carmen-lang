@@ -53,6 +53,18 @@ fn quoted_text(text: &str) -> String {
         .replace('\n', "\\n")
 }
 
+fn heading(text: &str, font: Option<&str>, bold: bool) -> String {
+    let text = quoted_text(text);
+    match font {
+        Some(family) => {
+            let family = quoted_text(family);
+            let weight = if bold { " Bold" } else { "" };
+            format!(r#"\markup \override #'(font-name . "{family},{weight}") "{text}""#)
+        }
+        None => format!(r#""{text}""#),
+    }
+}
+
 fn note_name(letter: char, accidentals: i8) -> String {
     let sign = if accidentals < 0 { "es" } else { "is" };
     format!(
@@ -176,15 +188,7 @@ pub struct LilyPondExporter {}
 
 impl Exporter for LilyPondExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
-        score
-            .total_duration()
-            .checked(Span::single(Position::start()))?;
-        let formatted_score = self.format_score(score)?;
-        writer.write_all(formatted_score.as_bytes()).map_err(|e| {
-            ErrorSource::Runtime(format!("Failed to write to output: {e}"))
-                .with_span(Span::single(Position::start()))
-        })?;
-        Ok(())
+        self.export_with_heading_font(score, writer, None)
     }
 
     fn file_extension(&self) -> &'static str {
@@ -197,6 +201,29 @@ impl Exporter for LilyPondExporter {
 }
 
 impl LilyPondExporter {
+    /// Export notation with an optional heading family for scores without a font declaration.
+    ///
+    /// An explicit `@heading_font` in the score takes precedence. Pass `None` to use LilyPond's
+    /// default headings when the score leaves them unspecified.
+    /// # Errors
+    /// Returns an error if the score cannot be engraved or the writer fails.
+    pub fn export_with_heading_font(
+        &self,
+        score: &Score,
+        writer: &mut dyn Write,
+        fallback: Option<&str>,
+    ) -> Result<()> {
+        score
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
+        let formatted_score = self.format_score(score, fallback)?;
+        writer.write_all(formatted_score.as_bytes()).map_err(|e| {
+            ErrorSource::Runtime(format!("Failed to write to output: {e}"))
+                .with_span(Span::single(Position::start()))
+        })?;
+        Ok(())
+    }
+
     /// Format a complete musical score as a LilyPond file.
     ///
     /// This is the main formatting method that converts a Carmen score into a complete
@@ -209,7 +236,7 @@ impl LilyPondExporter {
     /// # Returns
     ///
     /// A formatted LilyPond file as a string, or an error if formatting fails
-    fn format_score(&self, score: &Score) -> Result<String> {
+    fn format_score(&self, score: &Score, fallback: Option<&str>) -> Result<String> {
         let mut output = String::new();
 
         // LilyPond version declaration
@@ -250,6 +277,17 @@ impl LilyPondExporter {
             writeln!(output, "#(set-global-staff-size {points})\n").unwrap();
         }
 
+        let heading_font = score
+            .context_changes
+            .iter()
+            .rev()
+            .find_map(|change| match (&change.key, &change.value) {
+                (MetadataKey::HeadingFont, MetadataValue::String(family)) => Some(family.as_str()),
+                _ => None,
+            })
+            .or(fallback)
+            .filter(|family| !family.eq_ignore_ascii_case("default"));
+
         // Header section with metadata
         output.push_str("\\header {\n");
         let title = score
@@ -263,7 +301,7 @@ impl LilyPondExporter {
             })
             .or(score.name.as_deref());
         if let Some(title) = title {
-            output.push_str(&format!("  title = \"{}\"\n", quoted_text(title)));
+            writeln!(output, "  title = {}", heading(title, heading_font, true)).unwrap();
         }
         if let Some(composer) = score
             .context_changes
@@ -277,7 +315,13 @@ impl LilyPondExporter {
         output.push_str("}\n\n");
 
         if score.timelines().next().is_none() {
-            output.push_str(&self.format_score_block(None, &score.context_changes, None, true)?);
+            output.push_str(&self.format_score_block(
+                None,
+                &score.context_changes,
+                None,
+                heading_font,
+                true,
+            )?);
         }
         for (timeline, movement) in score.timelines() {
             let mut context = score.context_changes.clone();
@@ -288,6 +332,7 @@ impl LilyPondExporter {
                 Some(timeline),
                 &context,
                 movement.and_then(|m| m.name.as_deref()),
+                heading_font,
                 !eighth_tones,
             )?);
         }
@@ -300,6 +345,7 @@ impl LilyPondExporter {
         timeline: Option<&Timeline>,
         context: &[ContextChange],
         name: Option<&str>,
+        heading_font: Option<&str>,
         midi: bool,
     ) -> Result<String> {
         let mut output = String::from("\\score {\n");
@@ -307,8 +353,12 @@ impl LilyPondExporter {
             output.push_str(&self.format_timeline(timeline, context, 1)?);
         }
         if let Some(name) = name {
-            let name = quoted_text(name);
-            output.push_str(&format!("  \\header {{ piece = \"{name}\" }}\n"));
+            writeln!(
+                output,
+                "  \\header {{ piece = {} }}",
+                heading(name, heading_font, false)
+            )
+            .unwrap();
         }
 
         output.push_str("  \\layout { }\n");
