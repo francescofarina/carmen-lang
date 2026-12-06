@@ -2011,6 +2011,12 @@ fn musicxml_graces_hairpin_and_repeat_round_trip_and_play() {
     ] {
         assert!(lilypond.contains(token), "Missing {token}");
     }
+    let dotted = xml.replacen("<type>eighth</type>", "<type>128th</type><dot/>", 1);
+    let dotted = import_musicxml(&dotted).unwrap();
+    assert!(dotted.warnings.is_empty());
+    assert!(dotted.source.contains("1/128. d4"));
+    assert!(matches!(run(&dotted.source).unwrap(), Value::Score(_)));
+
     let complex = xml.replace(
         "<repeat direction=\"backward\"",
         "<ending number=\"1\" type=\"stop\"/><repeat direction=\"backward\"",

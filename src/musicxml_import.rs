@@ -39,7 +39,7 @@ struct Event {
     ties: Vec<Tie>,
     markings: Vec<String>,
     measure: usize,
-    graces: Vec<(Time, String, bool)>,
+    graces: Vec<(String, String, bool)>,
 }
 
 struct DirectionDynamic<'a> {
@@ -346,7 +346,7 @@ fn read_part(
                                 (chord, child(element, "pitch"), power, dots)
                             {
                                 graces.entry((staff, voice)).or_default().push((
-                                    Time::new(1, 1 << power).with_dots(dots as u32),
+                                    format!("1/{}{}", 1 << power, ".".repeat(dots)),
                                     read_pitch(pitch)?,
                                     grace.attribute("slash") == Some("yes"),
                                 ));
@@ -543,7 +543,7 @@ fn read_part(
     if repeat_start.is_some() {
         warn(warnings, "Repeat start without an end omitted", name);
     }
-    wedge_marks.sort_by_key(|(at, ..)| *at);
+    wedge_marks.sort_by_key(|(at, _, _, kind, _)| (*at, *kind != Some("stop")));
     let mut open = BTreeMap::new();
     let mut ends = BTreeMap::new();
     for (at, staff, number, kind, location) in wedge_marks {
@@ -1043,10 +1043,8 @@ fn write_staff(
                 event_line(&mut lane, limited(event.end - event.start)?, &body)?;
                 if let Some(line) = lane.last_mut() {
                     for (length, pitch, slashed) in &event.graces {
-                        *line = format!(
-                            "with_grace({line}, {}/{} {pitch}, slashed = {slashed})",
-                            length.numerator, length.denominator
-                        );
+                        *line =
+                            format!("with_grace({line}, {length} {pitch}, slashed = {slashed})");
                     }
                 }
 
