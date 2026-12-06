@@ -82,6 +82,8 @@ Choose **Help → Function Lab…** to try a built-in on editable source. Run af
 
 Choose **Between Semitones** in Function Lab to hear an eighth-tone flute and viola duet. Use **Show Notation** to see `+25¢` or `−25¢` beside the nearest semitone accidental. The same signs appear in a player’s PDF. [Microtonal pitch reference](language_manual.md#microtonal-pitches)
 
+Open the entry file of a [Scala tuning project](language_manual.md#scala-scales-and-reference-frequencies) and use **Analysis → Pitch Tuning** to compare parts that use different scales or reference frequencies. Notation and PDF use signed cent labels for offsets outside the quarter-tone grid.
+
 Select **harmonize** in Function Lab to try the eight-bar Harmony Study. Edit the default `solution` control to hear a different inner-voice realization, or change a fixed pitch or voice range and run the example again. See the [four-part harmony reference](language_manual.md#four-part-harmony) for the rules and diagnostics.
 
 Choose **Current project** in Function Lab to try expressions with the score’s functions and unsaved includes. Use **Run in Project** to see a returned value or audition a musical result. **Pin as A**, edit the expression, and run again to compare the two results on the same passage. **Append to Score** makes one undoable edit after a successful full experiment. Open the entry file before applying. Try the **solve_grid** study for a 16-bar quartet revision using [composer-defined rules](language_manual.md#composer-defined-rules).

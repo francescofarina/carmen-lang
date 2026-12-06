@@ -43,6 +43,7 @@ use crate::core::{
 };
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use context::{staff_commands, MeterMap, TempoMap};
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -73,13 +74,26 @@ fn note_name(letter: char, accidentals: i8) -> String {
     )
 }
 
-fn has_eighth_tone(event: &MusicalEvent) -> bool {
-    let eighth_tone = |pitch: &Pitch| pitch.cents().rem_euclid(50) == 25;
+fn cent_alteration(pitch: &Pitch) -> i16 {
+    i16::from(pitch.written().1) * 100 + pitch.cents()
+}
+
+fn collect_cent_alterations(event: &MusicalEvent, alterations: &mut BTreeSet<i16>) {
+    let mut collect = |pitch: &Pitch| {
+        let cents = cent_alteration(pitch);
+        if cents % 50 != 0 {
+            alterations.insert(cents);
+        }
+    };
     match &event.content {
-        EventContent::Note(pitch) => eighth_tone(pitch),
-        EventContent::Chord(chord) => chord.pitches.iter().any(eighth_tone),
-        EventContent::Sequence(events) => events.iter().any(has_eighth_tone),
-        EventContent::Rest => false,
+        EventContent::Note(pitch) => collect(pitch),
+        EventContent::Chord(chord) => chord.pitches.iter().for_each(collect),
+        EventContent::Sequence(events) => {
+            for event in events {
+                collect_cent_alterations(event, alterations);
+            }
+        }
+        EventContent::Rest => {}
     }
 }
 
@@ -242,21 +256,28 @@ impl LilyPondExporter {
         // LilyPond version declaration
         output.push_str("\\version \"2.24.3\"\n\n");
 
-        let eighth_tones = score.timelines().any(|(timeline, _)| {
-            timeline.parts.iter().any(|part| {
-                part.events.iter().any(has_eighth_tone)
-                    || part
-                        .staves
-                        .iter()
-                        .flat_map(|staff| &staff.voices)
-                        .flat_map(|voice| &voice.events)
-                        .any(has_eighth_tone)
-            })
-        });
-        if eighth_tones {
-            output.push_str(include_str!("lilypond/eighth_tones.ly"));
+        let mut alterations = BTreeSet::new();
+        for (timeline, _) in score.timelines() {
+            for part in &timeline.parts {
+                let voices = part.staves.iter().flat_map(|staff| &staff.voices);
+                let events = part
+                    .events
+                    .iter()
+                    .chain(voices.flat_map(|voice| &voice.events));
+                for event in events {
+                    collect_cent_alterations(event, &mut alterations);
+                }
+            }
+        }
+        if !alterations.is_empty() {
+            output.push_str("#(define carmen-cent-alterations '(");
+            for cents in &alterations {
+                write!(output, "{cents} ").unwrap();
+            }
+            output.push_str("))\n");
+            output.push_str(include_str!("lilypond/cent_accidentals.ly"));
             output.push_str(
-                "\n% Use carmen --export midi for independent eighth-tone pitch bends.\n\n",
+                "\n% Use carmen --export midi for independent microtonal pitch bends.\n\n",
             );
         }
 
@@ -333,7 +354,7 @@ impl LilyPondExporter {
                 &context,
                 movement.and_then(|m| m.name.as_deref()),
                 heading_font,
-                !eighth_tones,
+                alterations.is_empty(),
             )?);
         }
 
@@ -1117,10 +1138,10 @@ impl LilyPondExporter {
             ))
             .with_span(Span::single(Position::start())));
         }
-        let cents = i16::from(accidentals) * 100 + pitch.cents();
-        if cents % 25 != 0 || !(-200..=200).contains(&cents) {
+        let cents = cent_alteration(pitch);
+        if !(-200..=200).contains(&cents) {
             return Err(ErrorSource::Music(format!(
-                "LilyPond export needs 25-cent steps within a double accidental. Respell {} or export MusicXML.",
+                "LilyPond needs an alteration within a double accidental. Respell {} or export MusicXML.",
                 pitch.source()
             ))
             .with_span(Span::single(Position::start())));
@@ -1128,9 +1149,8 @@ impl LilyPondExporter {
         if cents % 50 != 0 {
             let step = (letter as i32 - 'c' as i32).rem_euclid(7);
             return Ok(format!(
-                "$(ly:make-pitch {} {step} {}/8)",
-                i16::from(octave) - 4,
-                cents / 25
+                "$(ly:make-pitch {} {step} {cents}/200)",
+                i16::from(octave) - 4
             ));
         }
         let note = if cents % 100 == 0 {

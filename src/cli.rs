@@ -226,6 +226,12 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             Ok(())
         }
         [_, filename] if !filename.starts_with("--") => run_file(filename, &controls),
+        [_, flag, input] if flag == "--import-scala" => {
+            let source = crate::scala::import(Path::new(input))
+                .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+            print!("{source}");
+            Ok(())
+        }
         [_, flag, input] if flag == "--import-musicxml" => {
             let imported = crate::musicxml_import::import_musicxml_file(Path::new(input))
                 .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
@@ -283,6 +289,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  -h, --help                  Show this help");
     eprintln!("  -V, --version               Show the Carmen version");
     eprintln!("  --lsp                       Run the Carmen language server on stdio");
+    eprintln!("  --import-scala <scale.scl>  Convert a Scala scale to includable Carmen source");
     eprintln!("  --mcp                       Run the Carmen MCP server on stdio");
     eprintln!(
         "  --functions [query]          Search built-in function signatures and descriptions"

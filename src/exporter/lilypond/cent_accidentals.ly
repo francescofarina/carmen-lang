@@ -1,23 +1,23 @@
-#(define (carmen-eighth-tone-base alteration)
+#(define (carmen-cent-base alteration)
    (/ (round (* 2 alteration)) 2))
 
 % The glyph lookup also runs while LilyPond spaces accidentals in chords.
-#(define carmen-eighth-tone-glyphs
+#(define carmen-cent-glyphs
    (append
-    (map (lambda (step)
-           (let ((alteration (/ step 8)))
-             (cons alteration (assoc-get (carmen-eighth-tone-base alteration)
+    (map (lambda (cents)
+           (let ((alteration (/ cents 200)))
+             (cons alteration (assoc-get (carmen-cent-base alteration)
                                          standard-alteration-glyph-name-alist))))
-         '(-7 -5 -3 -1 1 3 5 7))
+         carmen-cent-alterations)
     standard-alteration-glyph-name-alist))
 
-#(define (carmen-eighth-tone-accidental grob)
+#(define (carmen-cent-accidental grob)
    (let* ((alteration (ly:grob-property grob 'alteration 0))
-          (step (* 8 alteration)))
-     (if (and (integer? step) (odd? step))
-         (let* ((base (carmen-eighth-tone-base alteration))
+          (base (carmen-cent-base alteration)))
+     (if (not (= alteration base))
+         (let* ((delta (round (* 200 (- alteration base))))
                 (glyph (assoc-get base standard-alteration-glyph-name-alist))
-                (label (if (> alteration base) "+25¢" "−25¢"))
+                (label (format #f "~a~a¢" (if (> delta 0) "+" "−") (abs delta)))
                 (symbol (make-concat-markup
                          (list (make-musicglyph-markup glyph)
                                (make-hspace-markup 0.14)
@@ -29,10 +29,10 @@
          (ly:accidental-interface::print grob))))
 
 \layout {
-  \context { \Staff alterationGlyphs = #carmen-eighth-tone-glyphs }
+  \context { \Staff alterationGlyphs = #carmen-cent-glyphs }
   \context {
     \Score
-    \override Accidental.stencil = #carmen-eighth-tone-accidental
-    \override AccidentalCautionary.stencil = #carmen-eighth-tone-accidental
+    \override Accidental.stencil = #carmen-cent-accidental
+    \override AccidentalCautionary.stencil = #carmen-cent-accidental
   }
 }

@@ -172,7 +172,7 @@ pub enum PitchGrid {
 impl PitchGrid {
     pub(crate) fn quantize(self, hz: f64) -> Pitch {
         let step = f64::from(self as u8);
-        let cents = 6900.0 + 1200.0 * (hz / 440.0).log2();
+        let cents = Pitch::cents_from_hz(hz);
         let cents = ((cents / step).round() * step) as i32;
         Pitch::from_sounding_cents(cents.clamp(0, 12700))
     }

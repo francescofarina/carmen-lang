@@ -459,7 +459,7 @@ fn tuning_reaches_notation_xml_round_trip_and_independent_midi_bends() {
     let mut lilypond = Vec::new();
     LilyPondExporter {}.export(&score, &mut lilypond).unwrap();
     let lilypond = String::from_utf8(lilypond).unwrap();
-    assert!(lilypond.contains("cih'") && !lilypond.contains("carmen-eighth-tone"));
+    assert!(lilypond.contains("cih'") && !lilypond.contains("carmen-cent-accidental"));
     let mut midi = Vec::new();
     MidiExporter.export(&score, &mut midi).unwrap();
     assert!(midi.windows(3).any(|bytes| bytes == [0xe1, 0, 80]));
@@ -502,10 +502,14 @@ fn eighth_tone_chords_keep_spelling_and_independent_bends() {
     else {
         panic!("Expected score")
     };
-    let error = LilyPondExporter {}
-        .export(&off_grid, &mut Vec::new())
-        .unwrap_err();
-    assert!(error.to_string().contains("needs 25-cent steps"));
+    let mut lilypond = Vec::new();
+    LilyPondExporter {}
+        .export(&off_grid, &mut lilypond)
+        .unwrap();
+    let lilypond = String::from_utf8(lilypond).unwrap();
+    assert!(lilypond.contains("carmen-cent-accidental"));
+    assert!(lilypond.contains("$(ly:make-pitch 0 0 24/200)"));
+    assert!(!lilypond.contains("\\midi"));
 }
 
 #[test]
@@ -677,4 +681,53 @@ fn spectral_trio_remaps_one_rhythm_and_reopens_identically() {
             assert_eq!(after.notes[1].start, Fraction::new(1, 4));
         }
     }
+}
+
+#[test]
+fn scala_duet_keeps_independent_references_and_exact_cent_spelling() {
+    use carmen_lang::project::ProjectSource;
+    use std::path::Path;
+
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/scala-duet");
+    let data = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .arg("--import-scala")
+        .arg(directory.join("19-edo.scl"))
+        .output()
+        .unwrap();
+    assert!(data.status.success(), "{:?}", data.stderr);
+    assert_eq!(
+        data.stdout,
+        std::fs::read(directory.join("Tuning.carmen")).unwrap()
+    );
+
+    let source = ProjectSource::load(&directory.join("Duet.carmen")).unwrap();
+    let Value::Score(score) = run(&source.source).unwrap() else {
+        panic!("Expected the tuning duet")
+    };
+    let cents = |score| {
+        let playback = Performance::from_score(score).unwrap();
+        playback
+            .tracks
+            .iter()
+            .map(|part| {
+                part.notes
+                    .iter()
+                    .map(|note| note.pitch.sounding_cents())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let written = cents(&score);
+    assert_eq!(written[0], [6868, 7058, 7247, 7563, 7437, 7247, 7058, 6868]);
+    assert_eq!(written[1], [5700, 6100, 6400, 6900]);
+    let hz = 440.0 * 2.0_f64.powf((f64::from(written[0][0]) - 6900.0) / 1200.0);
+    assert!((hz - 432.0).abs() < 0.13);
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+    let imported =
+        carmen_lang::musicxml_import::import_musicxml(&String::from_utf8(xml).unwrap()).unwrap();
+    let Value::Score(reopened) = run(&imported.source).unwrap() else {
+        panic!("Expected an editable tuning duet")
+    };
+    assert_eq!(cents(&reopened), written);
 }

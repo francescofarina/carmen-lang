@@ -9,6 +9,7 @@ pub(super) fn register(registry: &mut BuiltinRegistry) {
         (Study::Edo, "root, step, divisions", "Place a pitch in an equal division of the octave."),
         (Study::Ratio, "numerator, denominator", "Convert a positive tuning ratio into cents."),
         (Study::Scale, "root, degree, offsets, period=1200", "Play a degree of a repeating scale defined by cent offsets."),
+        (Study::Tuning, "reference_hz, degree, steps", "Tune a degree from a reference frequency and the interval list of a Scala scale."),
         (Study::Counterpoint, "cantus, domains, max_leap, intervals=[0, 3, 4, 7, 8, 9]",
          "Find the least-motion counterpoint satisfying pitch domains, vertical intervals and movement rules."),
     ] {
@@ -21,6 +22,7 @@ enum Study {
     Edo,
     Ratio,
     Scale,
+    Tuning,
     Counterpoint,
 }
 
@@ -31,6 +33,7 @@ impl BuiltinFunction for Study {
             Self::Edo => "edo",
             Self::Ratio => "ratio_cents",
             Self::Scale => "scale_pitch",
+            Self::Tuning => "tuning_pitch",
             Self::Counterpoint => "counterpoint",
         }
     }
@@ -38,6 +41,39 @@ impl BuiltinFunction for Study {
     fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
         let invalid = |message: &str| ErrorSource::Argument(message.into()).with_span(*span);
         match (self, args, kwargs) {
+            (Self::Tuning, [Value::Number(hz), Value::Number(degree), Value::List(steps)], []) => {
+                let degree = integer(*degree, "Tuning degree", *span)?;
+                if !hz.is_finite() || *hz <= 0.0 || steps.len() > 1200 {
+                    return Err(invalid(
+                        "Use a positive reference frequency and at most 1200 scale steps",
+                    ));
+                }
+                let steps: Vec<_> = steps
+                    .iter()
+                    .map(|value| match value {
+                        Value::Number(cents) if cents.is_finite() => Ok(*cents),
+                        _ => Err(invalid("Scale steps must be finite cent values")),
+                    })
+                    .collect::<Result<_>>()?;
+                let offset = if let Some(period) = steps.last() {
+                    let count = steps.len() as i32;
+                    let octave = degree.div_euclid(count);
+                    let step = degree.rem_euclid(count) as usize;
+                    let offset = if step == 0 { 0.0 } else { steps[step - 1] };
+                    offset + f64::from(octave) * period
+                } else if degree == 0 {
+                    0.0
+                } else {
+                    return Err(invalid("A tuning without scale steps has only degree zero"));
+                };
+                let cents = (Pitch::cents_from_hz(*hz) + offset).round();
+                if !(0.0..=12700.0).contains(&cents) {
+                    return Err(invalid(
+                        "The tuning degree falls outside MIDI pitches 0 to 127",
+                    ));
+                }
+                Ok(Value::Pitch(Pitch::from_sounding_cents(cents as i32)))
+            }
             (Self::Ratio, [Value::Number(numerator), Value::Number(denominator)], [])
                 if numerator.is_finite()
                     && denominator.is_finite()
@@ -150,6 +186,9 @@ impl BuiltinFunction for Study {
                     "edo needs a root pitch, an integer step and the number of octave divisions"
                 }
                 Self::Ratio => "ratio_cents needs two positive finite numbers",
+                Self::Tuning => {
+                    "tuning_pitch needs a reference in Hz, a degree and a list of cent steps"
+                }
                 Self::Scale => {
                     "scale_pitch needs a root pitch, an integer degree and offsets in cents"
                 }
