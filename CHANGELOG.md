@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.1](https://github.com/francescofarina/carmen-lang/compare/v0.10.0...v0.10.1) - 2026-12-06
+
+### Changed
+
+- Rework the language manual and Studio guide around composing, auditioning,
+  revising and delivering a score.
+- Add a complete Countercurrent walkthrough and references for counterpoint,
+  tuning and spectral analysis. Correct editor installation instructions.
+
 ## [0.10.0](https://github.com/francescofarina/carmen-lang/compare/v0.9.0...v0.10.0) - 2026-12-06
 
 ### Added

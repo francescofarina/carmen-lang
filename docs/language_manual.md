@@ -1,48 +1,142 @@
 # Carmen Language
 
-Carmen is a programming language for composing music.
+Carmen is a programming language for composing music. A plain-text `.carmen`
+file can hold a written score, a recipe for generating one, or an experiment
+that returns a value. Run it in a terminal or open it in [Carmen Studio](studio_guide.md).
+
+## Quick start
+
+Install the CLI with `cargo install carmen-lang --locked`, then run
+`carmen --version`. This uses the [Rust toolchain](https://rustup.rs/).
+Studio bundles a CLI at `Carmen Studio.app/Contents/MacOS/carmen`.
+Follow the [Countercurrent walkthrough](studio_first_piece.md) to start
+in Studio.
+
+### Run an expression
+
+Save this in `pitches.carmen`. The pitch `c4` is middle C. The pipe `|>`
+passes the pitch list to `transpose`, which raises it by seven semitones.
+
+```carmen
+let notes = [c4, e4, g4];
+notes |> transpose(7);
+```
+
+```console
+$ carmen pitches.carmen
+[g4, b4, d5]
+```
+
+### Export a score
+
+Save this as `phrase-fifth.carmen`. The theme fills two 4/4 bars. In the
+Melody part the answer follows the theme. The Bass part starts at the same
+time and repeats its two-bar accompaniment.
+
+```carmen export
+let theme = [
+    1/8 [d4, f4, g4, a4], 1/2 c5,
+    1/4 bb4, 1/8 [a4, g4], 1/2 f4,
+];
+let answer = theme |> transpose(7);
+let bass = [1/2 (d3, a3), 1/2 (c3, g3), 1/2 (bb2, f3), 1/2 (a2, e3)];
+
+score "Phrase and Answer" {
+    @tempo 104;
+    @time_signature 4/4;
+    timeline {
+        part "Melody" {
+            @rehearsal "Theme";
+            theme;
+            @rehearsal "Answer";
+            answer;
+        };
+        part "Bass" { @clef "bass"; bass; bass; };
+    };
+};
+```
+
+```console
+$ carmen --export lilypond phrase-fifth.carmen phrase-fifth.ly
+Successfully exported to: phrase-fifth.ly
+```
+
+Run `lilypond phrase-fifth.ly` with [LilyPond](https://lilypond.org/download.html)
+to make `phrase-fifth.pdf`. The upper staff carries the theme and answer,
+and the lower staff repeats its accompaniment.
+
+```console
+$ carmen --export midi phrase-fifth.carmen phrase-fifth.mid
+Successfully exported to: phrase-fifth.mid
+```
+
+Open the MIDI file in your DAW, or run
+`carmen --export wav phrase-fifth.carmen phrase-fifth.wav` for audio you
+can hear in any WAV player. [Listen to the score](https://www.carmen-lang.org/examples/phrase-and-answer)
+
+### Compare two scores
+
+Copy `phrase-fifth.carmen` to `phrase-octave.carmen` and change
+`transpose(7)` to `transpose(12)`. The written pitches in bars 3–4
+change. Their rhythms and the bass stay the same.
+
+```console
+$ carmen --compare-bars phrase-fifth.carmen phrase-octave.carmen
+movement,bar,part,part_name,staff,voice,bar_start_whole_notes,bar_end_whole_notes,change
+"",3,1,"Melody",,1,2/1,3/1,pitch
+"",4,1,"Melody",,1,3/1,4/1,pitch
+```
+
+### Look up a function
+
+Use `--functions` to search names and descriptions. Use `--try` to print an
+example you can save to a file and edit.
+
+```console
+$ carmen --functions with_rhythm
+with_rhythm(phrase, durations)  Change the rhythm of a phrase while keeping its notes, chords, rests and expression.
+```
+
+### Find a workflow
+
+| To do this | Read |
+| --- | --- |
+| Write parts, staves, voices and movements | [Structuring music](#structuring-music) |
+| Set meter, tempo, key and clef | [Musical context](#controlling-the-musical-context) |
+| Make variations and test ideas | [Programming](#programming-constructs), [REPL](#repl) and [editor integration](#editor-integration) |
+| Write and rank constrained realizations | [Counterpoint](#constraint-based-counterpoint), [four-part harmony](#four-part-harmony) and [composer-defined rules](#composer-defined-rules) |
+| Use frequency ratios, equal divisions or imported scales | [Microtonal pitches](#microtonal-pitches) and [Scala scales](#scala-scales-and-reference-frequencies) |
+| Turn a recording into material | [Analysing a recording](#analysing-a-recording) |
+| Import or deliver a score | [MusicXML import](#importing-musicxml), [MIDI import](#importing-midi) and [score export](#exporting-scores) |
 
 ## Syntax
 
 ### Basics
-Use `{}` for blocks and sets, `[]` for lists, and `()` for tuples and function calls.
-
-
-Comments begin with `//` and continue to the end of the line.
-
-```carmen
-// This is a comment
-```
-
-Variables and functions are defined using `let` and `def` keywords respectively.
-
-```carmen
-let x = 10; // Variable assignment
-def add(left, right) { // Function definition
-    return left + right;
-};
-```
-
-Semicolons are used to terminate statements. In the REPL, expressions without semicolons are evaluated and their results are displayed.
-
-```
-1 + 2     // Evaluates and displays: 3
-1 + 2;    // Evaluates but doesn't display the result
-```
+End each statement in a file with `;`. Comments start with `//` and run to
+the end of the line. Use `[]` for lists, `()` for tuples and function calls,
+and `{}` for blocks and pitch-class sets. A list of events sounds in sequence.
+A tuple of pitches is a chord. A tuple of timed phrases starts those phrases
+together.
 
 #### Operations
-Arithmetic operations use standard symbols: `+`, `-`, `*`, `/`, `%`. Comparisons use `==`, `!=`, `<`, `>`, `<=`, `>=`.
-Logical operations use `and`, `or`, `not`. `and` skips its right operand when the left operand is `false`, and `or` skips it when the left operand is `true`.
+Use `+`, `-`, `*`, `/` and `%` for arithmetic, and
+`==`, `!=`, `<`, `>`, `<=` and `>=` for comparison. Use
+`and`, `or` and `not` for logic. `and` skips its right operand when
+the left is false, and `or` skips it when the left is true. Group an
+expression in parentheses to make the order explicit.
 
 - Use `+` to join lists and `*` to repeat a list a whole number of times.
 - Add two durations or multiply a duration by a non-negative integer. A contiguous fraction such as `1/4` is a duration literal. Use spaces, as in `1 / 4`, for numeric division.
 
 ### Metadata
-Metadata are specified as `@` statements. They provide additional information about the composition, such as title, composer, copyright, and other relevant details.
+Use `@` statements for score metadata and musical settings. Put title,
+composer and copyright inside the score you want to export. Musical
+settings such as tempo and clef follow the [context hierarchy](#score-context-hierarchy).
 
 ```carmen
 @title "My Composition";
 @composer "John Doe";
+@copyright "2026";
 ```
 
 ### Musical concepts
@@ -55,7 +149,8 @@ Metadata are specified as `@` statements. They provide additional information ab
 
 - **Pitch Class:** a group of pitches with the same or enharmonic name, regardless of octave. Can be specified using the note name without octave (e.g., `c`, `d#`, `eb`) or using the integer representation (0-11).
 
-- **Pitch Class Set:** an unordered collection of pitch classes, represented as a set `{ PITCH_CLASS1, PITCH_CLASS2 ... }`, e.g. `{0, 1, 4}`.
+- **Pitch-class set**. An unordered collection of distinct pitch classes,
+  such as `{0, 1, 4}`. [Open Music Theory, Pitch and Pitch Class](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/08%3A_20th-_and_21st-Century_Techniques/8.02%3A_Pitch_and_Pitch_Class)
 
 - **Chord:** A collection of pitches played simultaneously, represented as a tuple of pitches, e.g. `(c4, e4, g4)` for a C major chord.
 
@@ -79,7 +174,9 @@ Metadata are specified as `@` statements. They provide additional information ab
   - Carmen supports `staccato`, `accent`, `tenuto`, `fermata`, `slur_start`, and `slur_end`.
   - `fermata` marks a written hold in LilyPond and MusicXML. Set explicit tempo changes when the hold should change the playback clock.
   - Attributes apply only to the specific note/chord they follow and do not persist like dynamics.
-  - LilyPond and MusicXML carry these markings. Studio audition and MIDI use the written durations and dynamics.
+  - LilyPond and MusicXML carry these markings. Studio and MIDI shorten
+    staccato notes to half their written duration and add 12 velocity units
+    to accented notes, with a maximum of 127.
 
 - **Rest:** Represent silence in the music and are defined with `~`.
 
@@ -125,25 +222,27 @@ When defining a sequence of notes within a list or tuple, the octave of the last
 
 A dynamic on a sequence sets the starting level. An explicit dynamic on the first note or chord takes precedence.
 
-Tuplets are supported natively as non-standard durations. E.g.
-```carmen
-1/3 [c3, c, c];
-```
-is a sequence of 3 notes, each of duration 1/3 of a whole - in classical notation, this will be a triplet of 3 over 2 half notes.
+Write tuplets with exact whole-note fractions. Three `1/12` notes fit
+one quarter-note beat because `3 × 1/12 = 1/4`. Two `1/24`
+notes fit in one of those triplet slots. In compound meter, the felt
+beat can differ from the quarter-note unit used by Carmen’s tempo clock.
+[Open Music Theory, Other Rhythmic Essentials](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/01%3A_Fundamentals/1.11%3A_Other_Rhythmic_Essentials)
 
 ```carmen
-1/12 [c3, c, c]; //triplet of 3 over 2 eights
+1/12 [c3, d, e]; // Three eighth-note triplets in one quarter-note beat
 [
-  1/12 c3,
-  1/24 [c3, c],
-  1/12 c3,
-]; //  triplet of 3 over 2 eights, with the second and third note being sixteenth
-1/7 [c3, d, e, f, g, a, b]; // 7 over 4 quarters
+    1/12 c3,
+    1/24 [d3, e],
+    1/12 f3,
+];
+1/7 [c3, d, e, f, g, a, b]; // Seven equal notes in one whole note
 ```
 
 #### Sequences
 
-A sequence of musical events that are played in order. It is specified as a list and which manages its own internal time cursor. This allows for complex timing structures and nested sequences.
+A list of timed events plays in order. A rest advances the list’s time
+cursor by its written duration. Store a sequence with `let` to reuse it in
+several voices or movements.
 
 ```carmen
 let theme = [
@@ -162,7 +261,7 @@ Multi-voice sequences allow for simultaneous musical expressions, useful for pol
 ```carmen
 let violin_1 = [1/8 [c5, d, e] p];
 let violin_2 = [1/8 [g4, a, b] f];
-let violins = (violin_1, violin_2); // Multi-voice sequence with both voices starting at measure 0
+let violins = (violin_1, violin_2); // Both voices start together
 ```
 
 
@@ -196,7 +295,8 @@ as Piano, Cello, Clarinet or Flute in `@instrument`, or in the part name when
 `@midi_program` to assign the program in MIDI exports. The same phrase plays
 four times with different sounds in [Instrument Study](../examples/instrument-study.carmen).
 
-For Studio’s built-in audio and WAV exports, `@harmonics [1, 0.5, 0.2];` at the start of a part defines its additive sound. The first level is the fundamental, followed by ascending harmonics. Supply 1 to 16 levels from 0 to 1. Studio omits partials above its playback bandwidth. MIDI receivers use the assigned instrument and program.
+Use [programmable synthesis](#programmable-synthesis) or [a sampled
+SoundFont](#auditioning-with-soundfonts) to choose a more specific sound for audio.
 
 For an instrument written at transposed pitch, put
 `@transpose_instrument (-1, -2);` at the start of the part. The pair gives
@@ -299,7 +399,9 @@ violins + answer;
 ```
 
 #### Timeline
-A timeline is the top-level container for musical expressions, combining multiple parts and sequences into a single musical flow. It manages the overall time cursor and context changes that apply to all contained parts.
+A timeline groups parts that start together, with any `@offset` applied to
+each part. It also holds tempo and meter changes shared across those parts.
+Use a timeline inside a score or a named movement.
 
 ```carmen
 let violin_1 = [1/4 c5, 1/4 d5];
@@ -454,7 +556,8 @@ Sets the key signature from a quoted tonic and an optional mode. The mode defaul
 > It defaults to `None` if not specified, meaning no key signature is applied. This is useful for free-form music or when the key signature is not relevant.
 
 **4. `clef`:**
-Sets the clef for the current part or staff. Clefs determine the pitch range and notation style for the music.
+Sets the clef for the current part or staff. A clef changes how a pitch
+appears on the staff while its sounding pitch stays the same.
 
 ```carmen
 @clef "treble"; // Treble clef (G clef)
@@ -463,7 +566,7 @@ Sets the clef for the current part or staff. Clefs determine the pitch range and
 
 > It defaults to `treble` if not specified.
 
-#### Score context hierarchy
+### Score context hierarchy
 
 Tempo, meter, key, and clef changes take effect at their recorded positions. At the same position, the most specific setting wins. The order from broadest to most specific is score, movement, timeline, part, then staff. If a scope sets the same property twice at one position, its last declaration wins.
 
@@ -489,10 +592,31 @@ score "Example" {
 };
 
 ```
+
+### Time coordinates
+
+| Where you enter a time | Unit and origin |
+| --- | --- |
+| Note durations, `@offset`, `duration(3, 16)` | Fractions of a whole note |
+| Explicit timeline tempo and meter changes | Whole notes from the start of the timeline |
+| `@midi_event` | Whole notes from the start of the part |
+| `--midi-clip` and score-wide CSV offsets | Whole notes from the start of the evaluated score |
+| Studio **Range…** | Quarter-note positions starting at 1 |
+| Studio **Go to Bars…** and score grid functions | Inclusive bar numbers starting at 1 in the selected movement |
+| Spectrum start, window and step | Seconds from the start of the WAV for the start, seconds of elapsed time for window and step |
+
+At `@tempo 120;`, a quarter note lasts half a second. In 6/8, a
+dotted-quarter pulse at 80 per minute also has 120 quarter notes per
+minute. For a passage starting at the second quarter note and ending
+just before the fourth, use Studio range **2** to **4** or CLI clip
+coordinates `1/4 3/4`. A tempo change alters the elapsed seconds and
+leaves these written positions intact.
+[Open Music Theory, Compound Meter and Time Signatures](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/01%3A_Fundamentals/1.10%3A_Compound_Meter_and_Time_Signatures)
+
 ## Programming Constructs
 
 
-**1. Variables:**
+### Variables
 
 Variables are defined using the `let` keyword. They can hold any Carmen value, including numbers, strings, lists, timelines, and more. Variable names are case-sensitive and must start with a letter or underscore.
 
@@ -500,8 +624,11 @@ Variables are defined using the `let` keyword. They can hold any Carmen value, i
 let root = c4; // Middle C
 ```
 
-**2. Functions (`def`):**
-Define custom functions to encapsulate reusable logic or musical patterns. Function names are case-sensitive. They are defined using the `def` keyword, followed by the function name and its parameters in parentheses. The body of the function is enclosed in curly braces `{}`.
+### Functions
+
+Declare reusable musical operations with `def`. Put parameters in
+parentheses and the body in braces. A body without `return` gives the
+value of its last statement. Use `return` to give a result early.
 
 ```carmen
 def major_third(root) {
@@ -511,7 +638,9 @@ def major_third(root) {
 // The pipe passes c4 as the first argument.
 let x = c4 |> major_third(); // Calls major_third with c4 as the argument, resulting in e4
 ```
-The piped-in value is taken as the first argument of the function. If the function has more than one argument, the remaining arguments can be passed in parentheses after the pipe operator.
+The pipe supplies the first argument. For example, `theme |> transpose(7)`
+is `transpose(theme, 7)`. When a function expects a pair of pitches,
+`(e4, c4) |> pi(ordered=true)` supplies both pitches and sets its named option.
 
 ### Named score controls
 
@@ -540,42 +669,44 @@ melody.
 carmen --export midi examples/controls-study/Study.carmen controls-study.mid
 ```
 
-**3. Conditional (`if`/`else`):**
-Evaluate expressions based on conditions. The `if` statement checks a condition and executes the corresponding body if true. An optional `else` clause can be provided for the false case.
+### Conditions
+
+`if` selects one branch. Use its result to choose a phrase, a duration or
+another value. An absent `else` produces an empty result when the condition
+is false. `false`, zero, empty strings and empty lists count as false.
 
 ```carmen
-let use_answer = true;
-if (use_answer) {
+let raised = true;
+let upbeat = if (raised) {
     1/4 e4;
 } else {
     1/4 c4;
 };
 ```
 
-**4. Looping:**
-- `for`: Iterates over a sequence or list, executing the body for each element. The loop variable is defined in parentheses before the body.
+### Loops
+
+`for` reads a list and collects one result for each item. For example,
+build three transpositions of one phrase and play them in sequence.
 
 ```carmen
-for (note in [c4, d4, e4]) {
-    note + 2;
-};
+let phrase = [1/8 c4, 1/8 e4, 1/4 g4];
+for (shift in [0, 7, -5]) { phrase |> transpose(shift); };
 ```
 
-- `while`: Repeatedly executes the body as long as the condition is true. The condition is checked before each iteration.
+`while` checks its condition before each iteration and collects the
+results. Blocks have local bindings, so a `let` inside the body does not
+update a binding in the condition. Carmen stops a `while` loop after
+10,000 iterations. For a known number of repetitions, use a list
+repetition such as `phrase * 4` or iterate over `range(0, 4)`.
 
-```text
-while (condition) {
-    // Body executed as long as condition is true
-};
-```
+## Built-in Functions
 
+Run `carmen --functions` for the complete list, or add a query such as
+`carmen --functions chord`. The [REPL](#repl), an editor and Studio’s
+Function Lab let you test the same functions on your material.
 
-
-### Built-in Functions
-
-Carmen provides several built-in functions.
-
-#### Lists and seeded choice
+### Lists and seeded choice
 
 - `length(list)` returns the item count. `at(list, index)` retrieves an item by its zero-based index and reports an error for an index outside the list.
 - `range(start, end)` produces ascending integers from `start` up to the exclusive `end`. It returns an empty list when `end` is at or below `start`.
@@ -591,9 +722,10 @@ let answer = for (index in range(0, 4)) {
 let interval = random_int(-5, 5, variation_seed);
 ```
 
-#### Intervals
+### Intervals
 
-- `pitch_interval` or `pi`: Returns the pitch interval between two pitches in semitones in absolute value.
+- `pitch_interval(pitch1, pitch2, ordered=false)` (`pi`) measures distance
+  in semitones. It includes cent offsets for tuned pitches.
 
 ```carmen
 (c4, e4) |> pi(); // Returns 4 (C4 to E4 is a major third)
@@ -606,7 +738,8 @@ If the sign of the interval is important, one can pass the `ordered` parameter a
 (e4, c4) |> pi(ordered=true); // Returns -4
 ```
 
-- `pitch_class_interval` or `pci`: Returns the pitch class interval between two pitch classes in semitones - given two pitches `x` and `y`, it returns whichever is smaller between `(y - x) % 12` and `(x - y) % 12`.
+- `pitch_class_interval(class1, class2, ordered=false)` (`pci`) measures
+  the shorter distance around the twelve semitone classes, from 0 to 6.
 
 ```carmen
 (0, 4) |> pci(); // Returns 4 (C to E is a major third)
@@ -620,19 +753,12 @@ Pass `ordered=true` to measure the upward distance from the first pitch class to
 (0, 8) |> pci(ordered=true); // Returns 8
 ```
 
-#### Transformations
+### Transformations
 
 Pitch-class set analysis accepts note names and integers from 0 to 11 in the same set, such as `{c, 4, g}`.
 
-- `normal_form`: Finds the most compact ordering of a pitch class set and transposes it to start at 0.
-
-```carmen
-// F, Ab, A, C#
-let pcs = {5, 8, 9, 1}; // Pitch class set
-pcs |> normal_form(); // Returns {0, 3, 4, 8}
-```
-
-- `transpose` or `T`: transpose a pitch, pitch class, pitch class set, or sequence by a given interval in semitones. Let $T_n$ be the transposition operator by $n$ semitones, then if $y = T_n(x)$ it means that $y-x = n$.
+- `transpose(object, semitones)` (`T(object, semitones)`) shifts pitches,
+  pitch classes, sets, chords and phrases by a whole number of semitones.
 
 ```carmen
 c4 |> transpose(4); // Transposes C4 up a major third to E4
@@ -661,7 +787,7 @@ let rhythm = [1/8 c4 p staccato, 1/8 ~, 1/4 (e4, g4) mf, 1/2 c5];
 let revised = rhythm |> with_pitches([d4, (f4, ab4), db5]);
 ```
 
-Use the [Pitch Study](../examples/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout with Carmen 0.3.1 or later. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
+Use the [Pitch Study](../examples/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
 
 ```sh
 carmen --set colour=0 --export midi examples/pitch-study.carmen original.mid
@@ -703,9 +829,13 @@ let phrase = [1/2 opening mp, 1/2 arrival mf];
 
 The [Voicing Study](../examples/voicing-study.carmen) has independent controls for spacing and articulation. Export both versions to MIDI to listen over the same pulse, or compare the written parts in MusicXML.
 
-- `invert` or `I`: a pitch-class axis accepts pitches, pitch classes, pitch-class sets, chords and timed phrases. A specific pitch axis reflects the sounding pitches of a pitch, chord, or timed phrase around that axis.
+- `invert(object, axis)` (`I(object, axis)`) accepts a pitch-class or
+  pitch axis. A pitch-class axis works on pitches, pitch classes,
+  pitch-class sets, chords and phrases. A specific pitch axis reflects
+  a pitch, chord or phrase around that sounding pitch.
 
-  - Chromatic Inversion (around pitch class): Let $I_n$ be the inversion operator around pitch class $n$, then if $y = I_n(x)$ it means that $n - x = y \bmod 12$.
+  - For a pitch-class axis `n`, each class `x` becomes `(n − x) mod 12`.
+    This is the post-tonal `Iₙ` convention.
 
   ```carmen
   0 |> invert(4); // Returns 4
@@ -729,7 +859,7 @@ let answer = theme |> invert(c4) |> retrograde();
 ```
 
 
-#### Constraint-based counterpoint
+### Constraint-based counterpoint
 
 `counterpoint(cantus, domains, max_leap)` chooses one pitch per cantus note. A domain is a pitch or a list of possible pitches. Give a single pitch to fix an entrance, cadence or other note. The solver stays on one side of the cantus, excludes unisons and parallel fifths and octaves, and respects the maximum melodic leap. It minimizes the total semitone motion over the complete line. Supply `intervals=[...]` to change the permitted vertical interval classes. The default allows octaves, thirds, fifths and sixths. If no solution reaches a note, Carmen reports its one-based position.
 
@@ -740,7 +870,31 @@ let upper = counterpoint(cantus, choices, 5);
 1/2 upper mp;
 ```
 
-#### Four-part harmony
+This works like a note-against-note exercise. The cantus firmus is the
+fixed line. Each domain controls how much freedom the new line has at
+that attack. Fix B4–C5 over D4–C4 to approach the closing octave by
+contrary stepwise motion. This complete draft lets you hear the result
+and inspect the vertical intervals.
+
+```carmen export
+let cantus = [c4, d4, e4, d4, c4];
+let upper = counterpoint(cantus, [g4, [f4, a4, b4], [g4, b4, c5], b4, c5], 5);
+score "Contrary cadence" {
+    @tempo 88;
+    @time_signature 2/4;
+    timeline {
+        part "Cantus" { 1/2 cantus; };
+        part "Counterpoint" { 1/2 upper; };
+    };
+};
+```
+
+Review direct fifths and octaves, repeated intervals and melodic contour
+separately when following a first-species method. The built-in solver
+enforces its stated rules and leaves those choices to the composer.
+[Open Music Theory, First-Species Counterpoint](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_1e_%28Wharton_and_Shaffer_Eds%29/02%3A_Voice-Leading_and_Model_Composition/2.03%3A_Strict_Two-Voice_Composition_-_Composing_a_First-Species_Counterpoint)
+
+### Four-part harmony
 
 `harmonize(chords, ranges, fixed=...)` solves a four-voice progression across all its bars. Supply a triad or four-note chord for each bar. The chord's octave numbers do not fix the register. The result uses every pitch class and doubles one chord tone in a triad. The four ranges and output pitch lists are in bass, tenor, alto, soprano order. Each range is an inclusive pair `(low, high)`.
 
@@ -756,7 +910,14 @@ Use `~` to leave a voice or whole bar free. Set `max_leap` from 1 to 24 semitone
 
 Open [Harmony Study](../examples/harmony-study.carmen) with `carmen --try harmonize` or choose `harmonize` in Studio’s **Function Lab**. In the Lab, change the first value in `control solution(1, 1, 4)` and run again. The eight-bar progression keeps its bass and cadence pitches locked in all four alternatives.
 
-#### Composer-defined rules
+For tonal part writing, start by fixing the bass and the notes that
+establish the cadence. Check leading-tone resolution and doubling by ear
+and in the score. A solution with the smallest total motion can still
+give an undesirable melodic line in one voice. Use a grid rule when you
+want a resolution enforced at a specific step.
+[Multimodal Musicianship, SATB Part Writing](https://pressbooks.macalester.digital/multimodalmusicianship/chapter/satb-part-writing/)
+
+### Composer-defined rules
 
 `solve_grid(grid, rules, prefer=[], alternative=1, across=[], prefer_across=[])` fills a sequence of steps. Each row contains one cell per voice or parameter. A cell can fix a pitch, rest, duration, boolean or number, or list the permitted choices. Index rows from 1 in rules and access cells with zero-based `at`.
 
@@ -770,13 +931,29 @@ let grid = solve_grid([[c4, [c4, e4]], [d4, [d4, f4]]], [avoid_unisons]);
 
 A rule takes `(step, previous, current)` and returns a boolean. `previous` is empty at step 1. A preference takes the same arguments and returns a nonnegative integer cost. Total cost is summed across the passage, and `alternative=2` through `8` request successively ranked realizations where available. `check_grid(written, rules)` applies the same rules to an already filled grid and returns `[step, rule_name]` for each failure. Use pure functions so rule results depend only on their inputs and the project bindings they read.
 
+For a fixed bass and a flexible upper voice, a hard rule can encode
+allowed vertical intervals while a preference rewards small upper-voice
+movement. The step-one guard gives its entrance zero motion cost.
+
+```carmen
+def consonant(step, previous, current) {
+    let distance = pi(at(current, 0), at(current, 1)) % 12;
+    distance == 3 or distance == 4 or distance == 7 or distance == 8 or distance == 9;
+};
+def upper_motion(step, previous, current) {
+    if (step == 1) { 0; } else { pi(at(previous, 1), at(current, 1)); };
+};
+let options = [[c4, g4], [d4, [f4, a4, b4]], [e4, [g4, b4, c5]]];
+solve_grid(options, [consonant], prefer=[upper_motion]);
+```
+
 Use `cell == ~` to test for a rest. Pitch equality compares sounding pitch with tuning offsets. Durations compare exact fractions.
 
 Use `profile_grid(written)` to derive starting ranges and movement limits from authored notes. Each column reports `[lowest_pitch, highest_pitch, largest_leap_in_semitones, sounded_cells]`. It measures leaps between consecutive sounding cells and skips rests. You can reuse those values in another rule or adjust them before solving.
 
 Use [Quartet Revision](../examples/quartet-revision.carmen) via `carmen --try solve_grid` or Studio’s **Function Lab**. Set `revision` to `0` to hear the written quartet. In alternatives `1` through `4`, only the inner parts in bars 5–12 may change. The rule asks for thirds and sixths above the bass on downbeats and the preference favours small inner-voice motion. `original_issues` shows the steps that fail the downbeat rule.
 
-#### Rules across a passage
+### Rules across a passage
 
 Use `across` to relate distant steps, such as an opening and a return. Each entry is `[[step, ...], rule]`. Steps are in increasing order and use the same one-based numbering as local rules. The function gets one argument containing just those rows in order and returns a boolean. `prefer_across` takes entries of the same form and adds each function’s nonnegative integer cost once. Local and scoped costs contribute to the same ranking.
 
@@ -791,7 +968,7 @@ let line = solve_grid([[[c4, e4]], [d4], [g4], [e4]], [], across=form);
 
 [Imitation and Return](../examples/imitation-and-return.carmen) uses an eighth-note grid shared by two voices. One voice answers the other a fifth higher after a bar, each voice can attack or rest on its own steps, and the opening pitch returns in the final bar. Use `carmen --try imitation` or open the study in Studio’s **Function Lab**. Change `realization` to hear four admissible combinations of opening pitch and flute upbeat.
 
-#### Apply rules to written parts
+### Apply rules to written parts
 
 Use `score_pitch_grid(score, voices, first_bar, last_bar, movement_number=1)` to read the pitches of voices with shared written attacks. It produces one row per attack and one column per selected voice, in the order you supplied. Select a part by name or player ID. For a part with several voices, use `[player, staff_number, voice_number]`, with a one-based voice number. Bar numbers are inclusive and local to the chosen movement.
 
@@ -805,7 +982,7 @@ carmen --set realization=2 --export lilypond Revise.carmen Revised.ly
 
 To revise an imported work, save the output of `--import-musicxml` and bind its score with `let original = score …` as in [the quartet source](../examples/scoped-quartet/Original.carmen). Run `check_grid` on the original rows to see which constraints they fail, then use `solve_grid` with the freedoms you choose. The cited step numbers count the selected attacks, starting at one.
 
-#### Composition material and analysis
+### Composition material and analysis
 
 - `euclidean(pulses, steps, rotation=0)` returns a list of booleans with evenly distributed attacks. Positive rotation moves attacks to the right.
 - `random_walk(start, minimum, maximum, steps, length, seed)` returns integer values starting at `start`. Each choice must remain inside the bounds. Repeated steps in the list give those steps more weight. The same seed reproduces the walk.
@@ -815,6 +992,22 @@ To revise an imported work, save the output of `--import-musicxml` and bind its 
 - `weighted_choices(items, weights, length, seed)` draws repeatedly with replacement. Use one nonnegative integer weight per item. A weight of zero excludes an item and the same seed reproduces the draws.
 - `sieve(classes, steps, intersect=false)` returns one boolean per step, starting at step zero. Each class is `[positive_period, phase]`. The default marks steps in any class. Set `intersect=true` to require every class.
 - `rewrite_symbols(symbols, rules, passes)` repeatedly maps text symbols to lists of symbols. Each pass reads the previous list and replaces all matching symbols simultaneously. Symbols without a rule pass through unchanged.
+
+For a twelve-tone sketch, choose a row and make the matrix. The supplied
+row determines the order of pitch classes. The matrix provides related
+rows, while you choose register, rhythm and how to group the line.
+
+```carmen
+let row = [0, 1, 4, 2, 9, 5, 6, 3, 8, 7, 10, 11];
+let matrix = tone_row_matrix(row);
+let first_row = at(matrix, 0);
+1/8 (for (class in first_row) { transpose(c4, class); });
+```
+
+Split the row into three four-note phrases and use a different register
+for each. Compare the sound of those changes while keeping the classes
+and their order fixed.
+[Open Music Theory, Basics of Twelve-Tone Theory](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/09%3A_Twelve-Tone_Music/9.01%3A_Basics_of_Twelve-Tone_Theory)
 
 Try [Recurrence Study](../examples/recurrence-study.carmen) with `carmen --try recurrence` or in Studio’s Function Lab. A sieve places the flute attacks, a symbolic rewrite sets their register, and seeded weights select the pitches. Change the seed to hear different pitches over the same rhythm and cello line.
 
@@ -826,7 +1019,7 @@ let degrees = random_walk(0, 0, 7, [1, -1, 2], 8, 47);
 });
 ```
 
-#### Microtonal pitches
+### Microtonal pitches
 
 `tune(pitch, cents)` sets an offset from −99 to +99 cents while retaining the written base pitch. `edo(root, step, divisions)` finds a step in an equal division of the octave and rounds the result to the nearest cent. Steps can be negative or span octaves. Studio plays the tuned frequencies and places notes between semitone rows. Pitch intervals return fractional semitones where appropriate.
 
@@ -841,12 +1034,29 @@ LilyPond engraves other cent offsets beside the nearest semitone accidental. Mus
 
 Use `ratio_cents(numerator, denominator)` to express a tuning ratio as a cent interval and reuse a list of offsets with `scale_pitch(root, degree, offsets, period=1200)`. Start the list with zero and keep offsets in increasing order below the period. Degree zero is the root. Negative degrees and degrees beyond the list repeat by the period. The result rounds to the nearest cent.
 
+One cent is a hundredth of an equal-tempered semitone. A frequency
+ratio `r` spans `1200 × log₂(r)` cents. A 5:4 major third is about
+386 cents, so it sounds about 14 cents below the equal-tempered third.
+Play both thirds over the same root and listen for how the beating changes.
+[Huygens-Fokker, Scales and Temperaments](https://www.huygens-fokker.org/microtonality/scales.html)
+
 ```carmen
 let just_scale = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];
 1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, just_scale); });
 ```
 
-#### Scala scales and reference frequencies
+```carmen export
+score "Two thirds" {
+    @tempo 60;
+    @time_signature 2/4;
+    timeline {
+        part "Equal temperament" { 1/2 (c4, e4) p; 1/2 ~; };
+        part "Five to four" { 1/2 ~; 1/2 (c4, tune(e4, -14)) p; };
+    };
+};
+```
+
+### Scala scales and reference frequencies
 
 Convert a [Scala scale](https://www.huygens-fokker.org/scala/scl_format.html) to Carmen source with `carmen --import-scala 19-edo.scl > Tuning.carmen`. The exported `scala_steps` list keeps the scale’s written order and final period. Include it in a score and call `tuning_pitch(reference_hz, degree, scala_steps)`. Degree zero is the reference frequency. Positive and negative degrees repeat by the final period. Carmen rounds the final result to the nearest cent.
 
@@ -858,25 +1068,27 @@ let steps = [63.157894736842, 126.315789473684, 189.473684210526, 252.6315789473
 Assign a separate scale or reference to each part by constructing its pitches from those values. In [Nineteen Steps](../examples/scala-duet/Duet.carmen), the flute uses [19-EDO](../examples/scala-duet/19-edo.scl) with A at 432 Hz while the cello uses twelve-tone equal temperament with A at 440 Hz. The scale file supplies intervals. Carmen source supplies the pitch reference and degree sequence.
 
 ### Other constructs
-- `interval_class` or `ic`: returns the interval class of a given interval
-```carmen
-(0, 7) |> ic(); // Returns 5
-```
-- `interval_class_content(set)` returns six pair counts ordered by interval class 1 through 6.
 
-- `interval_class_vector` or `ic_vector`: return the interval class vector
-```carmen
-{0, 1, 2, 3} |> ic_vector(); // Returns [3, 2, 1, 0, 0, 0]
-```
-- `set_class`: Returns the list of pitch class sets that are in the set class of a pitch class set, which is the equivalence class of all pitch class sets that can be derived from it by transposition and inversion.
+Use pitch-class set analysis to compare harmonic colour across registers.
+
+| Function | Result |
+| --- | --- |
+| `interval_class(class1, class2)` or `ic(class1, class2)` | The shortest interval between two classes |
+| `interval_class_content(set)`, `interval_class_vector(set)` or `ic_vector(set)` | Six counts of unordered pairs, from interval class 1 to 6 |
+| `normal_form(set)` | The most compact ordering, shifted so its first class is 0 |
+| `prime_form(set)` | A shared representative for a set and its transpositions and inversions |
+| `set_class(set)` | The distinct transpositions and inversions of the set |
+
+In textbook exercises, normal order usually retains the original pitch
+classes. Carmen’s `normal_form` also transposes that arrangement to zero.
+An interval-class vector tells you which intervals are present and how
+often. Use prime form to test transposition and inversion equivalence.
+[Open Music Theory, Set Class and Prime Form](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/08%3A_20th-_and_21st-Century_Techniques/8.05%3A_Set_Class_and_Prime_Form)
 
 ```carmen
-{0, 3, 4} |> set_class(); // Returns [{0, 3, 4}, {1, 4, 5}, {2, 5, 6},...]
-```
-- `prime_form`: Returns the prime form of a pitch class set, which is the most compact representation of the set in ascending order, normalized to start with the lowest pitch class.
-
-```carmen
-{2, 5, 6} |> prime_form(); // Returns {0, 3, 4}
+normal_form({5, 8, 9, 1}); // {0, 3, 4, 8}
+prime_form({2, 5, 6}); // {0, 1, 4}
+interval_class_vector({0, 4, 7}); // [0, 0, 1, 1, 1, 0]
 ```
 
 ## Usage
@@ -887,7 +1099,7 @@ Run `carmen --version` to check which CLI build is active. In Studio, open **Car
 
 ### Editor integration
 
-Start the language server with `carmen --lsp`. It communicates over standard input and output. The server provides syntax highlighting, name completion, built-in help on hover, and syntax and include diagnostics while editing. Open project includes in the same editor session to use their unsaved contents.
+Start the language server with `carmen --lsp`. It communicates over standard input and output and provides name completion, built-in hover help, and syntax and include diagnostics. The editor integrations provide syntax highlighting. Open project includes in the same editor session to use their unsaved contents.
 
 Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runtime files](../editors/neovim/README.md). Point your editor at the `carmen` executable if it is outside your `PATH`. Hover over a built-in such as `range` to find its arguments and purpose. The CLI's `--functions` command searches the same catalog.
 
@@ -920,15 +1132,21 @@ comparison. [Studio guide](studio_guide.md#saved-takes-and-comparisons)
 
 ### Running Scripts
 
-Use `carmen --try counterpoint` to print an executable example. Save it to a file to change the domains and render another solution. In Studio, **Help → Function Lab…** opens editable examples with playback, a piano roll and notation.
+Run `carmen --help` for the available options. Save a built-in study
+before editing its rules. In Studio, **Help → Function Lab…** opens editable
+examples with playback, a piano roll and notation.
 
 To execute a Carmen script file, pass the filename as an argument to the `carmen` command:
 
 ```bash
-carmen your_script.carmen
+carmen --try counterpoint > counterpoint.carmen
+carmen counterpoint.carmen
+carmen --export wav counterpoint.carmen counterpoint.wav
 ```
 
-This will run the script and print any output to the console.
+Running a file prints its final value. Export commands expect that value
+to be a score. A file that ends in a list of pitches or a phrase can be
+useful for inspection or audition, then wrapped in a `score` for export.
 
 #### Projects with shared source
 
@@ -960,22 +1178,38 @@ included files, and **Save** writes them to the project.
 
 ### REPL
 
-If you run `carmen` without any arguments, it will start an interactive REPL session. This is a great way to experiment with the language, test musical ideas, or quickly evaluate expressions.
+Run `carmen` with no arguments to enter the interactive shell. It preserves
+bindings between prompts. Enter a complete expression on one line and omit
+its final `;` to display the result. Add `;` to evaluate quietly.
 
-```bash
-carmen
+```text
+let idea = 1/4 [c4, eb4, g4];
+idea |> transpose(7)
+\inspect idea
+\view idea
 ```
 
-You can type Carmen code directly into the REPL and see the results immediately.
-
 Press **Tab** after typing part of a function or variable name. Press **Tab**
-again to list ambiguous matches and see function signatures. Enter
-`\functions` to browse built-ins or `\functions rhythm` to search by name or
-description. From the shell, use `carmen --functions rhythm`.
+again to list ambiguous matches and see function signatures. **↑** and **↓**
+browse older lines. The REPL writes command history to `carmen_history.txt`
+in the directory where you started it.
+
+| REPL command | What it does |
+| --- | --- |
+| `\functions [query]` | Search the built-in catalog |
+| `\inspect name` | Show a binding’s contents and structure |
+| `\view name` | Draw a terminal piano roll for a supported musical binding |
+| `\help`, `\clear`, `\quit` | Get help, clear the screen or exit |
 
 ### Analysing a recording
 
-Select a window in a mono or stereo PCM or float WAV. Specify a start time and window length in seconds, then the number of peaks to keep. Carmen estimates frequencies and levels, and prints a standalone score with a chord you can audition or reuse. Append `eighth-tone` or `quarter-tone` to fit the generated pitches to a 25-cent or 50-cent grid for engraving. The reported frequencies and levels retain the measured values.
+Select a window in a mono or stereo PCM or floating-point WAV. Specify a
+nonnegative start, a window from 0.1 to 4 seconds, and 1–12 peaks. The
+window must fit in the file. Carmen estimates frequencies and levels and
+prints a standalone score with a chord you can audition or reuse.
+By default it rounds pitches to the nearest cent. Append `eighth-tone`
+or `quarter-tone` for a 25-cent or 50-cent engraving grid. The measured
+frequencies and levels retain their original estimates.
 
 ```sh
 carmen --spectrum bell.wav 0.25 0.5 6 eighth-tone > partials.carmen
@@ -984,9 +1218,30 @@ carmen --export musicxml partials.carmen partials.musicxml
 
 In **Function Lab**, select **Audio spectrum** to choose the WAV and see its detected peaks alongside the source. The analysis filters weak peaks and separates nearby peaks by the resolution of the window. Use a longer window when separating closely spaced partials.
 
-Run successive windows with `carmen --spectrum-sequence bell.wav 0 0.2 0.25 16 6 eighth-tone`. The arguments after the file are the start in seconds, window length, step between windows, frame count, and maximum peaks per frame. The output stores each frame’s time and its `[track ID, Hz, dBFS]` records. A track continues when a nearby peak persists in the next frame. Chords follow the detected frequencies and selected pitch grid, dynamics follow peak level, and empty frames become rests. The generated tempo approximates the frame spacing as eighth-note durations. Use **Frames** in Studio’s Audio Spectrum to plot the tracks and hear the original range beside the derived score.
+For a bell or struck metal, try one window near the attack and another in
+the decay. A short window localizes a transient in time. A longer window
+separates closer steady peaks but can mix material across the attack and
+decay. Peak levels are relative to digital full scale (dBFS). Partials can
+fall between integer multiples of a fundamental. Treat the transcription
+as measured material for orchestration and compare it with the source
+recording.
+[Julius O. Smith III, Additive Synthesis Analysis](https://www.dsprelated.com/freebooks/sasp/Additive_Synthesis_Analysis.html)
 
-#### Compose from partial tracks
+Run successive windows with `carmen --spectrum-sequence bell.wav 0 0.2 0.25 16 6 eighth-tone`.
+The arguments after the file are the start, window length, step between
+windows, frame count and maximum peaks per frame. Use a step of 0.025–4
+seconds and 1–128 frames. A step shorter than the window makes the
+successive windows overlap. The example needs at least 3.95 seconds of
+audio because its final window starts at 3.75 seconds and lasts 0.2 seconds.
+
+The output stores each frame’s time and its `[track ID, Hz, dBFS]` records.
+A track continues when a nearby peak persists in the next frame. Chords
+follow the selected pitch grid, dynamics follow peak level, and empty
+frames become rests. The generated tempo approximates the frame spacing
+as eighth-note durations. Use **Frames** in Studio’s Audio Spectrum to
+plot the tracks and hear the original range beside the derived score.
+
+### Compose from partial tracks
 
 Pass `data` to export the measured frames without a score. Include the file in a composition and use `spectral_voice(frames, track, duration, cents=25)` to turn one track into a timed phrase. The duration is the written time for each frame. The track’s level sets its dynamics, and frames without that track become rests. Use 1, 25, or 50 for the cent grid. Transform the phrase with the usual pitch, rhythm, and dynamics functions.
 
@@ -1076,15 +1331,20 @@ The general syntax is:
 carmen --export <format> <input_file> [output_file]
 ```
 
-- `<format>`: The desired output format. Currently supported formats are:
-    - `text`: A plain text representation of the score.
-    - `lilypond` or `ly`: The LilyPond sheet music format.
-    - `midi` or `mid`: A Type 1 MIDI file with named part tracks, tempo, and meter.
-    - `musicxml` or `xml`: Editable MusicXML 4.0 notation for a single movement.
-    - `wav`: Stereo Float32 audio at 44.1 kHz from the built-in renderer.
-    - `cue-sheet`: CSV with cue starts, rehearsal marks, exact musical positions, elapsed time, and picture timecode where defined.
-- `<input_file>`: The Carmen script that generates the score.
-- `[output_file]`: (Optional) The path to save the exported file. If omitted, the output will be printed to the standard output.
+| Format | What you get |
+| --- | --- |
+| `text` | A readable summary of the evaluated score |
+| `lilypond` or `ly` | Engraving source for print or PDF |
+| `midi` or `mid` | Standard MIDI with named part tracks and the shared clock |
+| `musicxml` or `xml` | Editable MusicXML 4.0 notation for one movement |
+| `wav` | Stereo 44.1 kHz Float32 audio using the score’s audition instruments |
+| `cue-sheet` | CSV with cue starts, rehearsal marks, musical positions and picture timecode |
+| `rhythm-analysis` | CSV of exact written [attacks](#comparing-written-bars-and-exporting-exact-attacks) |
+| `texture-analysis` | CSV of [register and density](#analysing-register-and-texture) by section |
+
+Pass the entry file as the input. When you omit the output path, the file
+data goes to standard output. Give binary exports such as MIDI and WAV
+an output path when working in a terminal.
 
 **Examples:**
 
@@ -1127,9 +1387,9 @@ Export reports unsupported meters and conflicting channel assignments.
 
 MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
 
-#### Programmable synthesis
+### Programmable synthesis
 
-At the start of a part, use `@harmonics` to set the starting amplitudes and `@synth (attack_ms, decay_ms, sustain, release_ms, target_harmonics, lowpass_hz)` to shape an instrument. The target amplitudes are reached progressively over each note. Use an empty target to keep the original harmonic balance. The envelope runs within the note’s sounding duration. The low-pass setting attenuates harmonics above the cutoff. Use zero for the dry signal.
+At the start of a part, use `@harmonics` to set the starting amplitudes and `@synth (attack_ms, decay_ms, sustain, release_ms, target_harmonics, lowpass_hz)` to shape an instrument. Give 1–16 amplitudes from 0 to 1, beginning with the fundamental and ascending by harmonic number. The target amplitudes are reached progressively over each note. Use an empty target to keep the original harmonic balance. The envelope runs within the note’s sounding duration. The low-pass setting attenuates harmonics above the cutoff. Use zero for the dry signal.
 
 ```carmen export
 score "Changing colour" {
@@ -1150,7 +1410,7 @@ carmen --export wav harmonic-envelope.carmen Dry.wav
 carmen --set filtered=1 --export wav harmonic-envelope.carmen Filtered.wav
 ```
 
-#### Print layouts for scores and parts
+### Print layouts for scores and parts
 
 Set `@page (paper, orientation, staff_size);` directly in a score for its LilyPond layout and PDFs. Paper can be `"a3"`, `"a4"`, `"b4"`, or `"letter"`. Orientation is `"portrait"` or `"landscape"`. The staff size is 10–40 points and can include a decimal. A declaration at the start of a part overrides all three settings for that player’s extracted part. Other parts inherit the score layout. A score without a declaration uses LilyPond’s defaults. The setting applies to engraving and leaves MIDI and MusicXML musical data unchanged.
 
@@ -1164,14 +1424,14 @@ score "Reading Session" {
 };
 ```
 
-For text, LilyPond, MIDI, or MusicXML export, `--part N` selects a player by its one-based position in the movement. Supply `--movement M` when the score has multiple movements. The isolated part keeps the shared meter, tempo, rehearsal marks, and silence through the end of the movement. The [Reading Session example](../examples/print-layout.carmen) has an A3 full score, an A4 flute part, and a Letter cello part.
+For text, LilyPond, MIDI, MusicXML or WAV export, `--part N` selects a player by its one-based position in the movement. Supply `--movement M` when the score has multiple movements. The isolated part keeps the shared meter, tempo, rehearsal marks, and silence through the end of the movement. The [Reading Session example](../examples/print-layout.carmen) has an A3 full score, an A4 flute part, and a Letter cello part.
 
 ```bash
 carmen --export lilypond examples/print-layout.carmen score.ly
 carmen --export lilypond --part 2 examples/print-layout.carmen cello.ly
 ```
 
-#### Heading fonts for scores and parts
+### Heading fonts for scores and parts
 
 Set `@heading_font "Space Grotesk";` directly in a score to use that font family for the score title and movement headings in LilyPond. Use `@heading_font "default";` to select LilyPond’s usual headings. Other text, music glyphs, and musical data keep their normal settings.
 
@@ -1190,8 +1450,6 @@ score "Fractures & returns" {
 A declaration at the start of a part applies to the extracted part. The full score continues to use its score setting. The CLI uses LilyPond’s default headings when there is no declaration. Install the named font on any computer that engraves the exported LilyPond file. Studio includes [Space Grotesk](https://floriankarsten.github.io/space-grotesk/) for its own rendering.
 
 ### Comparing written bars and exporting exact attacks
-
-These commands are available in Carmen 0.3.1 and later.
 
 ```sh
 carmen --compare-bars --movement "Return" before.carmen after.carmen > changes.csv
@@ -1231,8 +1489,6 @@ attack adds no overlap. Instrument transposition is applied to the reported
 pitches. An entirely silent section has a row with empty part fields.
 
 ### Trialling named controls and preparing a revised handoff
-
-These commands are available in Carmen 0.3.1 and later.
 
 ```sh
 carmen --set answer_interval=3 --export midi examples/controls-study/Study.carmen answer-3.mid

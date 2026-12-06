@@ -1,10 +1,22 @@
 # Carmen Studio User Guide
 
-Open **Help → Countercurrent Walkthrough** to compose a twelve-bar duet from a blank score. Studio includes the finished score under **File → Open Example → Countercurrent**. The **Help** menu also opens this guide and the language manual offline. **About Carmen Studio** displays the engine version. [Countercurrent walkthrough](studio_first_piece.md)
+Carmen Studio is a macOS workspace for writing a score, listening to
+revisions and preparing parts. An installed preview can open all three
+manuals from **Help** offline. **Carmen Studio → About Carmen Studio**
+shows the bundled engine version.
 
-Carmen Studio is a macOS workspace for composing, auditioning, and delivering Carmen scores. A fresh launch or **File → New Score** (⌘N) opens an untitled score with an empty part and a selected place to add notes. Draft recovery takes precedence. Use **File → Open Example → Return (150 bars)** for a playable score for twelve parts.
+## Start a score
 
-Open **Bach · BWV 269** from the examples to hear *Aus meines Herzens Grunde*. Solo a voice in the Parts inspector, or open Notation to read the four lines with the opening repeat written out.
+1. Choose **File → New Score** and type `1/4 g4;` in the selected part.
+2. Press **⌘Return** to run it and **⇧⌘P** to listen.
+3. Press **⌘S**, choose a folder and save the source as a `.carmen` file.
+
+The [Countercurrent walkthrough](studio_first_piece.md) builds that note
+into a flute and cello duet. To explore an existing score, choose
+**File → Open Example → Bach · BWV 269** and run *Aus meines Herzens Grunde*.
+Solo a voice in **Parts** or use **Notation** to read the four lines with the
+opening repeat written out. **Return (150 bars)** is a longer project for
+twelve parts with shared source files.
 
 ## Editing and playback
 
@@ -22,11 +34,25 @@ Use **Run Score** (⌘↵) to evaluate your edits and **Play** (⇧⌘P) to list
 
 Place the source cursor at a musical statement and choose **Insert Notes** (⌥⌘N). Type pitches, select notes on the treble staff, or choose a connected MIDI input. Set the duration and choose notes or a chord, then **Insert**. Studio writes an undoable Carmen edit. **File → Open Example → Multi-movement Rehearsal** demonstrates recurring players and labeled form.
 
-**File → Import MusicXML…** opens a UTF-8 partwise score or a compressed `.mxl` archive as an editable untitled draft. Studio reports unsupported notation with its location. It preserves opening pickups, numeric tempo marks, a single General MIDI program per part and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
+### Import an existing arrangement
+
+Choose **File → Import MusicXML…** for an editable draft from a partwise
+`.musicxml`, `.xml` or compressed `.mxl` file. Inspect the imported draft
+in **Notation** and check any warnings against the original part and
+measure. Pay particular attention to repeats, grace notes and ties within
+chords. [MusicXML import reference](language_manual.md#importing-musicxml)
 
 Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Studio’s built-in audio follows program changes at note attacks. Use a MIDI output or a DAW to hear imported pedals, controllers and bends. You can edit them as `@midi_event` declarations in the Carmen source. [MIDI import reference](language_manual.md#importing-midi)
 
 ### Choosing an audition instrument
+
+Use the **Audition output** menu in the transport to send playback to
+**Studio Audio** or a connected MIDI destination. In Studio Audio,
+`@midi_program` selects a built-in timbre and common names such as
+`@instrument "Cello";` select a fallback. Open **Instrument Study** to
+compare the same phrase on piano, pizzicato strings, cello and flute.
+Use MIDI output when you want a DAW or external instrument to receive
+the score’s program and controller data.
 
 Run the draft, then open **Parts** in the piano-roll inspector and click the
 piano-keys button for the player you want to hear. Choose a `.sf2` SoundFont,
@@ -35,8 +61,8 @@ first asks where to save it. Studio uses an existing bank inside the score
 folder or copies an external bank into `SoundFonts` beside the entry file.
 
 Save the score to keep the choice in its Carmen source. To reset a part, open
-its picker and choose **Use Built-in Sound**. The preset applies to Studio
-audition, WAV exports, and delivery stems. It stays with that player in the
+its picker and choose **Use Built-in Sound**. The preset applies to
+Studio Audio, WAV exports and delivery stems. It stays with that player in the
 selected movement even when you reorder the parts. Keep the SoundFonts in the
 project folder when moving the score. Save comparisons alongside the score
 to share the same banks. [SoundFont declarations](language_manual.md#auditioning-with-soundfonts)
@@ -45,7 +71,16 @@ to share the same banks. [SoundFont declarations](language_manual.md#auditioning
 
 The form ruler above the score shows movements, rehearsal sections, the audition range and the visible piano-roll window. Click a section or choose it from **Form** to select it. Drag across the ruler to scroll the piano roll. Orange ticks mark written changes when viewing one of the two compared takes.
 
-Drag horizontally in the piano roll to choose an audition and analysis range, or use **Range…** (⇧⌘R) to enter quarter-note beat positions precisely. Click the beat grid to seek. The transport shows the current bar and beat, and the score header shows the active take and passage. Switch from **Fit** to **32 beats**, **8 beats** or **2 beats** to change the amount of music in view. Use **Loop** in the transport and **Mute** or **Solo** in the **Parts** inspector to check how parts interact. Choose **Pitch Classes** to see the classes, prime form, and interval-class vector for the current passage and part.
+Drag horizontally in the piano roll to choose an audition and analysis
+range, or use **Range…** (⇧⌘R) for precise positions. The range fields count
+quarter notes from the start of the entire score. Enter **1** to **2** for
+the first quarter note. The end is exclusive. Choose **Clear Range** in
+the transport to return to the complete audition.
+
+Click the beat grid to seek. The transport shows the current bar and beat,
+and the score header shows the active take and passage. Use **Fit**,
+**32 beats**, **8 beats** or **2 beats** to change the visible window.
+Use **Loop** and **Mute** or **Solo** in **Parts** to check how parts interact.
 
 Use **Go to Bars…** (⇧⌘G) to choose a named movement and an inclusive bar range. Studio zooms the piano roll to the passage and shows its parts, using the movement’s meter. You can do this while editing a nested file or viewing notation. Re-running the score, switching takes or reopening a saved comparison resolves the same named movement and local bars again. **Run Score**, **Run Selection** and opening saved comparisons evaluate in the background. **Cancel Run** keeps the last valid take available for audition and export.
 
@@ -59,7 +94,9 @@ flute rhythm changes. The example opens as an editable copy. Choose **File →
 Save** to keep your own comparison. If you downloaded the comparison from the
 website, double-click the `.carmencomparison` file in Finder.
 
-Choose **Pin Take A**, edit the score, and use **Run Score** to create Take B. Switch takes to audition the same range and mix. The pitch-class chart shows both takes’ classes, prime forms and interval-class counts for the selected passage and part.
+Choose **Pin Take A** to hold the evaluated score. Edit the source and use
+**Run Score** to create Take B. Switch takes to audition the same range
+and mix. **Analysis → Changed Bars** locates the written changes.
 
 Use **Takes → Name and Save Comparison** to write a `.carmencomparison` file with both evaluated sources and the working draft. Open it in Studio to recover the pair. **Run Score** updates **Draft**. Use **Takes** to edit a checkpoint as a draft or explicitly replace a checkpoint with the evaluated draft. Matching parts and order let both takes share the comparison range, mix and analysis part. Named sections can remain selected across different part layouts.
 
@@ -75,11 +112,21 @@ Studio saves a local copy of the current draft as you edit and recovers it when 
 
 ## Analysis and note source
 
+Start by selecting a passage with **Go to Bars…** or **Range…**. Use
+**Pitch-Class Analysis** from the examples to try the **Pitch Classes**
+inspector. Select a part to compare its classes, prime form and
+interval-class vector with another passage or take.
+[Pitch-class set reference](language_manual.md#other-constructs)
+
+### Rhythm and tuning
+
 Open **Analysis → Rhythm Alignment** to compare up to four voices over the current passage in the score inspector. Orange marks show exact coincidences between at least two selected voices. Click the plot to loop a beat, or open **Exact onsets** to read the fractions and loop a shared attack by keyboard. **Export CSV…** saves the displayed take, passage and lanes with exact score-relative onset fractions and shared-attack flags. If a selected voice disappears or becomes ambiguous across takes, choose the voice again before exporting.
 
 Switch to **Beat Wheel** in Rhythm Alignment to read one beat clockwise from the top. The outer ring follows the first selected voice. A spoke joins voices that attack together. Step through beats, choose an attack to see notes from the selected parts, or choose **Loop Beat** to hear it repeatedly. **Show Notation** opens the player’s notation for that movement. **Show Source** reveals the expression that produced the note or opens the evaluated source in a preview.
 
 Open **Analysis → Pitch Tuning** to see the current piano-roll viewport on a cent scale. Select a part. Each line starts at the written attack, lasts for the written duration, and sits above or below the nearest semitone. A pitch exactly between two semitones appears as −50¢ from the upper key. Use the note picker or click a line to inspect a note, then loop its beat or navigate to its notation and source.
+
+### Written changes and source
 
 Use **Analysis → Changed Bars** on an A/B pair to jump to a written pitch, spelling, rhythm, marking, key or clef change. Click an orange tick on the form ruler or a row in the inspector to open the changed bar. For long scores, the inspector groups results by movements with matching unique names. Switch takes to inspect the corresponding bar even after the movement has moved. The movement's parts, voices, bar count and meter grid must match across both takes.
 
@@ -89,6 +136,8 @@ Open **File → Open Example → Generated Motif** and click a note in the piano
 
 Select the notes in a phrase definition and choose **Analysis → Find Selected Phrase Uses**, or choose **Find Note Uses** on a traced note. Studio outlines the matching notes in the evaluated take and lists their written use sites. Click a result to select its passage. A use site inside a loop can produce multiple sounded occurrences.
 
+### Register, harmony and motifs
+
 Open **Analysis → Texture by Section** to see each part’s sounding register and its peak number of simultaneous voices. The upper graph shows the ensemble peak by section. Click it or use the Section picker to select the corresponding passage. A chord counts as one voice, and a held note contributes to each section it overlaps.
 
 Use **Analysis → Harmonic Changes** to see where the sounding pitch-class set changes. Select a point to read its classes and show the passage up to the next change. Octave doublings count once, and cent deviations remain visible.
@@ -97,7 +146,11 @@ Mark a passage with at least two attacks and choose **Analysis → Find Transpos
 
 ## Auditioning variations
 
-Choose **Help → Function Lab…** to try a built-in on editable source. Run after changing the example, play it, and switch between the piano roll and notation. Use **Copy Source** to reuse the music. Select **Audio spectrum** to analyse a window of a WAV. The chart shows frequency and level. Under **Pitch grid**, choose **Eighth tones (25¢)** or **Quarter tones (50¢)** to engrave the generated music. **Nearest cent** gives finer resolution for playback.
+### Function Lab
+
+Choose **Help → Function Lab…** to try a built-in on editable source.
+Run after changing the example, play it, and switch between piano roll
+and notation. Use **Copy Source** to reuse the music.
 
 Choose **Between Semitones** in Function Lab to hear an eighth-tone flute and viola duet. Use **Show Notation** to see `+25¢` or `−25¢` beside the nearest semitone accidental. The same signs appear in a player’s PDF. [Microtonal pitch reference](language_manual.md#microtonal-pitches)
 
@@ -111,13 +164,31 @@ Choose **Imitation and Return** to hear how a rule can connect non-adjacent step
 
 Open **File → Open Example → A Quartet Revision** and choose bar 2. In **Controls**, audition realization `0` for the written quartet and `1` through `4` for different replacements. The tenor opening and alto answer can change while the other notes keep their pitches and timing. In **Function Lab → Current project**, run `original_issues;` to see the named rule each original attack failed. [Apply rules to written parts](language_manual.md#apply-rules-to-written-parts)
 
-In Audio Spectrum, set **Frames** above one and choose the step between windows to follow partials through time. Select a point on the plot to set a new start time, then analyse again. **Play Recording** auditions the source range and **Play** auditions the generated music. Silent frames become rests.
+### From recording to score
+
+In Function Lab, select **Audio spectrum** and choose a WAV. Set a start
+time and window length in seconds. Choose **Eighth tones (25¢)** or
+**Quarter tones (50¢)** under **Pitch grid** for a familiar notation grid.
+**Nearest cent** gives finer resolution. Choose **Analyse** to see peaks
+by frequency and level. **Play Recording** auditions the source range
+and **Play** auditions the generated music.
+
+Set **Frames** above one and choose the step between windows to follow
+partials through time. Select a point on the plot to set a new start time,
+then analyse again. Silent frames become rests.
 
 Choose a partial and select **Preview Track** to hear it on its own. Select a note in the piano roll and choose **Play Source Window** to hear the segment of the recording that produced it. **Copy Track Data** copies the measurements as Carmen source. Save them in a separate `.carmen` file, include it in your score, and use `spectral_voice` to assign individual tracks to parts. [Compose from partial tracks](language_manual.md#compose-from-partial-tracks)
 
+### Trial a change in the draft
+
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.
 
-While looping with Studio’s built-in audio, edit the draft and choose **Queue Draft at Next Bar** from the clock menu. If the new draft shares the players and audition range, Studio switches on the barline without restarting playback. Queue early in the bar so the draft can evaluate before its audio is buffered.
+While looping with Studio Audio, edit the draft and choose **Queue Draft
+at Next Bar** from the transport clock menu. Studio switches at an
+available shared barline when the new draft has matching players and
+audition range. Queue early enough for evaluation and audio buffering.
+The transport shows the target bar and **Cancel Queued Draft**. A later
+source change clears the queued evaluation.
 
 Open **File → Open Example → Seeded Pitch Shuffle**. In bar 2, select a note in the shuffled **Theme** part or browse via **Note Source** and choose **Try Pitch Shuffle…**. Pick a seed and use **Audition** over the current range and mix. **Apply to Draft** writes the new seed as one undoable source edit and runs the score in the background. Studio offers the control on an evaluated draft when the shuffle uses a literal piped seed in its source, such as `theme |> shuffle_pitches(7)`. The example keeps its exact rhythm and pulse in both takes.
 
@@ -125,19 +196,28 @@ Open **File → Open Example → Controls Study**, then use **Controls** in the 
 
 After evaluating a named control with **Audition**, use **Save Trial Source…** to keep a standalone copy with the chosen value and expanded project includes. Save each trial under its own name, then reopen it in Studio or run it with the CLI to rebuild the full score. Saving a trial leaves the project and both checkpoints in place.
 
-Open **File → Open Example → Pitch Study** and audition `colour` at `0` and `1` in **Controls**. The theme's pitches and chords change over the same rhythm and expression. The lower pulse stays fixed. Use **Save Trial Source…** to reopen either variation and **Rhythm Alignment** to check that the attacks still line up.
-
-Open **File → Open Example → Dynamics Study** to hear `with_dynamics` shape the answer from piano to forte while the written notes, rhythm and lower pulse stay fixed. Edit the list of markings and choose **Run Score** to audition another contour.
-
-Open **File → Open Example → Voicing Study** and set `close_voicing` to `1` in **Controls** to pull the progression into a common register. Set `detached` to `1` to shorten the first two chords and accent the second. Compare notation and piano roll over the same pulse, then save the trial source or export it to MIDI and MusicXML.
-
-Open **File → Open Example → Rhythm Study** to hear a theme, a rhythmic variation, and a return against the same lower part. Edit the four durations in `with_rhythm` to try a new timing pattern. Use **Go to Bars… → Form Outline** to audition a section.
+| Open Example | Try |
+| --- | --- |
+| **Pitch Study** | Set `colour` to `1`. Use **Rhythm Alignment** to verify that the new pitches keep the same attacks. |
+| **Dynamics Study** | Edit the markings in `with_dynamics` to change the shape of the answer over the same pulse. |
+| **Voicing Study** | Set `close_voicing` to `1` and compare chord spacing. Set `detached` to `1` and hear the shortened chords and accent. |
+| **Rhythm Study** | Change the four durations in `with_rhythm`, keeping their total. Use **Form Outline** to compare the theme and answer. |
+| **Harmonic Envelope** | Set `filtered` to `1` and listen to the same passage with a lower cutoff. [Synthesis reference](language_manual.md#programmable-synthesis) |
 
 ## Notation and export
 
 Switch to **Notation** to see the displayed take beside the code. Open the **Full Score** menu above the pages and choose a movement, then **All Players** or an individual player. Studio keeps an unambiguous selection by player ID or name after an edit or take change. If it cannot identify the selection, choose a score or player again.
 
-The upper **Export** group uses the selected full-score take for PDF, MIDI and LilyPond source, including after a source diagnostic. MusicXML writes one movement per file. For a multi-movement score, choose **MusicXML · Movement** or **MIDI · Movement** for a file with local timing and inherited settings. A named checkpoint and the movement appear in the suggested filename. Carmen looks for LilyPond on `PATH` and in the usual Homebrew and MacPorts locations. For a standalone install, select `bin/lilypond` when prompted. [LilyPond downloads](https://lilypond.org/download.html)
+The upper **Export** group uses the last successful full-score result of the
+selected take. Choose **Run Score** after editing and check the displayed
+take before exporting. For a multi-movement score, **MusicXML · Movement**
+or **MIDI · Movement** produces a file with local timing and inherited
+settings. MusicXML writes one movement per file.
+[Export format reference](language_manual.md#exporting-scores)
+
+Studio looks for LilyPond in the app bundle, on `PATH` and in the usual
+Homebrew and MacPorts locations. For a standalone install, select
+`bin/lilypond` when prompted. [LilyPond downloads](https://lilypond.org/download.html)
 
 Choose **Export → PDF · Player Part** to save one player’s printable part from the selected take. **PDF · Movement** saves all players in one movement of a multi-movement score. The PDFs keep the movement’s inherited settings and rehearsal marks. Each engraved movement or player part closes with a thin–thick final barline, including unmetered music.
 
@@ -151,12 +231,6 @@ The lower **Export** group uses the displayed audition. **MIDI · Selected Passa
 
 **Export → Deliver Movement…** packages the active take’s score PDF, individual player PDFs, MusicXML, MIDI, full-movement reference WAV and one aligned stereo WAV per part. The PDFs reuse the movement’s clock and rehearsal marks. Every stem starts at the first beat and has the same length. The manifest lists the stems and duration. Repeating a delivery creates a new folder alongside the previous copy.
 
-Open **Instrument Study** to hear one phrase on piano, pizzicato strings, cello and flute. Parts can set `@midi_program` to choose a General MIDI program in MIDI exports and a synthesized timbre in Studio and WAV exports. When there’s no program, common names such as `@instrument "Cello";` select a built-in timbre. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics. To play a hardware or software instrument over MIDI, choose **Audition output** in the transport and select a connected MIDI destination.
-
-Open **File → Open Example → Harmonic Envelope** to audition an instrument with an envelope and a changing harmonic balance. Try `filtered` at 0 and 1 in **Controls** to hear the cutoff alter the timbre over the same passage. Export each take as WAV to compare them on the same clock. [Programmable synthesis](language_manual.md#programmable-synthesis)
-
-While the draft is playing, choose **Queue Draft at Next Bar** in the transport’s scheduling menu to evaluate a revision and apply it at the next available shared barline. The transport shows the queued bar and lets you cancel it. A later source change invalidates a queued evaluation. Playback switches when the transport reaches the boundary.
-
 When a movement declares `@cue`, open **Picture Reference** from its timecode menu. Set **File starts at** if the video’s first frame uses a nonzero timecode. **Play Score** follows the score clock, including tempo changes. The cue’s ID and revision name its delivery. MIDI carries the cue offset. The Broadcast WAV reference and stems carry the same placement sample as the manifest, which also gives the timecode for manual placement.
 
 Open **Analysis → Cue Sheet…** or choose it from the transport’s timecode menu. The sheet follows the active full-score take and lists cue starts and rehearsal marks with bar, beat, movement elapsed time, and picture timecode. Pick a movement or show the whole score. **Jump to Mark** auditions from the exact mark to the next mark or movement end on the next Play. **Export CSV…** preserves the current movement filter and named take. Movement deliveries include **Cue Sheet.csv** when the movement has cue points. Try **File → Open Example → Cue Sheet** for a tempo and meter change on the way to a picture hit.
@@ -165,7 +239,20 @@ On an approved and revised pair, choose **Analysis → Compare Cue Timing…** t
 
 In the Ableton Live 12 Lite Arrangement test, both versions of the cue used the manual drop position at 5.1.1 and occupied the same two MIDI tracks. Choose **No** at Live’s tempo and time-signature prompt to retain the receiving Set’s clock.
 
-The MIDI save panel shows the passage length in quarter-note beats. In the Live Session test, the 1.5-beat file imported its named parts and Live set the loop to one full bar. Set the loop length in Live to the value from the save panel for excerpts that end partway through a bar.
+The MIDI save panel shows the passage length in quarter-note beats. Set
+the receiving clip’s loop length to that value for an excerpt that ends
+partway through a bar. Some sequencers round the imported loop to a full bar.
+
+## Troubleshooting
+
+| What you see | What to check |
+| --- | --- |
+| The editor plays an older draft | Run the score. Fix the first reported error, choose **Draft** if a comparison is open and check the displayed take. |
+| The excerpt or WAV ends early | Clear the audition range and turn off solo or mute as needed. Use **Return to Score** if the transport is playing a selection. |
+| Save asks for a folder | Give an untitled score a `.carmen` filename, or choose a writable folder for a bundled project copy. With a comparison open, the save target is its `.carmencomparison` file. |
+| An included file cannot be opened | In **Project Files → Includes**, check the path relative to the source that declares it. Copy the full project folder when moving a score. |
+| Notation cannot produce a PDF | Use **Choose LilyPond…** and **Retry**. Check the diagnostic and try **LilyPond…** to keep a copy of the engraving source. |
+| An instrument sounds wrong | Check **Audition output**, the selected player’s preset and any missing `.sf2` bank. A receiver may use a different patch from Studio Audio. |
 
 ## Keyboard shortcuts
 
@@ -176,6 +263,8 @@ The MIDI save panel shows the passage length in quarter-note beats. In the Live 
 | Save | ⌘S |
 | Command Palette | ⌘K |
 | Find in Source | ⌘F |
+| Complete Name | ⌃⇧Space |
+| Show Function Help | ⌃⇧K |
 | Run Score | ⌘Return |
 | Run Selection | ⌥Return |
 | Insert Notes | ⌥⌘N |
