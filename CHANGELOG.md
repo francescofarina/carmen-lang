@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/francescofarina/carmen-lang/compare/v0.6.0...v0.7.0) - 2026-12-06
+
+### Added
+
+- add configurable LilyPond heading fonts ([#51](https://github.com/francescofarina/carmen-lang/pull/51))
+
+### Other
+
+- Trace computed pitches and document Studio listening views ([#49](https://github.com/francescofarina/carmen-lang/pull/49))
+
 ## [0.6.0](https://github.com/francescofarina/carmen-lang/compare/v0.5.2...v0.6.0) - 2026-12-05
 
 ### Added
