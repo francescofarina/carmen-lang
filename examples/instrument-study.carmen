@@ -1,0 +1,18 @@
+// One phrase, four sounds. Offsets are in whole notes.
+let motif = [1/8 a4, 1/8 c5, 1/4 b4];
+
+score "Instrument Study" {
+    @tempo 96;
+    timeline {
+        part "Instrument Study" {
+            @midi_program 1; // Piano
+            @midi_event (1/2, "program", 46); // Pizzicato strings
+            @midi_event (1, "program", 43); // Cello
+            @midi_event (3/2, "program", 74); // Flute
+            motif;
+            motif;
+            motif;
+            motif;
+        };
+    };
+};

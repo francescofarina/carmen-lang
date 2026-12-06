@@ -569,6 +569,7 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                     }
                 }
                 "tied" | "tuplet" => {}
+                "fermata" => markings.push("fermata".into()),
                 "slur"
                     if marking
                         .attribute("number")

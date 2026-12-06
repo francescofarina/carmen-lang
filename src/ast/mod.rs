@@ -91,6 +91,7 @@ impl Literal {
                 | "legato"
                 | "accent"
                 | "tenuto"
+                | "fermata"
                 | "marcato"
                 | "sforzando"
                 | "slur_start"

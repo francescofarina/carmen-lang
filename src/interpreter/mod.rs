@@ -1071,7 +1071,11 @@ impl Interpreter {
                 };
                 let time = match time {
                     Value::Duration(time) => time.fraction.checked(*span)?,
-                    Value::Number(0.0) => Fraction::new(0, 1),
+                    Value::Number(time)
+                        if time.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(time) =>
+                    {
+                        Fraction::new(*time as u32, 1)
+                    }
                     _ => return Err(invalid()),
                 };
                 let number = |value: &Value, low: i32, high: i32| {

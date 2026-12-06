@@ -382,7 +382,12 @@ impl LilyPondExporter {
             .unwrap();
         }
 
-        output.push_str("  \\layout { }\n");
+        // Staff names repeat on later systems, which otherwise have no indentation.
+        if timeline.is_some_and(|timeline| timeline.parts.len() > 1) {
+            output.push_str("  \\layout { short-indent = 15\\mm }\n");
+        } else {
+            output.push_str("  \\layout { }\n");
+        }
         if midi {
             output.push_str("  \\midi { }\n");
         }
@@ -1317,6 +1322,7 @@ impl LilyPondExporter {
                 Attribute::Staccato => "-.",
                 Attribute::Accent => "->",
                 Attribute::Tenuto => "--",
+                Attribute::Fermata => "\\fermata",
                 Attribute::SlurStart => "(",
                 Attribute::SlurEnd => ")",
             })

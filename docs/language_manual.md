@@ -76,7 +76,8 @@ Metadata are specified as `@` statements. They provide additional information ab
   - Dynamics persist across sequential notes and chords within the same sequence until a new dynamic is specified.
 
 - **Attribute:** Written markings on a note or chord.
-  - Carmen supports `staccato`, `accent`, `tenuto`, `slur_start`, and `slur_end`.
+  - Carmen supports `staccato`, `accent`, `tenuto`, `fermata`, `slur_start`, and `slur_end`.
+  - `fermata` marks a written hold in LilyPond and MusicXML. Set explicit tempo changes when the hold should change the playback clock.
   - Attributes apply only to the specific note/chord they follow and do not persist like dynamics.
   - LilyPond and MusicXML carry these markings. Studio audition and MIDI use the written durations and dynamics.
 
@@ -186,6 +187,14 @@ piccolo. Use the same `@player` ID and `@channel` when that player returns.
 Set a 1-based General MIDI program with `@midi_program 74;` at the start of
 a part. Whole-score MIDI can change programs when that player returns in a
 new movement.
+
+Studio’s built-in audition and CLI WAV export use synthesized timbres for
+General MIDI programs. A program change affects notes starting at or after that
+offset. With no program yet in effect, playback looks for a common name such
+as Piano, Cello, Clarinet or Flute in `@instrument`, or in the part name when
+`@instrument` is absent. These name matches are for audio only. Write
+`@midi_program` to assign the program in MIDI exports. The same phrase plays
+four times with different sounds in [Instrument Study](../examples/instrument-study.carmen).
 
 For Studio’s built-in audio and WAV exports, `@harmonics [1, 0.5, 0.2];` at the start of a part defines its additive sound. The first level is the fundamental, followed by ascending harmonics. Supply 1 to 16 levels from 0 to 1. Studio omits partials above its playback bandwidth. MIDI receivers use the assigned instrument and program.
 
@@ -677,7 +686,7 @@ let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
 let answer = theme |> with_dynamics(["p", "mf", "f"]);
 ```
 
-- `with_articulations(phrase, groups)` replaces the local staccato, accent and tenuto markings. Give one group for every note or chord. Rests take no group. Use a name, a list of names for combined markings, or `[]` to clear a slot. The phrase keeps its pitches, exact durations, dynamics and slurs. Studio and MIDI play staccato at half the written duration and accents with 12 added velocity units, capped at 127. Tenuto uses the full written duration.
+- `with_articulations(phrase, groups)` replaces the local staccato, accent, tenuto and fermata markings. Give one group for every note or chord. Rests take no group. Use a name, a list of names for combined markings, or `[]` to clear a slot. The phrase keeps its pitches, exact durations, dynamics and slurs. Studio and MIDI play staccato at half the written duration and accents with 12 added velocity units, capped at 127. Tenuto uses the full written duration.
 
 ```carmen
 let phrase = [1/8 c4 p slur_start, 1/8 ~, 1/4 (db4, f4) mf slur_end, 1/2 g4];

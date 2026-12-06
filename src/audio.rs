@@ -138,6 +138,11 @@ impl AudioRender {
             if !audible(index) {
                 continue;
             }
+            let default_program = part
+                .instrument
+                .as_deref()
+                .or(part.name.as_deref())
+                .and_then(named_program);
             for note in &track.notes {
                 if note.sounding_end.to_f64() <= range.start || note.start.to_f64() >= range.end {
                     continue;
@@ -152,7 +157,8 @@ impl AudioRender {
                     .programs
                     .range(..=note.start)
                     .next_back()
-                    .map(|(_, &program)| program);
+                    .map(|(_, &program)| program)
+                    .or(default_program);
                 let pitch = f64::from(note.midi) + f64::from(note.pitch.cents()) / 100.0;
                 let hz = 440.0 * 2.0_f64.powf((pitch - 69.0) / 12.0);
                 let left = index % 2 == 0;
@@ -284,15 +290,6 @@ fn instrument(
     hz: f64,
     left: bool,
 ) -> (Envelope, Vec<(f64, f64)>) {
-    let (attack, second, third) = match program {
-        Some(24..=39) => (110.0, 0.38, 0.18),
-        Some(40..=55) => (1350.0, 0.42, 0.25),
-        Some(56..=63) => (420.0, 0.6, 0.34),
-        Some(64..=71) => (360.0, 0.14, 0.38),
-        Some(72..=79) => (620.0, 0.1, 0.04),
-        None => (290.0, if left { 0.25 } else { 0.4 }, 0.0),
-        _ => (280.0, 0.28, 0.12),
-    };
     let harmonics = part
         .context_changes
         .iter()
@@ -309,13 +306,70 @@ fn instrument(
             MetadataValue::Synth(settings) => Some(settings),
             _ => None,
         });
+    let fallback = [1.0, if left { 0.25 } else { 0.4 }];
+    let (attack, decay, sustain, release, default) = match program {
+        // Program bytes are zero-based. The shape is attack, decay, sustain, release and partial amplitudes.
+        Some(0..=3) => (3.0, 450.0, 0.24, 38.0, &[1.0, 0.63, 0.27, 0.15, 0.06][..]),
+        Some(4..=7) => (2.0, 310.0, 0.26, 24.0, &[1.0, 0.14, 0.46, 0.07, 0.20][..]),
+        Some(8..=15) => (
+            1.5,
+            210.0,
+            0.09,
+            50.0,
+            &[1.0, 0.03, 0.10, 0.52, 0.04, 0.09][..],
+        ),
+        Some(16..=23) => (8.0, 0.0, 1.0, 16.0, &[1.0, 0.52, 0.06, 0.21][..]),
+        Some(24..=31 | 45) => (2.5, 180.0, 0.17, 26.0, &[1.0, 0.44, 0.54, 0.22, 0.18][..]),
+        Some(32..=39) => (4.0, 290.0, 0.40, 30.0, &[1.0, 0.72, 0.09, 0.09][..]),
+        Some(40..=41 | 44 | 48..=51) => (
+            63.0,
+            75.0,
+            0.90,
+            56.0,
+            &[1.0, 0.73, 0.56, 0.28, 0.25, 0.14][..],
+        ),
+        Some(42..=43) => (
+            78.0,
+            90.0,
+            0.90,
+            64.0,
+            &[1.0, 0.36, 0.62, 0.11, 0.22, 0.09][..],
+        ),
+        Some(46..=47) => (3.0, 475.0, 0.16, 49.0, &[1.0, 0.29, 0.16, 0.09][..]),
+        Some(52..=55) => (53.0, 0.0, 1.0, 54.0, &[1.0, 0.33, 0.53, 0.06][..]),
+        Some(56..=63) => (
+            19.0,
+            80.0,
+            0.82,
+            24.0,
+            &[1.0, 0.95, 0.62, 0.46, 0.32, 0.14][..],
+        ),
+        Some(71) => (
+            27.0,
+            65.0,
+            0.94,
+            36.0,
+            &[1.0, 0.045, 0.57, 0.034, 0.21, 0.06][..],
+        ),
+        Some(64..=70) => (
+            24.0,
+            90.0,
+            0.88,
+            34.0,
+            &[1.0, 0.22, 0.71, 0.14, 0.24, 0.11][..],
+        ),
+        Some(72..=79) => (34.0, 0.0, 1.0, 40.0, &[1.0, 0.12, 0.025, 0.014][..]),
+        Some(80..=103) => (14.0, 0.0, 1.0, 37.0, &[1.0, 0.44, 0.33, 0.25, 0.19][..]),
+        Some(104..=119) => (3.0, 245.0, 0.22, 35.0, &[1.0, 0.36, 0.21, 0.40][..]),
+        _ => (290.0 / 44.1, 0.0, 1.0, 1500.0 / 44.1, &fallback[..]),
+    };
     let frames = |ms| ms * f64::from(SAMPLE_RATE) / 1000.0;
     let envelope = settings.map_or(
         Envelope {
-            attack,
-            decay: 0.0,
-            sustain: 1.0,
-            release: 1500.0,
+            attack: frames(attack),
+            decay: frames(decay),
+            sustain,
+            release: frames(release),
         },
         |settings: &SynthSettings| Envelope {
             attack: frames(settings.attack_ms),
@@ -324,13 +378,19 @@ fn instrument(
             release: frames(settings.release_ms),
         },
     );
-    let default = [1.0, second, third];
-    let from = harmonics.unwrap_or(&default);
+    let from = harmonics.unwrap_or(default);
     let target = settings
         .filter(|settings| !settings.target.is_empty())
         .map(|settings| settings.target.as_slice());
     let normal = if harmonics.is_some() {
         from.iter().sum::<f64>().max(1.0)
+    } else if program.is_some() {
+        // Match the useful listening level of single-part tones without flattening their dynamics.
+        from.iter()
+            .map(|level| level * level)
+            .sum::<f64>()
+            .sqrt()
+            .max(1.0)
     } else {
         1.0
     };
@@ -354,4 +414,43 @@ fn instrument(
         })
         .collect();
     (envelope, partials)
+}
+
+fn named_program(instrument: &str) -> Option<u8> {
+    Some(match instrument.trim().to_ascii_lowercase().as_str() {
+        "piano" | "grand piano" | "acoustic grand piano" => 0,
+        "electric piano" => 4,
+        "harpsichord" => 6,
+        "celesta" => 8,
+        "glockenspiel" => 9,
+        "vibraphone" => 11,
+        "marimba" => 12,
+        "xylophone" => 13,
+        "organ" => 19,
+        "guitar" | "acoustic guitar" => 24,
+        "bass" | "acoustic bass" => 32,
+        "violin" | "violins" => 40,
+        "viola" | "violas" => 41,
+        "cello" | "cellos" | "violoncello" => 42,
+        "double bass" | "contrabass" => 43,
+        "pizzicato strings" => 45,
+        "harp" => 46,
+        "timpani" => 47,
+        "strings" | "string ensemble" => 48,
+        "choir" => 52,
+        "trumpet" => 56,
+        "trombone" => 57,
+        "tuba" => 58,
+        "horn" | "french horn" => 60,
+        "brass" => 61,
+        "saxophone" | "alto sax" => 65,
+        "oboe" => 68,
+        "english horn" | "cor anglais" => 69,
+        "bassoon" => 70,
+        "clarinet" => 71,
+        "piccolo" => 72,
+        "flute" => 73,
+        "recorder" => 74,
+        _ => return None,
+    })
 }

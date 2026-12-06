@@ -414,6 +414,7 @@ fn write_piece(
                         Attribute::Staccato => articulations.push_str("<staccato/>"),
                         Attribute::Accent => articulations.push_str("<accent/>"),
                         Attribute::Tenuto => articulations.push_str("<tenuto/>"),
+                        Attribute::Fermata => out.push_str("<fermata/>"),
                         Attribute::SlurStart => out.push_str("<slur type=\"start\"/>"),
                         Attribute::SlurEnd => out.push_str("<slur type=\"stop\"/>"),
                     }
