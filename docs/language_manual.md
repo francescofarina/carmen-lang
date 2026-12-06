@@ -803,6 +803,11 @@ To revise an imported work, save the output of `--import-musicxml` and bind its 
 - `tone_row_matrix(row)` returns twelve rows of twelve numeric pitch classes. Supply twelve distinct pitches, pitch classes, or integers from 0 to 11. The first row is your original row.
 - `motif_matches(line, motif)` finds overlapping, transposed occurrences in a list of pitches. Each match is `[one_based_step, transposition_in_semitones]`. Intervals account for tuning offsets. `interval_histogram(line)` returns `[signed_semitones, count]` for adjacent notes.
 - `harmonic_changes(score)` returns `[whole_note_fraction, pitch_classes]` at each change in the set of sounding pitches. The time is an exact fraction string and classes are semitones from C modulo twelve. Held and octave-doubled notes count once. A rest inside the score has an empty set.
+- `weighted_choices(items, weights, length, seed)` draws repeatedly with replacement. Use one nonnegative integer weight per item. A weight of zero excludes an item and the same seed reproduces the draws.
+- `sieve(classes, steps, intersect=false)` returns one boolean per step, starting at step zero. Each class is `[positive_period, phase]`. The default marks steps in any class. Set `intersect=true` to require every class.
+- `rewrite_symbols(symbols, rules, passes)` repeatedly maps text symbols to lists of symbols. Each pass reads the previous list and replaces all matching symbols simultaneously. Symbols without a rule pass through unchanged.
+
+Try [Recurrence Study](../examples/recurrence-study.carmen) with `carmen --try recurrence` or in Studio’s Function Lab. A sieve places the flute attacks, a symbolic rewrite sets their register, and seeded weights select the pitches. Change the seed to hear different pitches over the same rhythm and cello line.
 
 ```carmen
 let rhythm = euclidean(3, 8);

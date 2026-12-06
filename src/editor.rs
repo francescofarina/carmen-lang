@@ -47,6 +47,12 @@ const STUDIES: &[Study] = &[
     Study::builtin("with_dynamics", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_dynamics([\"p\", \"mp\", \"mf\", \"f\"]);\n[theme, answer];\n"),
     Study::builtin("with_articulations", "let theme = 1/4 [c4, e4, g4, c5] mp;\nlet answer = theme |> with_articulations([\"staccato\", [\"staccato\", \"accent\"], [], \"tenuto\"]);\n[theme, answer];\n"),
     Study::builtin("retrograde", "let theme = [1/8 c4, 3/8 e4, 1/4 ~, 1/4 gs4];\n[theme, theme |> retrograde()];\n"),
+    Study {
+        name: "recurrence",
+        function: "sieve",
+        title: Some("Recurrence Study"),
+        source: include_str!("../examples/recurrence-study.carmen"),
+    },
 ];
 
 pub fn function_study(name: &str) -> Option<&'static str> {

@@ -827,3 +827,66 @@ fn pitch_grid_selects_one_staff_voice_in_the_requested_movement() {
         "[[[f#3], [bb3]], [[d4], [e4]], [[c4]]]"
     );
 }
+
+#[test]
+fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
+    assert_eq!(
+        run("sieve([[3, 0], [2, 1]], 6);").unwrap().to_string(),
+        "[true, true, false, true, false, true]"
+    );
+    assert_eq!(
+        run("sieve([[3, 0], [2, -1]], 6, intersect=true);")
+            .unwrap()
+            .to_string(),
+        "[false, false, false, true, false, false]"
+    );
+    assert_eq!(
+        run(r#"rewrite_symbols(["A"], [["A", ["A", "B"]], ["B", ["A"]]], 4);"#)
+            .unwrap()
+            .to_string(),
+        r#"["A", "B", "A", "A", "B", "A", "B", "A"]"#
+    );
+    let draw = |seed| {
+        run(&format!(
+            "weighted_choices([c4, d4, e4], [0, 3, 2], 24, {seed});"
+        ))
+        .unwrap()
+    };
+    assert_eq!(draw(71), draw(71));
+    assert_ne!(draw(71), draw(72));
+    assert!(!draw(71).to_string().contains("c4"));
+    assert!(run("weighted_choices([c4], [0], 1, 2);").is_err());
+    assert!(run(r#"rewrite_symbols(["A"], [["A", ["A", "A"]]], 20);"#).is_err());
+    let draft = include_str!("../../examples/recurrence-study.carmen");
+    let take = |seed| {
+        let Value::Score(score) =
+            run_with_controls(draft, &BTreeMap::from([("seed".into(), seed)])).unwrap()
+        else {
+            panic!("Expected a scored recurrence study")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let a = take(17);
+    let b = take(19);
+    let projection = |p: &Performance| {
+        p.tracks[0]
+            .notes
+            .iter()
+            .map(|note| (note.start, note.pitch))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(projection(&a), projection(&take(17)));
+    assert_ne!(projection(&a), projection(&b));
+    assert_eq!(
+        a.tracks[0]
+            .notes
+            .iter()
+            .map(|note| note.start)
+            .collect::<Vec<_>>(),
+        b.tracks[0]
+            .notes
+            .iter()
+            .map(|note| note.start)
+            .collect::<Vec<_>>()
+    );
+}

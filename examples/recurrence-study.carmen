@@ -1,0 +1,18 @@
+control seed(17, 1, 100);
+let rhythm = sieve([[3, 0], [7, 2]], 32);
+let motion = rewrite_symbols(["A"], [["A", ["A", "B"]], ["B", ["A"]]], 7);
+let notes = weighted_choices([a4, c5, d5, e5], [4, 3, 2, 1], 32, seed);
+let upper = for (step in range(0, 32)) {
+    if (at(rhythm, step)) {
+        let note = at(notes, step);
+        if (at(motion, step) == "A") { note; } else { transpose(note, 12); };
+    } else { ~; };
+};
+
+score "Recurrence Study" {
+    @tempo 96;
+    timeline {
+        part "Flute" { @midi_program 74; 1/16 upper mp; };
+        part "Cello" { @midi_program 43; @clef "bass"; 1/4 [a2, e3, a2, e3, a2, e3, a2, e3] p; };
+    };
+};

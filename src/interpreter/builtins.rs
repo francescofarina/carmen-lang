@@ -12,6 +12,7 @@ use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
+mod generators;
 mod grid;
 mod harmonize;
 mod materials;
@@ -1112,6 +1113,7 @@ impl BuiltinRegistry {
         grid::register(&mut registry);
         score_grid::register(&mut registry);
         materials::register(&mut registry);
+        generators::register(&mut registry);
 
         registry
     }
