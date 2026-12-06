@@ -388,17 +388,12 @@ fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource 
 /// * `filename` - Path to the Carmen script file to execute
 fn evaluate_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Value, ErrorSource> {
     let source = read_file_source(filename)?;
-    let mut value = if controls.is_empty() {
+    let value = if controls.is_empty() {
         run(&source.source)
     } else {
         run_with_controls(&source.source, controls)
     }
     .map_err(|error| report_file_error(&source, error))?;
-    if let Value::Score(score) = &mut value {
-        score.project_directory = std::fs::canonicalize(filename)
-            .ok()
-            .and_then(|entry| entry.parent().map(std::path::Path::to_path_buf));
-    }
     for (name, value) in controls {
         eprintln!("Using temporary control {name}={value}");
     }
@@ -620,7 +615,9 @@ fn export_file(
 
     // Perform the export using the configured manager
     let manager = ExportManager::new();
-    if let Err(error) = manager.export_score(&score, &config) {
+    let entry = std::fs::canonicalize(input_file).ok();
+    let project = entry.as_deref().and_then(std::path::Path::parent);
+    if let Err(error) = manager.export_score_in_project(&score, &config, project) {
         return Err(ErrorSource::Cli(format!(
             "Error during export: {}",
             error.source

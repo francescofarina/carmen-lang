@@ -902,21 +902,28 @@ fn soundfont_presets_follow_the_selected_player_and_keep_tuned_audio_seekable() 
         carmen_lang::soundfont::presets(&root.join("audition-test.sf2")).unwrap(),
         [(0, 1, "Warm Sine".into()), (0, 2, "Bright Reed".into())]
     );
-    let Value::Score(mut score) = run(r#"
+    let source = r#"
         return score { timeline {
             part "Keyboard" { @player "Keys 1"; 1/1 tune(a4, 25); };
             part "Keyboard" { @player "Keys 2"; 1/1 tune(a4, 25); };
         }; };
         @soundfont (1, "Keys 1", "audition-test.sf2", 0, 1);
         @soundfont (1, "Keys 2", "audition-test.sf2", 0, 2);
-    "#)
-    .unwrap() else {
+    "#;
+    let Value::Score(score) = run(source).unwrap() else {
         panic!("Expected a playable score")
     };
-    score.project_directory = Some(root);
     let performance = Performance::from_score(&score).unwrap();
-    let render =
-        |index| AudioRender::new(&score, &performance, 0.0..1.0, |part| part == index).unwrap();
+    let render = |index| {
+        AudioRender::in_project(
+            &score,
+            &performance,
+            0.0..1.0,
+            |part| part == index,
+            Some(&root),
+        )
+        .unwrap()
+    };
     let a = render(0);
     let b = render(1);
     let samples = |render: &AudioRender, start, count| {
@@ -950,21 +957,21 @@ fn soundfont_presets_follow_the_selected_player_and_keep_tuned_audio_seekable() 
 
     let part = score.player_part(1, 2).unwrap();
     let part_performance = Performance::from_score(&part).unwrap();
-    let export = AudioRender::new(&part, &part_performance, 0.0..1.0, |_| true).unwrap();
+    let export =
+        AudioRender::in_project(&part, &part_performance, 0.0..1.0, |_| true, Some(&root)).unwrap();
     assert_eq!(samples(&export, 4400, 22_050), second);
 
-    let mut invalid = score.clone();
-    invalid.timeline.as_mut().unwrap().parts[0]
-        .soundfont
-        .as_mut()
-        .unwrap()
-        .program = 3;
-    assert!(AudioRender::new(&invalid, &performance, 0.0..1.0, |_| true)
-        .err()
-        .unwrap()
-        .source
-        .to_string()
-        .contains("no bank 0, program 3"));
+    let Value::Score(invalid) = run(&source.replace("0, 1);", "0, 3);")).unwrap() else {
+        panic!("Expected a score")
+    };
+    assert!(
+        AudioRender::in_project(&invalid, &performance, 0.0..1.0, |_| true, Some(&root))
+            .err()
+            .unwrap()
+            .source
+            .to_string()
+            .contains("no bank 0, program 3")
+    );
     assert!(run(r#"score { timeline { part "Keys" { 1/4 a4; }; }; }; @soundfont (1, "Keys", "../private.sf2", 0, 1);"#).is_err());
 }
 

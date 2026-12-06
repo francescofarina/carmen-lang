@@ -2,7 +2,8 @@
 
 use crate::ast::{Expression, Literal, SpannedExpression};
 use crate::audio::SAMPLE_RATE;
-use crate::core::{Part, Score};
+use crate::common::fraction::Fraction;
+use crate::core::{ContextChange, MetadataKey, MetadataValue, Part, Score};
 use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::performance::invalid;
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
@@ -128,7 +129,15 @@ pub(crate) fn assign(score: &mut Score, assignments: Vec<Assignment>) -> Result<
         if parts.next().is_some() {
             return Err(bad_target());
         }
-        part.soundfont = assignment.choice;
+        part.context_changes
+            .retain(|change| change.key != MetadataKey::SoundFont);
+        if let Some(choice) = assignment.choice {
+            part.add_context_change(ContextChange {
+                key: MetadataKey::SoundFont,
+                value: MetadataValue::SoundFont(Box::new(choice)),
+                time_offset: Fraction::new(0, 1),
+            });
+        }
     }
     Ok(())
 }

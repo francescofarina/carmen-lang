@@ -608,6 +608,7 @@ impl TryFrom<Value> for MetadataKey {
                 "midi_event" => Ok(MetadataKey::MidiEvent),
                 "harmonics" => Ok(MetadataKey::Harmonics),
                 "synth" => Ok(MetadataKey::Synth),
+                "soundfont" => Ok(MetadataKey::SoundFont),
                 "page" => Ok(MetadataKey::Page),
                 "heading_font" => Ok(MetadataKey::HeadingFont),
                 "cue" => Ok(MetadataKey::Cue),
@@ -1123,6 +1124,10 @@ impl Interpreter {
                 };
                 Ok(MetadataValue::MidiEvent(time, event))
             }
+            MetadataKey::SoundFont => Err(ErrorSource::Music(
+                "Write @soundfont outside the score as a top-level declaration".into(),
+            )
+            .with_span(*span)),
             MetadataKey::Synth => {
                 let invalid = || {
                     ErrorSource::Music(

@@ -8,21 +8,25 @@ use crate::soundfont::{project_bank, SampleNote, SampleTrack};
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Mutex;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 8192;
 
-pub(crate) struct WavExporter;
+pub(crate) struct WavExporter<'a> {
+    pub project: Option<&'a Path>,
+}
 
-impl Exporter for WavExporter {
+impl Exporter for WavExporter<'_> {
     fn export(&self, score: &Score, output: &mut dyn Write) -> Result<()> {
         let performance = Performance::from_score(score)?;
-        AudioRender::new(
+        AudioRender::in_project(
             score,
             &performance,
             0.0..performance.length.to_f64(),
             |_| true,
+            self.project,
         )?
         .write_wav(output)
     }
@@ -120,6 +124,17 @@ impl AudioRender {
         range: Range<f64>,
         audible: impl Fn(usize) -> bool,
     ) -> Result<Self> {
+        Self::in_project(score, performance, range, audible, None)
+    }
+
+    /// Resolve any sampled instruments relative to the canonical directory of the score entry.
+    pub fn in_project(
+        score: &Score,
+        performance: &Performance,
+        range: Range<f64>,
+        audible: impl Fn(usize) -> bool,
+        project: Option<&Path>,
+    ) -> Result<Self> {
         if !range.start.is_finite()
             || !range.end.is_finite()
             || range.start < 0.0
@@ -153,6 +168,7 @@ impl AudioRender {
                 .or(part.name.as_deref())
                 .and_then(named_program);
             let mut sample_notes = Vec::new();
+            let choice = part.soundfont();
             for note in &track.notes {
                 if note.sounding_end.to_f64() <= range.start || note.start.to_f64() >= range.end {
                     continue;
@@ -162,7 +178,7 @@ impl AudioRender {
                 if end <= start {
                     continue;
                 }
-                if part.soundfont.is_some() {
+                if choice.is_some() {
                     sample_notes.push(SampleNote {
                         start,
                         end,
@@ -192,8 +208,8 @@ impl AudioRender {
                     partials,
                 });
             }
-            if let Some(choice) = part.soundfont.as_ref().filter(|_| !sample_notes.is_empty()) {
-                let bank = project_bank(score.project_directory.as_deref(), choice, &mut banks)?;
+            if let Some(choice) = choice.filter(|_| !sample_notes.is_empty()) {
+                let bank = project_bank(project, choice, &mut banks)?;
                 sampled.push(Mutex::new(SampleTrack::new(
                     &bank,
                     choice.clone(),

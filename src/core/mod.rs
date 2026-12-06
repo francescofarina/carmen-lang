@@ -744,6 +744,7 @@ pub enum MetadataKey {
     MidiEvent,
     Harmonics,
     Synth,
+    SoundFont,
     Page,
     HeadingFont,
     Cue,
@@ -771,6 +772,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::MidiEvent => write!(f, "midi_event"),
             MetadataKey::Harmonics => write!(f, "harmonics"),
             MetadataKey::Synth => write!(f, "synth"),
+            MetadataKey::SoundFont => write!(f, "soundfont"),
             MetadataKey::Page => write!(f, "page"),
             MetadataKey::HeadingFont => write!(f, "heading_font"),
             MetadataKey::Cue => write!(f, "cue"),
@@ -789,6 +791,7 @@ pub enum MetadataValue {
     Number(f64),
     Harmonics(Vec<f64>),
     Synth(SynthSettings),
+    SoundFont(Box<crate::soundfont::SoundFontChoice>),
     MidiEvent(Fraction, MidiEvent),
     Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
@@ -856,6 +859,11 @@ impl std::fmt::Display for MetadataValue {
                 settings.release_ms,
                 settings.target,
                 settings.lowpass_hz
+            ),
+            MetadataValue::SoundFont(choice) => write!(
+                f,
+                "({:?}, {}, {})",
+                choice.file, choice.bank, choice.program
             ),
             MetadataValue::Page(paper, landscape, points) => {
                 let orientation = if *landscape { "landscape" } else { "portrait" };
@@ -1042,7 +1050,6 @@ pub struct Part {
     pub events: Vec<MusicalEvent>,           // Events not assigned to specific staves
     pub context_changes: Vec<ContextChange>, // Part-level context changes
     pub staves: Vec<Staff>,                  // Multiple staves (e.g., piano grand staff)
-    pub soundfont: Option<crate::soundfont::SoundFontChoice>,
 }
 
 impl Default for Part {
@@ -1055,12 +1062,20 @@ impl Default for Part {
             events: Vec::new(),
             context_changes: Vec::new(),
             staves: Vec::new(),
-            soundfont: None,
         }
     }
 }
 
 impl Part {
+    pub fn soundfont(&self) -> Option<&crate::soundfont::SoundFontChoice> {
+        self.context_changes
+            .iter()
+            .rev()
+            .find_map(|change| match &change.value {
+                MetadataValue::SoundFont(choice) => Some(choice.as_ref()),
+                _ => None,
+            })
+    }
     pub fn player_id(&self) -> Option<&str> {
         self.context_changes
             .iter()
@@ -1396,8 +1411,6 @@ pub struct Score {
     pub movements: Vec<Movement>,            // Multiple movements (if multi-movement)
     pub timeline: Option<Timeline>,          // Direct timeline (if single-movement)
     pub context_changes: Vec<ContextChange>, // Score-level context changes
-    /// The directory holding the score's referenced audio assets.
-    pub project_directory: Option<std::path::PathBuf>,
 }
 
 impl Score {
@@ -1454,7 +1467,6 @@ impl Score {
             movements: movement.cloned().into_iter().collect(),
             timeline: movement.is_none().then(|| timeline.clone()),
             context_changes: self.context_changes.clone(),
-            project_directory: self.project_directory.clone(),
         })
     }
 
