@@ -345,6 +345,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  lilypond, ly                LilyPond notation format");
     eprintln!("  midi, mid                   Standard MIDI with named part tracks");
     eprintln!("  musicxml, xml               Editable MusicXML notation");
+    eprintln!("  wav                         Stereo audio from the built-in renderer");
     eprintln!("  cue-sheet                   Cue and rehearsal points as CSV");
     eprintln!("  rhythm-analysis             Exact written voice attacks as CSV");
     eprintln!(
