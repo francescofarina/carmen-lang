@@ -386,6 +386,40 @@ pub enum Attribute {
     Fermata,
     SlurStart,
     SlurEnd,
+    Grace {
+        pitch: Pitch,
+        duration: Duration,
+        slashed: bool,
+    },
+}
+
+impl Attribute {
+    fn map_pitch(self, change: impl FnOnce(Pitch) -> Pitch) -> Self {
+        match self {
+            Self::Grace {
+                pitch,
+                duration,
+                slashed,
+            } => Self::Grace {
+                pitch: change(pitch),
+                duration,
+                slashed,
+            },
+            other => other,
+        }
+    }
+}
+
+pub(crate) fn grace_spelling(duration: Duration) -> Option<(u32, u32)> {
+    for power in 0..=7 {
+        let base = Fraction::new(1, 1 << power);
+        for dots in 0..=3 {
+            if base.with_dots(dots) == duration.fraction {
+                return Some((power, dots));
+            }
+        }
+    }
+    None
 }
 
 impl FromStr for Attribute {
@@ -606,7 +640,11 @@ impl MusicalEvent {
             content,
             duration: self.duration,
             dynamic: self.dynamic,
-            attributes: self.attributes.clone(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(|a| a.map_pitch(|pitch| pitch.transpose(semitones)))
+                .collect(),
             offset: self.offset,
             source,
             anchor: self.anchor.clone(),
@@ -629,7 +667,11 @@ impl Invert<PitchClass> for MusicalEvent {
             content,
             duration: self.duration,
             dynamic: self.dynamic,
-            attributes: self.attributes.clone(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(|a| a.map_pitch(|pitch| pitch.invert(axis)))
+                .collect(),
             offset: self.offset,
             source: self.source.clone(),
             anchor: self.anchor.clone(),
@@ -652,7 +694,11 @@ impl Invert<Pitch> for MusicalEvent {
             content,
             duration: self.duration,
             dynamic: self.dynamic,
-            attributes: self.attributes.clone(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(|a| a.map_pitch(|pitch| pitch.invert(axis)))
+                .collect(),
             offset: self.offset,
             source: self.source.clone(),
             anchor: self.anchor.clone(),
@@ -742,6 +788,8 @@ pub enum MetadataKey {
     TransposeInstrument,
     MidiProgram,
     MidiEvent,
+    Hairpin,
+    Repeat,
     Harmonics,
     Synth,
     SoundFont,
@@ -770,6 +818,9 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
             MetadataKey::MidiProgram => write!(f, "midi_program"),
             MetadataKey::MidiEvent => write!(f, "midi_event"),
+            MetadataKey::Hairpin => write!(f, "hairpin"),
+            MetadataKey::Repeat => write!(f, "repeat"),
+
             MetadataKey::Harmonics => write!(f, "harmonics"),
             MetadataKey::Synth => write!(f, "synth"),
             MetadataKey::SoundFont => write!(f, "soundfont"),
@@ -793,6 +844,9 @@ pub enum MetadataValue {
     Synth(SynthSettings),
     SoundFont(Box<crate::soundfont::SoundFontChoice>),
     MidiEvent(Fraction, MidiEvent),
+    Hairpin(Fraction, Fraction, bool),
+    Repeat(Fraction, Fraction, u8),
+
     Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
     Pickup(Fraction),
@@ -849,6 +903,16 @@ impl std::fmt::Display for MetadataValue {
             MetadataValue::String(s) => write!(f, "\"{s}\""),
             MetadataValue::Number(n) => write!(f, "{n}"),
             MetadataValue::MidiEvent(time, event) => write!(f, "({time}, {event})"),
+            MetadataValue::Hairpin(start, end, crescendo) => {
+                let kind = if *crescendo {
+                    "crescendo"
+                } else {
+                    "diminuendo"
+                };
+                write!(f, "({start}, {end}, \"{kind}\")")
+            }
+            MetadataValue::Repeat(start, end, plays) => write!(f, "({start}, {end}, {plays})"),
+
             MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
             MetadataValue::Synth(settings) => write!(
                 f,

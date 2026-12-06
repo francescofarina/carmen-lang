@@ -112,10 +112,14 @@ Studio saves a local copy of the current draft as you edit and recovers it when 
 
 ## Analysis and note source
 
-Start by selecting a passage with **Go to Bars…** or **Range…**. Use
-**Pitch-Class Analysis** from the examples to try the **Pitch Classes**
-inspector. Select a part to compare its classes, prime form and
-interval-class vector with another passage or take.
+Open **File → Open Example → Pitch-Class Analysis**, then run the final
+line, `reflection |> ic_vector()`, with **Score → Run Selection**. The
+result `[1, 1, 1, 1, 1, 1]` means each interval class occurs once.
+
+For pitch classes taken from sounding music, open **Bach · BWV 269**,
+choose a passage with **Go to Bars…**, and open **Pitch Classes**. Select
+a voice to compare its pitch classes, prime form, and interval-class
+vector with another passage or take.
 [Pitch-class set reference](language_manual.md#other-constructs)
 
 ### Rhythm and tuning
@@ -199,6 +203,19 @@ Choose a partial and select **Preview Track** to hear it on its own. Select a no
 
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.
 
+Open **File → Open Example → Rhythm Study**, then go to bar 2. In the
+**Theme** part, select the word `answer` on the line after
+`@rehearsal "Variation";`. Choose **Edit → Try Rhythm in Score…** and
+enter `1/4, 1/4, 1/4, 1/4`. Preview, then switch between **Original**
+and **Trial** and play bar 2. Listen for the notes around the rest against
+the steady bass pulse. **Keep Rhythm** wraps the selected occurrence in
+`with_rhythm` and reruns the draft. Undo restores the original occurrence.
+
+Select a complete timed expression in the project entry. Leave its
+trailing semicolon outside the selection and enter a duration for every
+note, chord, and rest. Use **Go to Bars…** first to compare the same
+written bars, even when the trial changes the phrase’s length.
+
 While looping with Studio Audio, edit the draft and choose **Queue Draft
 at Next Bar** from the transport clock menu. Studio switches at an
 available shared barline when the new draft has matching players and
@@ -249,7 +266,13 @@ The lower **Export** group uses the displayed audition. **MIDI · Selected Passa
 
 When a movement declares `@cue`, open **Picture Reference** from its timecode menu. Set **File starts at** if the video’s first frame uses a nonzero timecode. **Play Score** follows the score clock, including tempo changes. The cue’s ID and revision name its delivery. MIDI carries the cue offset. The Broadcast WAV reference and stems carry the same placement sample as the manifest, which also gives the timecode for manual placement.
 
-Open **Analysis → Cue Sheet…** or choose it from the transport’s timecode menu. The sheet follows the active full-score take and lists cue starts and rehearsal marks with bar, beat, movement elapsed time, and picture timecode. Pick a movement or show the whole score. **Jump to Mark** auditions from the exact mark to the next mark or movement end on the next Play. **Export CSV…** preserves the current movement filter and named take. Movement deliveries include **Cue Sheet.csv** when the movement has cue points. Try **File → Open Example → Cue Sheet** for a tempo and meter change on the way to a picture hit.
+Open **Analysis → Cue Sheet…** or choose it from the transport’s timecode menu. The sheet follows the active full-score take and lists cue starts and rehearsal marks with bar, beat, movement elapsed time, and picture timecode. Pick a movement or show the whole score. **Jump to Mark** auditions from the exact mark to the next mark or movement end on the next Play. **Export CSV…** preserves the current movement filter and named take. Movement deliveries include **Cue Sheet.csv** when the movement has cue points. Try **File → Open Example → Cue Sheet** with the bundled slate. Choose
+**Opening** and open **Picture Reference**. Set **File starts at** to
+`01:00:00:12`, then play the score. The slate changes at
+`01:00:01:06`, the time listed for **Cut, camera β**. Change the tempo
+before the meter change from 120 to 80 and rerun. The score’s cut now
+lands at `01:00:01:12`. The first Save creates a writable copy with
+the reel.
 
 On an approved and revised pair, choose **Analysis → Compare Cue Timing…** to see both picture clocks. The comparison matches the cue ID and exact mark label and reports positive or negative frame drift at a shared frame rate. **Export CSV…** attaches that timing comparison to a review.
 

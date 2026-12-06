@@ -1,3 +1,4 @@
+// A short multi-part engraving exercise. See bach-bwv-269.carmen for a complete chorale.
 let voice_1 = [
     1/12 [~, g4, a, b, d5, c, c, e, d, d, g, fs, g, d, b4, g, a, b, c5, d, e, d, c, b4, a, b, g],
     1/12 [fs4, g],
@@ -20,9 +21,9 @@ let voice_4 = [
     1/4 [g2, g3, e, b2, e3, e2, a, b, c3, d, fs, d]
 ];
 
-score "BVW 147" {
+score "BWV 147" {
     @composer "J S Bach";
-    @title "BVW 147";
+    @title "BWV 147";
     @key_signature "G";
     @time_signature 3/4;
 

@@ -359,3 +359,84 @@ pub(crate) fn timeline_settings<T: Copy + PartialEq + std::fmt::Debug>(
         })
         .collect()
 }
+
+pub(crate) fn hairpins<'a>(
+    context: impl Iterator<Item = (&'a ContextChange, Fraction)>,
+    length: Fraction,
+) -> Result<Vec<(Range<Fraction>, bool)>> {
+    let span = Span::single(Position::start());
+    let mut result = Vec::new();
+    for (change, shift) in context {
+        if let MetadataValue::Hairpin(start, end, crescendo) = change.value {
+            let base = (change.time_offset + shift).checked(span)?;
+            let range = (base + start).checked(span)?..(base + end).checked(span)?;
+            if range.end > length || range.start >= range.end {
+                return Err(crate::performance::invalid(
+                    "A hairpin must lie within its movement",
+                ));
+            }
+            result.push((range, crescendo));
+        }
+    }
+    result.sort_by_key(|(range, _)| range.start);
+    if result
+        .windows(2)
+        .any(|pair| pair[0].0.end > pair[1].0.start)
+    {
+        return Err(crate::performance::invalid(
+            "Hairpins on the same staff cannot overlap",
+        ));
+    }
+    Ok(result)
+}
+
+pub(crate) fn repeat_ranges(
+    context: &[ContextChange],
+    length: Fraction,
+    meter: &MeterMap,
+    pickup: Option<Fraction>,
+) -> Result<Vec<(Range<Fraction>, u8)>> {
+    let span = Span::single(Position::start());
+    let mut result = Vec::new();
+    for change in context {
+        if let MetadataValue::Repeat(start, end, plays) = change.value {
+            let range = (change.time_offset + start).checked(span)?
+                ..(change.time_offset + end).checked(span)?;
+            result.push((range, plays));
+        }
+    }
+    if result.is_empty() {
+        return Ok(result);
+    }
+    result.sort_by_key(|(range, _)| (range.start, range.end));
+    result.dedup();
+    let bars = measures(
+        length,
+        meter,
+        pickup,
+        "Repeats are limited to 10,000 written bars",
+    )?;
+    for (range, _) in &result {
+        if range.start >= range.end
+            || bars
+                .binary_search_by_key(&range.start, |bar| bar.start)
+                .is_err()
+            || bars
+                .binary_search_by_key(&range.end, |bar| bar.end)
+                .is_err()
+        {
+            return Err(crate::performance::invalid(
+                "A repeat must begin and end at written barlines",
+            ));
+        }
+    }
+    if result
+        .windows(2)
+        .any(|pair| pair[0].0.end > pair[1].0.start)
+    {
+        return Err(crate::performance::invalid(
+            "Repeat sections cannot overlap or nest",
+        ));
+    }
+    Ok(result)
+}

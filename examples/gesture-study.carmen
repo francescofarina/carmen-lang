@@ -1,0 +1,15 @@
+// The slashed D is a grace note before the written C.
+// The first bar crescendos on each pass, then moves on to the held C.
+score "Gesture Study" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        @repeat (0, 1, 3);
+        part "Flute" {
+            @hairpin (0, 1, "crescendo");
+            with_grace(1/4 c4 p, 1/8 d4, slashed = true);
+            1/4 [e4, f4, g4];
+            1/1 c5 f;
+        };
+    };
+};

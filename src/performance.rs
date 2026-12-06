@@ -54,6 +54,7 @@ pub struct PerformanceMovement {
     pub cue: Option<Cue>,
     pub(crate) meter: MeterMap,
     pub pickup: Option<Fraction>,
+    repeats: Vec<(Range<Fraction>, u8)>,
 }
 
 impl PerformanceMovement {
@@ -116,6 +117,144 @@ impl Performance {
 
     pub fn from_score(score: &Score) -> Result<Self> {
         Ok(Self::from_score_with_movements(score)?.0)
+    }
+
+    /// Build a linear performance for full-file playback, following simple repeat signs.
+    pub fn for_delivery(score: &Score) -> Result<Self> {
+        Ok(Self::delivery_with_movements(score)?.0)
+    }
+
+    pub(crate) fn delivery_with_movements(
+        score: &Score,
+    ) -> Result<(Self, Vec<PerformanceMovement>)> {
+        let (written, mut movements) = Self::from_score_with_movements(score)?;
+        if movements.iter().all(|movement| movement.repeats.is_empty()) {
+            return Ok((written, movements));
+        }
+        let mut performed = Self {
+            length: ZERO,
+            tracks: Vec::with_capacity(written.tracks.len()),
+            tempos: BTreeMap::new(),
+            meters: BTreeMap::new(),
+        };
+        for movement in &mut movements {
+            let offset = performed.length;
+            let mut start = movement.range.start;
+            let mut segments = Vec::new();
+            for (repeat, plays) in &movement.repeats {
+                let end = (movement.range.start + repeat.end).checked(span())?;
+                segments.push(start..end);
+                start = (movement.range.start + repeat.start).checked(span())?;
+                for _ in 2..*plays {
+                    segments.push(start..end);
+                }
+            }
+            segments.push(start..movement.range.end);
+            let tracks = &written.tracks[movement.tracks.clone()];
+            let mut expanded: Vec<_> = tracks
+                .iter()
+                .map(|track| PerformanceTrack {
+                    name: track.name.clone(),
+                    channel: track.channel,
+                    notes: Vec::new(),
+                    programs: BTreeMap::new(),
+                    midi_events: Vec::new(),
+                })
+                .collect();
+            let latest_ends: Vec<Vec<_>> = tracks
+                .iter()
+                .map(|track| {
+                    let mut latest = ZERO;
+                    track
+                        .notes
+                        .iter()
+                        .map(|note| {
+                            latest = latest.max(note.sounding_end);
+                            latest
+                        })
+                        .collect()
+                })
+                .collect();
+            segments.retain(|segment| !segment.is_empty());
+
+            let segment_count = segments.len();
+            for (index, segment) in segments.into_iter().enumerate() {
+                let at = performed.length;
+                let end = (at + (segment.end - segment.start)).checked(span())?;
+                copy_settings(&written.tempos, &mut performed.tempos, &segment, at)?;
+                copy_settings(&written.meters, &mut performed.meters, &segment, at)?;
+                for ((source, target), ends) in tracks.iter().zip(&mut expanded).zip(&latest_ends) {
+                    copy_settings(&source.programs, &mut target.programs, &segment, at)?;
+                    let first_note = ends.partition_point(|&end| end <= segment.start);
+                    for note in source.notes[first_note..]
+                        .iter()
+                        .take_while(|note| note.start < segment.end)
+                    {
+                        if note.sounding_end <= segment.start {
+                            continue;
+                        }
+                        let mut note = note.clone();
+                        note.start = (at + (note.start.max(segment.start) - segment.start))
+                            .checked(span())?;
+                        note.end =
+                            (at + (note.end.min(segment.end) - segment.start)).checked(span())?;
+                        note.sounding_end = (at
+                            + (note.sounding_end.min(segment.end) - segment.start))
+                            .checked(span())?;
+                        target.notes.push(note);
+                    }
+                    let split = source
+                        .midi_events
+                        .partition_point(|(time, _)| *time < segment.start);
+                    if segment.start != movement.range.start || at != offset {
+                        let mut controls = BTreeMap::new();
+                        for &(_, event) in &source.midi_events[..split] {
+                            match event {
+                                MidiEvent::Control(controller, _) if controller < 120 => {
+                                    controls.insert(controller, event);
+                                }
+                                MidiEvent::Bend(_) => {
+                                    controls.insert(128, event);
+                                }
+                                _ => {}
+                            }
+                        }
+                        // Reset controls altered inside the repeated material before restarting it.
+                        for &(_, event) in &source.midi_events[split..] {
+                            match event {
+                                MidiEvent::Control(controller, _) if controller < 120 => {
+                                    if let Some(default) = repeat_controller_default(controller) {
+                                        controls
+                                            .entry(controller)
+                                            .or_insert(MidiEvent::Control(controller, default));
+                                    }
+                                }
+                                MidiEvent::Bend(_) => {
+                                    controls.entry(128).or_insert(MidiEvent::Bend(0));
+                                }
+                                _ => {}
+                            }
+                        }
+                        target
+                            .midi_events
+                            .extend(controls.into_values().map(|event| (at, event)));
+                    }
+                    let final_segment = index + 1 == segment_count;
+                    for &(time, event) in &source.midi_events[split..] {
+                        if time > segment.end || (!final_segment && time == segment.end) {
+                            break;
+                        }
+                        target
+                            .midi_events
+                            .push(((at + (time - segment.start)).checked(span())?, event));
+                    }
+                }
+                performed.length = end;
+            }
+            movement.range = offset..performed.length;
+            performed.tracks.extend(expanded);
+        }
+        Ok((performed, movements))
     }
 
     /// Evaluate the performance and retain its exact movement and bar coordinates.
@@ -207,6 +346,11 @@ impl Performance {
                 let transposition = part
                     .instrument_transposition()
                     .map_or(0, |(_, semitones)| i32::from(semitones));
+                let part_context = part
+                    .context_changes
+                    .iter()
+                    .map(|change| (change, part.offset));
+                let part_hairpins = crate::core::context::hairpins(part_context.clone(), duration)?;
                 append_notes(
                     &mut track.notes,
                     &part.events,
@@ -215,17 +359,31 @@ impl Performance {
                     transposition,
                     Attack::default(),
                 )?;
-                for voice in part.staves.iter().flat_map(|staff| &staff.voices) {
-                    append_notes(
-                        &mut track.notes,
-                        &voice.events,
-                        start,
-                        &mut Dynamic::Mp,
-                        transposition,
-                        Attack::default(),
-                    )?;
+                apply_hairpins(&mut track.notes, offset, &part_hairpins);
+                for staff in &part.staves {
+                    let context = part_context.clone().chain(
+                        staff
+                            .context_changes
+                            .iter()
+                            .map(|change| (change, part.offset)),
+                    );
+                    let hairpins = crate::core::context::hairpins(context, duration)?;
+                    for voice in &staff.voices {
+                        let first = track.notes.len();
+
+                        append_notes(
+                            &mut track.notes,
+                            &voice.events,
+                            start,
+                            &mut Dynamic::Mp,
+                            transposition,
+                            Attack::default(),
+                        )?;
+                        apply_hairpins(&mut track.notes[first..], offset, &hairpins);
+                    }
                 }
                 track.notes.sort_by_key(|note| note.start);
+
                 output.tracks.push(track);
             }
             output.length = (offset + duration).checked(span())?;
@@ -257,13 +415,16 @@ impl Performance {
                     )));
                 }
             }
+            let pickup = crate::core::context::timeline_pickup(timeline, &ctx, &meters)?;
+            let repeats = crate::core::context::repeat_ranges(&ctx, duration, &meters, pickup)?;
             movements.push(PerformanceMovement {
                 name,
                 range: offset..output.length,
                 tracks: first_track..output.tracks.len(),
                 rehearsal_marks: rehearsal_marks(timeline, &ctx)?,
                 cue,
-                pickup: crate::core::context::timeline_pickup(timeline, &ctx, &meters)?,
+                pickup,
+                repeats,
                 meter: meters,
             });
         }
@@ -274,7 +435,64 @@ impl Performance {
     }
 }
 
+fn copy_settings<T: Copy + PartialEq>(
+    source: &BTreeMap<Fraction, T>,
+    target: &mut BTreeMap<Fraction, T>,
+    segment: &Range<Fraction>,
+    at: Fraction,
+) -> Result<()> {
+    if let Some((_, &value)) = source.range(..=segment.start).next_back() {
+        if target
+            .last_key_value()
+            .is_none_or(|(_, previous)| *previous != value)
+        {
+            target.insert(at, value);
+        }
+    }
+    for (&time, &value) in source.range((
+        std::ops::Bound::Excluded(segment.start),
+        std::ops::Bound::Excluded(segment.end),
+    )) {
+        target.insert((at + (time - segment.start)).checked(span())?, value);
+    }
+    Ok(())
+}
+
+fn repeat_controller_default(controller: u8) -> Option<u8> {
+    match controller {
+        7 => Some(100),
+        8 | 10 => Some(64),
+        11 => Some(127),
+        1 | 64..=69 | 91..=95 => Some(0),
+        _ => None,
+    }
+}
+
+fn apply_hairpins(
+    notes: &mut [PerformanceNote],
+    offset: Fraction,
+    hairpins: &[(Range<Fraction>, bool)],
+) {
+    for note in notes {
+        let at = note.start - offset;
+        let next = hairpins.partition_point(|(range, _)| range.end <= at);
+        if let Some((range, crescendo)) =
+            hairpins.get(next).filter(|(range, _)| range.contains(&at))
+        {
+            let phase = (at - range.start).to_f64() / (range.end - range.start).to_f64();
+            let base = f64::from(note.velocity);
+            let target = if *crescendo {
+                (base + 24.0).min(127.0)
+            } else {
+                (base - 24.0).max(1.0)
+            };
+            note.velocity = (base + (target - base) * phase).round() as u8;
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
+
 struct Attack {
     staccato: bool,
     accent: bool,
@@ -299,44 +517,70 @@ fn append_notes(
         }
         let start = (offset + event.offset).checked(span())?;
         let end = (start + event.duration.fraction).checked(span())?;
-        let mut append = |pitch: Pitch| -> Result<()> {
-            let midi = pitch.sounding_semitone() + transposition;
-            if !(0..=127).contains(&midi) || start >= end {
-                return Err(invalid(format!(
-                    "Unplayable note {} at {start}",
-                    pitch.to_note_name()
-                )));
-            }
-            let mut velocity = dynamic.to_velocity().min(127);
-            if velocity > 0 {
-                if attack.accent {
-                    velocity = (velocity + 12).min(127);
+        let mut append =
+            |pitch: Pitch, start: Fraction, end: Fraction, ornament: bool| -> Result<()> {
+                let midi = pitch.sounding_semitone() + transposition;
+                if !(0..=127).contains(&midi) || start >= end {
+                    return Err(invalid(format!(
+                        "Unplayable note {} at {start}",
+                        pitch.to_note_name()
+                    )));
                 }
-                // Keep the full gate if an unusually fine written grid cannot represent its midpoint.
-                let sounding_end = if attack.staccato {
-                    (start + event.duration.fraction * Fraction::new(1, 2))
-                        .checked(span())
-                        .unwrap_or(end)
-                } else {
-                    end
-                };
-                notes.push(PerformanceNote {
-                    start,
-                    end,
-                    sounding_end,
-                    pitch,
-                    midi: midi as u8,
-                    velocity,
-                    source: event.source.clone(),
-                });
+                let mut velocity = dynamic.to_velocity().min(127);
+                if velocity > 0 {
+                    if attack.accent && !ornament {
+                        velocity = (velocity + 12).min(127);
+                    }
+                    // Keep the full gate if an unusually fine written grid cannot represent its midpoint.
+                    let sounding_end = if attack.staccato && !ornament {
+                        (start + (end - start) * Fraction::new(1, 2))
+                            .checked(span())
+                            .unwrap_or(end)
+                    } else {
+                        end
+                    };
+                    notes.push(PerformanceNote {
+                        start,
+                        end,
+                        sounding_end,
+                        pitch,
+                        midi: midi as u8,
+                        velocity,
+                        source: event.source.clone(),
+                    });
+                }
+                Ok(())
+            };
+        let graces: Vec<_> = event
+            .attributes
+            .iter()
+            .filter_map(|a| match a {
+                Attribute::Grace {
+                    pitch, duration, ..
+                } => Some((*pitch, duration.fraction)),
+                _ => None,
+            })
+            .collect();
+        let mut onset = start;
+        if !graces.is_empty() {
+            let written = graces
+                .iter()
+                .try_fold(ZERO, |sum, (_, duration)| (sum + *duration).checked(span()))?;
+            let window = (written * Fraction::new(1, 4))
+                .min(Fraction::new(1, 32))
+                .min(event.duration.fraction * Fraction::new(1, 2));
+            for (pitch, length) in graces {
+                let next = (onset + window * (length / written)).checked(span())?;
+                append(pitch, onset, next, true)?;
+                onset = next;
             }
-            Ok(())
-        };
+        }
         match &event.content {
-            EventContent::Note(pitch) => append(*pitch)?,
+            EventContent::Note(pitch) => append(*pitch, onset, end, false)?,
+
             EventContent::Chord(chord) => {
                 for pitch in &chord.pitches {
-                    append(*pitch)?;
+                    append(*pitch, onset, end, false)?;
                 }
             }
             EventContent::Sequence(inner) => {

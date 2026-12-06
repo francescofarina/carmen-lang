@@ -970,8 +970,16 @@ fn collect(
 }
 
 fn normalize_attributes(attributes: &mut Vec<Attribute>) {
-    attributes.sort_unstable_by_key(|&attribute| attribute as u8);
-    attributes.dedup();
+    attributes.sort_by_key(|attribute| match attribute {
+        Attribute::Staccato => 0,
+        Attribute::Accent => 1,
+        Attribute::Tenuto => 2,
+        Attribute::Fermata => 3,
+        Attribute::SlurStart => 4,
+        Attribute::SlurEnd => 5,
+        Attribute::Grace { .. } => 6,
+    });
+    attributes.dedup_by(|a, b| !matches!(a, Attribute::Grace { .. }) && *a == *b);
 }
 
 fn by_bar<'a>(

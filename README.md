@@ -188,42 +188,12 @@ let melody = [
 ];
 ```
 
-### Multi-Voice Bach Chorale
-Carmen excels at complex multi-voice compositions. Here's an excerpt from Bach's BWV 147:
+### Bach chorale
 
-```carmen
-let voice_1 = [
-    1/12 [~, g4, a, b, d5, c, c, e, d, d, g, fs, g, d, b4, g, a, b, c5, d, e, d, c, b4, a, b, g],
-    1/12 [fs4, g],
-    3/12 a4,
-    1/12 [g4, c5, b4, a],
-];
+[BWV 269, “Aus meines Herzens Grunde”](examples/bach-bwv-269.carmen) is a complete four-part example. Follow the inner voices to the first fermata, then mute the soprano in Studio and listen for the alto and tenor motion.
 
-let voice_2 = [
-    1/12 [~, b3, d4],
-    1/4 [d4, e, g, e, b3, a, d4],
-    1/2 c4,
-    1/4 [a3, fs4]
-];
-
-score "BVW 147" {
-    @composer "J S Bach";
-    @title "BVW 147";
-    @key_signature "G";
-    @time_signature 3/4;
-    @tempo 100;
-
-    timeline {
-        part "Violin" {
-            @clef "treble";
-            voice_1;
-        };
-        part "Violin 2" {
-            @clef "treble";
-            voice_2;
-        };
-    };
-};
+```sh
+carmen --export lilypond examples/bach-bwv-269.carmen Bach.ly
 ```
 
 ### Musical Transformations
@@ -265,7 +235,7 @@ score "Piano Piece" {
 };
 ```
 
-For more examples, see the [`examples/`](examples/) directory.
+For guided exercises, see the [example scores](examples/README.md).
 
 ## Development
 

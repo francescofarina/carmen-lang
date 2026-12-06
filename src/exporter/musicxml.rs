@@ -62,20 +62,34 @@ struct Staff {
     voices: Vec<Vec<MusicalEvent>>,
     clefs: BTreeMap<Fraction, Clef>,
     keys: BTreeMap<Fraction, (i16, &'static str)>,
+    wedges: BTreeMap<Fraction, Vec<&'static str>>,
 }
 
 impl Staff {
     fn new<'a>(
         events: impl Iterator<Item = &'a [MusicalEvent]>,
-        context: impl Iterator<Item = (&'a ContextChange, Fraction)>,
+        context: impl Clone + Iterator<Item = (&'a ContextChange, Fraction)>,
         offset: Fraction,
+        length: Fraction,
         name: &str,
         grid: &mut u32,
     ) -> Result<Self> {
         let StaffNotation {
             mut clefs,
             keys: written_keys,
-        } = StaffNotation::from_context(context)?;
+        } = StaffNotation::from_context(context.clone())?;
+        let mut wedges = BTreeMap::<_, Vec<_>>::new();
+        for (range, crescendo) in crate::core::context::hairpins(context, length)? {
+            include_denominator(grid, range.start)?;
+            include_denominator(grid, range.end)?;
+            wedges.entry(range.start).or_default().push(if crescendo {
+                "crescendo"
+            } else {
+                "diminuendo"
+            });
+            wedges.entry(range.end).or_default().push("stop");
+        }
+
         clefs.entry(ZERO).or_insert(Clef::Treble);
         let mut keys = BTreeMap::new();
         for (at, key) in written_keys {
@@ -131,11 +145,18 @@ impl Staff {
             voices,
             clefs,
             keys,
+            wedges,
         })
     }
 }
 
-fn staves(part: &Part, global: &[ContextChange], name: &str, grid: &mut u32) -> Result<Vec<Staff>> {
+fn staves(
+    part: &Part,
+    global: &[ContextChange],
+    length: Fraction,
+    name: &str,
+    grid: &mut u32,
+) -> Result<Vec<Staff>> {
     let parent = global.iter().map(|change| (change, ZERO)).chain(
         part.context_changes
             .iter()
@@ -147,6 +168,7 @@ fn staves(part: &Part, global: &[ContextChange], name: &str, grid: &mut u32) -> 
             std::iter::once(part.events.as_slice()),
             parent.clone(),
             part.offset,
+            length,
             name,
             grid,
         )?);
@@ -162,6 +184,7 @@ fn staves(part: &Part, global: &[ContextChange], name: &str, grid: &mut u32) -> 
             staff.voices.iter().map(|voice| voice.events.as_slice()),
             context,
             part.offset,
+            length,
             name,
             grid,
         )?);
@@ -315,6 +338,25 @@ fn write_voice(
     Ok(())
 }
 
+fn write_pitch(out: &mut String, pitch: &crate::core::Pitch, at: Fraction) -> Result<()> {
+    let (step, alter, octave) = pitch.written();
+    let alter = f64::from(i16::from(alter) * 100 + pitch.cents()) / 100.0;
+    if !(0..=9).contains(&octave) {
+        return Err(invalid(format!(
+            "MusicXML cannot write {} at {} whole notes",
+            pitch.to_note_name(),
+            at
+        )));
+    }
+    write!(
+        out,
+        "<pitch><step>{}</step><alter>{alter}</alter><octave>{octave}</octave></pitch>",
+        step.to_ascii_uppercase()
+    )
+    .unwrap();
+    Ok(())
+}
+
 fn write_piece(
     out: &mut String,
     piece: &Piece<'_>,
@@ -340,6 +382,32 @@ fn write_piece(
         let velocity = f64::from(velocity) * 100.0 / 90.0;
         writeln!(out, "<direction><direction-type>{direction}</direction-type><voice>{voice}</voice><staff>{staff}</staff><sound dynamics=\"{velocity}\"/></direction>").unwrap();
     }
+    if let Some(event) = marking {
+        for attribute in &event.attributes {
+            if let Attribute::Grace {
+                pitch,
+                duration,
+                slashed,
+            } = *attribute
+            {
+                let (power, dots) = crate::core::grace_spelling(duration)
+                    .ok_or_else(|| invalid("Invalid written grace duration"))?;
+                let slash = if slashed { "yes" } else { "no" };
+                write!(out, "<note><grace slash=\"{slash}\"/>").unwrap();
+                write_pitch(out, &pitch, piece.at)?;
+                write!(
+                    out,
+                    "<voice>{voice}</voice><type>{}</type>",
+                    NOTE_TYPES[power as usize]
+                )
+                .unwrap();
+                for _ in 0..dots {
+                    out.push_str("<dot/>");
+                }
+                writeln!(out, "<staff>{staff}</staff></note>").unwrap();
+            }
+        }
+    }
     let pitches = match piece.event.map(|event| &event.content) {
         Some(EventContent::Note(pitch)) => std::slice::from_ref(pitch),
         Some(EventContent::Chord(chord)) => &chord.pitches,
@@ -351,21 +419,7 @@ fn write_piece(
             out.push_str("<chord/>");
         }
         if let Some(pitch) = pitches.get(index) {
-            let (step, alter, octave) = pitch.written();
-            let alter = f64::from(i16::from(alter) * 100 + pitch.cents()) / 100.0;
-            if !(0..=9).contains(&octave) {
-                return Err(invalid(format!(
-                    "MusicXML cannot write {} at {} whole notes",
-                    pitch.to_note_name(),
-                    piece.at
-                )));
-            }
-            write!(
-                out,
-                "<pitch><step>{}</step><alter>{alter}</alter><octave>{octave}</octave></pitch>",
-                step.to_ascii_uppercase()
-            )
-            .unwrap();
+            write_pitch(out, pitch, piece.at)?;
         } else {
             out.push_str("<rest/>");
         }
@@ -417,6 +471,7 @@ fn write_piece(
                         Attribute::Fermata => out.push_str("<fermata/>"),
                         Attribute::SlurStart => out.push_str("<slur type=\"start\"/>"),
                         Attribute::SlurEnd => out.push_str("<slur type=\"stop\"/>"),
+                        Attribute::Grace { .. } => {}
                     }
                 }
                 if !articulations.is_empty() {
@@ -577,7 +632,15 @@ impl MusicXmlExporter {
             pickup,
             "MusicXML export is limited to 10,000 measures",
         )?;
+        let repeats = crate::core::context::repeat_ranges(&global, length, &meter, pickup)?;
+        let openings: std::collections::BTreeSet<_> =
+            repeats.iter().map(|(range, _)| range.start).collect();
+        let closings: BTreeMap<_, _> = repeats
+            .iter()
+            .map(|(range, plays)| (range.end, plays))
+            .collect();
         let mut grid = 4;
+
         for bar in &measures {
             include_denominator(&mut grid, bar.end)?;
         }
@@ -596,7 +659,7 @@ impl MusicXmlExporter {
                     .unwrap_or_else(|| format!("Part {}", index + 1));
                 Ok((
                     escape(&name),
-                    staves(part, &global, &name, &mut grid)?,
+                    staves(part, &global, length, &name, &mut grid)?,
                     part.instrument_transposition(),
                 ))
             })
@@ -650,6 +713,22 @@ impl MusicXmlExporter {
                 let bar_number = bar_index + usize::from(pickup.is_none());
                 writeln!(out, "<measure number=\"{bar_number}\"{implicit}>").unwrap();
                 write_initial_context(&mut out, staves, bar, grid, *transposition);
+                if openings.contains(&bar.start) {
+                    out.push_str("<barline location=\"left\"><bar-style>heavy-light</bar-style><repeat direction=\"forward\"/></barline>\n");
+                }
+                for (staff, data) in staves.iter().enumerate() {
+                    let wedges = data.wedges.range(bar.start..bar.end).chain(
+                        data.wedges
+                            .get_key_value(&bar.end)
+                            .filter(|_| bar.end == length),
+                    );
+                    for (&at, events) in wedges {
+                        for kind in events {
+                            writeln!(out, "<direction placement=\"below\"><direction-type><wedge type=\"{kind}\"/></direction-type><offset>{}</offset><staff>{}</staff></direction>", ticks(grid, at - bar.start), staff + 1).unwrap();
+                        }
+                    }
+                }
+
                 if index == 0 {
                     for (&at, labels) in rehearsal.range(bar.start..bar.end) {
                         for label in labels {
@@ -679,6 +758,11 @@ impl MusicXmlExporter {
                             (voice == 0).then_some(&marks),
                         )?;
                     }
+                }
+                if let Some(plays) = closings.get(&bar.end) {
+                    writeln!(out, "<barline location=\"right\"><bar-style>light-heavy</bar-style><repeat direction=\"backward\" times=\"{plays}\"/></barline>").unwrap();
+                } else if bar.end == length {
+                    out.push_str("<barline location=\"right\"><bar-style>light-heavy</bar-style></barline>\n");
                 }
                 out.push_str("</measure>\n");
             }
