@@ -16,6 +16,7 @@ mod grid;
 mod harmonize;
 mod materials;
 mod ranked_paths;
+mod score_grid;
 mod sequence;
 mod spectral;
 mod study;
@@ -1109,6 +1110,7 @@ impl BuiltinRegistry {
         );
         sequence::register(&mut registry);
         grid::register(&mut registry);
+        score_grid::register(&mut registry);
         materials::register(&mut registry);
 
         registry
