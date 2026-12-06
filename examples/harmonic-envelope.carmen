@@ -1,0 +1,15 @@
+control filtered(0, 0, 1);
+let cutoff = if (filtered == 1) { 420; } else { 0; };
+
+score "Harmonic Envelope" {
+    @tempo 120;
+    timeline {
+        part "Resonance" {
+            @harmonics [1, 0.1, 0];
+            @synth (12, 100, 0.85, 140, [0.2, 1, 0.3], cutoff);
+            1/1 a4 mp;
+            1/2 e4 p;
+            1/2 ~;
+        };
+    };
+};

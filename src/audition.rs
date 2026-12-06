@@ -1,6 +1,6 @@
 //! Bounded WAV previews for musical expressions in the CLI and editor clients.
 
-use crate::common::fraction::Fraction;
+use crate::audio::Clock;
 use crate::interpreter::Value;
 use crate::performance::{audition_score, Performance};
 use std::io::Cursor;
@@ -24,23 +24,15 @@ pub(crate) fn render(value: &Value) -> Result<Preview, String> {
         return Err("The expression has no sounding notes".into());
     }
 
-    let mut time_map = vec![(Fraction::new(0, 1), 0.0, 2.0)];
-    for (&time, &micros) in &performance.tempos {
-        let &(from, elapsed, rate) = time_map.last().unwrap();
-        let elapsed = elapsed + (time.to_f64() - from.to_f64()) * rate;
-        time_map.push((time, elapsed, 4.0 * f64::from(micros) / 1_000_000.0));
-    }
-    let seconds = |time: Fraction| {
-        let index = time_map.partition_point(|&(point, _, _)| point <= time) - 1;
-        let (from, elapsed, rate) = time_map[index];
-        elapsed + (time.to_f64() - from.to_f64()) * rate
-    };
-    let duration = seconds(performance.length);
+    let clock = Clock::new(&performance);
+    let duration = clock.seconds(performance.length.to_f64());
     let truncated = duration > PREVIEW_SECONDS;
     let sample_count = (duration.min(PREVIEW_SECONDS) * f64::from(RATE)).ceil() as usize;
     let mut samples = vec![0.0_f64; sample_count];
     let mut work = 0;
-    let frame = |time| (seconds(time).min(PREVIEW_SECONDS) * f64::from(RATE)).round() as usize;
+    let frame = |time: crate::common::fraction::Fraction| {
+        (clock.seconds(time.to_f64()).min(PREVIEW_SECONDS) * f64::from(RATE)).round() as usize
+    };
     for track in &performance.tracks {
         for note in &track.notes {
             let start = frame(note.start);

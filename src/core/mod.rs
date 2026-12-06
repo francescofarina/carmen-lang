@@ -741,6 +741,7 @@ pub enum MetadataKey {
     MidiProgram,
     MidiEvent,
     Harmonics,
+    Synth,
     Page,
     HeadingFont,
     Cue,
@@ -767,6 +768,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::MidiProgram => write!(f, "midi_program"),
             MetadataKey::MidiEvent => write!(f, "midi_event"),
             MetadataKey::Harmonics => write!(f, "harmonics"),
+            MetadataKey::Synth => write!(f, "synth"),
             MetadataKey::Page => write!(f, "page"),
             MetadataKey::HeadingFont => write!(f, "heading_font"),
             MetadataKey::Cue => write!(f, "cue"),
@@ -784,6 +786,7 @@ pub enum MetadataValue {
     String(String),
     Number(f64),
     Harmonics(Vec<f64>),
+    Synth(SynthSettings),
     MidiEvent(Fraction, MidiEvent),
     Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
@@ -798,6 +801,17 @@ pub enum MidiEvent {
     Control(u8, u8),
     Bend(i16),
     Program(u8),
+}
+
+/// A note envelope and the spectral shape it reaches by the end of its sounding duration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SynthSettings {
+    pub attack_ms: f64,
+    pub decay_ms: f64,
+    pub sustain: f64,
+    pub release_ms: f64,
+    pub target: Vec<f64>,
+    pub lowpass_hz: f64,
 }
 
 impl std::fmt::Display for MidiEvent {
@@ -831,6 +845,16 @@ impl std::fmt::Display for MetadataValue {
             MetadataValue::Number(n) => write!(f, "{n}"),
             MetadataValue::MidiEvent(time, event) => write!(f, "({time}, {event})"),
             MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
+            MetadataValue::Synth(settings) => write!(
+                f,
+                "({}, {}, {}, {}, {:?}, {})",
+                settings.attack_ms,
+                settings.decay_ms,
+                settings.sustain,
+                settings.release_ms,
+                settings.target,
+                settings.lowpass_hz
+            ),
             MetadataValue::Page(paper, landscape, points) => {
                 let orientation = if *landscape { "landscape" } else { "portrait" };
                 write!(f, "(\"{}\", \"{orientation}\", {points})", paper.name())

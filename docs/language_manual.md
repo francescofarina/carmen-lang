@@ -1044,6 +1044,7 @@ carmen --export <format> <input_file> [output_file]
     - `lilypond` or `ly`: The LilyPond sheet music format.
     - `midi` or `mid`: A Type 1 MIDI file with named part tracks, tempo, and meter.
     - `musicxml` or `xml`: Editable MusicXML 4.0 notation for a single movement.
+    - `wav`: Stereo Float32 audio at 44.1 kHz from the built-in renderer.
     - `cue-sheet`: CSV with cue starts, rehearsal marks, exact musical positions, elapsed time, and picture timecode where defined.
 - `<input_file>`: The Carmen script that generates the score.
 - `[output_file]`: (Optional) The path to save the exported file. If omitted, the output will be printed to the standard output.
@@ -1084,6 +1085,29 @@ the same sounding pitch on one channel require separate parts and channels.
 Export reports unsupported meters and conflicting channel assignments.
 
 MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
+
+#### Programmable synthesis
+
+At the start of a part, use `@harmonics` to set the starting amplitudes and `@synth (attack_ms, decay_ms, sustain, release_ms, target_harmonics, lowpass_hz)` to shape an instrument. The target amplitudes are reached progressively over each note. Use an empty target to keep the original harmonic balance. The envelope runs within the note’s sounding duration. The low-pass setting attenuates harmonics above the cutoff. Use zero for the dry signal.
+
+```carmen export
+score "Changing colour" {
+    timeline {
+        part "Resonance" {
+            @harmonics [1, 0.1, 0];
+            @synth (12, 100, 0.85, 140, [0.2, 1, 0.3], 420);
+            1/1 a4 mp;
+        };
+    };
+};
+```
+
+Render the dry and filtered takes of [Harmonic Envelope](../examples/harmonic-envelope.carmen) from the same score. Studio playback, Studio WAV delivery, and CLI WAV export use the same renderer. MIDI playback uses the receiving instrument.
+
+```sh
+carmen --export wav harmonic-envelope.carmen Dry.wav
+carmen --set filtered=1 --export wav harmonic-envelope.carmen Filtered.wav
+```
 
 #### Print layouts for scores and parts
 

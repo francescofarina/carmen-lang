@@ -78,6 +78,8 @@ pub enum ExportFormat {
     Midi,
     /// Editable MusicXML notation
     MusicXml,
+    /// Stereo Float32 audio from the built-in renderer
+    Wav,
 }
 
 /// Output destinations for exported scores.
@@ -135,6 +137,7 @@ impl ExportManager {
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
             ExportFormat::Midi => Box::new(midi::MidiExporter),
             ExportFormat::MusicXml => Box::new(musicxml::MusicXmlExporter),
+            ExportFormat::Wav => Box::new(crate::audio::WavExporter),
         }
     }
 

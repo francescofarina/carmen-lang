@@ -607,6 +607,7 @@ impl TryFrom<Value> for MetadataKey {
                 "midi_program" => Ok(MetadataKey::MidiProgram),
                 "midi_event" => Ok(MetadataKey::MidiEvent),
                 "harmonics" => Ok(MetadataKey::Harmonics),
+                "synth" => Ok(MetadataKey::Synth),
                 "page" => Ok(MetadataKey::Page),
                 "heading_font" => Ok(MetadataKey::HeadingFont),
                 "cue" => Ok(MetadataKey::Cue),
@@ -1092,6 +1093,45 @@ impl Interpreter {
                     _ => return Err(invalid()),
                 };
                 Ok(MetadataValue::MidiEvent(time, event))
+            }
+            MetadataKey::Synth => {
+                let invalid = || {
+                    ErrorSource::Music(
+                    "Use @synth (attack_ms, decay_ms, sustain, release_ms, target_harmonics, lowpass_hz). Times are 0 to 4000 ms, levels 0 to 1, and cutoff 20 to 22050 Hz or 0 to bypass.".into()
+                ).with_span(*span)
+                };
+                let Value::Tuple(settings) = value else {
+                    return Err(invalid());
+                };
+                let [Value::Number(attack), Value::Number(decay), Value::Number(sustain), Value::Number(release), Value::List(target), Value::Number(lowpass)] =
+                    settings.as_slice()
+                else {
+                    return Err(invalid());
+                };
+                if [attack, decay, release]
+                    .into_iter()
+                    .any(|value| !(0.0..=4000.0).contains(value))
+                    || !(0.0..=1.0).contains(sustain)
+                    || (*lowpass != 0.0 && !(20.0..=22050.0).contains(lowpass))
+                    || target.len() > 16
+                {
+                    return Err(invalid());
+                }
+                let target = target
+                    .iter()
+                    .map(|level| match level {
+                        Value::Number(level) if (0.0..=1.0).contains(level) => Ok(*level),
+                        _ => Err(invalid()),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(MetadataValue::Synth(SynthSettings {
+                    attack_ms: *attack,
+                    decay_ms: *decay,
+                    sustain: *sustain,
+                    release_ms: *release,
+                    target,
+                    lowpass_hz: *lowpass,
+                }))
             }
             MetadataKey::Harmonics => {
                 let error = || {
@@ -1848,6 +1888,7 @@ impl Interpreter {
                                     | MetadataKey::MidiProgram
                                     | MetadataKey::MidiEvent
                                     | MetadataKey::Harmonics
+                                    | MetadataKey::Synth
                                     | MetadataKey::Page
                                     | MetadataKey::HeadingFont,
                                     _,
@@ -1980,12 +2021,7 @@ impl Interpreter {
                             Value::Timeline(timeline) => score.set_timeline(timeline),
                             Value::Movement(movement) => score.add_movement(movement),
                             Value::ContextChange(change) => {
-                                if change.key == MetadataKey::MidiEvent {
-                                    return Err(ErrorSource::Music(
-                                        "Set @midi_event at the start of a player part".into(),
-                                    )
-                                    .with_span(span));
-                                }
+                                check_part_scope(&change, span)?;
                                 score.add_context_change(change)
                             }
                             _ => {}
@@ -2274,15 +2310,21 @@ fn semitone_count(number: f64, span: Span) -> Result<i32> {
 }
 
 fn check_print_scope(change: &ContextChange, span: Span) -> Result<()> {
-    if change.key == MetadataKey::MidiEvent {
-        return Err(
-            ErrorSource::Music("Set @midi_event at the start of a player part".into())
-                .with_span(span),
-        );
-    }
+    check_part_scope(change, span)?;
     if matches!(change.key, MetadataKey::Page | MetadataKey::HeadingFont) {
         return Err(ErrorSource::Music(format!(
             "Set @{} directly in the score or at the start of a player part",
+            change.key
+        ))
+        .with_span(span));
+    }
+    Ok(())
+}
+
+fn check_part_scope(change: &ContextChange, span: Span) -> Result<()> {
+    if matches!(change.key, MetadataKey::MidiEvent | MetadataKey::Synth) {
+        return Err(ErrorSource::Music(format!(
+            "Set @{} at the start of a player part",
             change.key
         ))
         .with_span(span));

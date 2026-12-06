@@ -537,6 +537,7 @@ fn export_file(
         "lilypond" | "ly" => Some(ExportFormat::LilyPond),
         "midi" | "mid" => Some(ExportFormat::Midi),
         "musicxml" | "xml" => Some(ExportFormat::MusicXml),
+        "wav" => Some(ExportFormat::Wav),
         "cue-sheet" | "rhythm-analysis" | "texture-analysis" => None,
         _ => {
             return Err(ErrorSource::Cli(format!(
@@ -549,7 +550,7 @@ fn export_file(
     let Some(format) = format else {
         if part.is_some() {
             return Err(ErrorSource::Cli(
-                "Use --part with text, LilyPond, MIDI, or MusicXML".into(),
+                "Use --part with text, LilyPond, MIDI, MusicXML, or WAV".into(),
             ));
         }
         if format_name == "texture-analysis" {
