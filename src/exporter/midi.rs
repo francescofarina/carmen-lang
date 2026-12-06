@@ -49,15 +49,21 @@ fn write_event(track: &mut Vec<u8>, cursor: &mut u64, time: u64, bytes: &[u8]) -
 }
 
 impl MidiExporter {
+    /// Export the written clock for a picture-synchronized delivery.
+    pub fn written_score(score: &Score) -> Result<Vec<u8>> {
+        let (performance, cue) = player_performance(score, false)?;
+        Self::encode(&performance, None, cue.as_ref(), None)
+    }
+
     /// Export a passage while retaining the full score's player tracks and routing.
     pub fn clip_score(score: &Score, start: f64, end: f64) -> Result<Vec<u8>> {
-        Self::clip(&player_performance(score)?.0, start, end)
+        Self::clip(&player_performance(score, false)?.0, start, end)
     }
 
     /// Names that identify a single MIDI player in the complete score.
     pub fn clip_player_names(score: &Score) -> Result<Vec<String>> {
         let mut names = BTreeMap::new();
-        for track in player_performance(score)?.0.tracks {
+        for track in player_performance(score, false)?.0.tracks {
             *names.entry(track.name).or_insert(0) += 1;
         }
         Ok(names
@@ -68,7 +74,7 @@ impl MidiExporter {
 
     /// Export one uniquely named player, with its original routing and the full passage clock.
     pub fn clip_player(score: &Score, start: f64, end: f64, player: &str) -> Result<Vec<u8>> {
-        let (performance, _) = player_performance(score)?;
+        let (performance, _) = player_performance(score, false)?;
         let mut matches = performance
             .tracks
             .iter()
@@ -395,8 +401,13 @@ fn player_identity(part: &Part) -> Option<(bool, &str)> {
         })
 }
 
-fn player_performance(score: &Score) -> Result<(Performance, Option<Cue>)> {
-    let (mut performance, movements) = Performance::from_score_with_movements(score)?;
+fn player_performance(score: &Score, delivery: bool) -> Result<(Performance, Option<Cue>)> {
+    let (mut performance, movements) = if delivery {
+        Performance::delivery_with_movements(score)?
+    } else {
+        Performance::from_score_with_movements(score)?
+    };
+
     let cue = if let [movement] = movements.as_slice() {
         movement.cue.clone()
     } else {
@@ -474,7 +485,7 @@ fn settings<T: Copy>(
 
 impl Exporter for MidiExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
-        let (performance, cue) = player_performance(score)?;
+        let (performance, cue) = player_performance(score, true)?;
         let data = Self::encode(&performance, None, cue.as_ref(), None)?;
         writer
             .write_all(&data)

@@ -1949,3 +1949,76 @@ fn musicxml_engraves_separate_voices_and_preserves_written_pitch_and_barline_tie
     assert!(MusicXmlExporter.export(&multi, &mut data).is_err());
     assert!(data.is_empty());
 }
+
+#[test]
+fn musicxml_graces_hairpin_and_repeat_round_trip_and_play() {
+    use carmen_lang::musicxml_import::import_musicxml;
+
+    let source = include_str!("../../examples/gesture-study.carmen");
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    for token in [
+        "<grace slash=\"yes\"/>",
+        "<wedge type=\"crescendo\"",
+        "<wedge type=\"stop\"",
+        "direction=\"forward\"",
+        "direction=\"backward\" times=\"3\"",
+    ] {
+        assert!(xml.contains(token), "Missing {token}");
+    }
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(round_trip) = run(&imported.source).unwrap() else {
+        panic!("Expected score")
+    };
+    let written = Performance::from_score(&round_trip).unwrap();
+    let play = Performance::for_delivery(&round_trip).unwrap();
+    let notes = &play.tracks[0].notes;
+    assert_eq!(written.length, Fraction::new(2, 1));
+    assert_eq!(play.length, Fraction::new(4, 1));
+    assert_eq!((notes[0].midi, notes[0].start), (62, Fraction::new(0, 1)));
+    assert_eq!((notes[1].midi, notes[1].start), (60, Fraction::new(1, 32)));
+    assert!(notes[2].velocity < notes[3].velocity && notes[3].velocity < notes[4].velocity);
+    assert_eq!(notes[5].start, Fraction::new(1, 1));
+    assert_eq!(notes[10].start, Fraction::new(2, 1));
+    assert_eq!(notes[15].start, Fraction::new(3, 1));
+    let mut midi = Vec::new();
+    MidiExporter.export(&round_trip, &mut midi).unwrap();
+    assert_eq!(Midi::parse(&midi).notes.len(), notes.len());
+    assert_eq!(
+        Midi::parse(&MidiExporter::written_score(&round_trip).unwrap())
+            .notes
+            .len(),
+        written.tracks[0].notes.len()
+    );
+
+    let mut lilypond = Vec::new();
+    LilyPondExporter {}
+        .export(&round_trip, &mut lilypond)
+        .unwrap();
+    let lilypond = String::from_utf8(lilypond).unwrap();
+    for token in [
+        r"\slashedGrace",
+        r"\<",
+        r"\!",
+        r#"\bar ".|:""#,
+        r#"\bar ":|.""#,
+        r#"\bar "|.""#,
+    ] {
+        assert!(lilypond.contains(token), "Missing {token}");
+    }
+    let complex = xml.replace(
+        "<repeat direction=\"backward\"",
+        "<ending number=\"1\" type=\"stop\"/><repeat direction=\"backward\"",
+    );
+    let imported = import_musicxml(&complex).unwrap();
+    assert!(imported
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("Complex repeat")));
+    assert!(!imported.source.contains("@repeat"));
+}

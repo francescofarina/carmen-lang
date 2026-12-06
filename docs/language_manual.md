@@ -1348,6 +1348,45 @@ carmen --export midi Trio.carmen Even.mid
 carmen --set staggered=1 --export midi Trio.carmen Staggered.mid
 ```
 
+### Grace notes, hairpins, and repeats
+
+`with_grace(note_or_chord, grace, slashed = false)` puts a written grace
+note before a timed note or chord. Call it again for a second grace. Each
+grace uses a single standard note value, with up to three dots. Playback
+takes a short window from the start of the main note without moving the
+next written onset.
+
+```carmen export
+score "Gesture" {
+    @time_signature 4/4;
+    timeline {
+        @repeat (0, 1, 3);
+        part "Flute" {
+            @hairpin (0, 1, "crescendo");
+            with_grace(1/4 c4 p, 1/8 d4, slashed = true);
+            1/4 [e4, f4, g4];
+            1/1 c5 f;
+        };
+    };
+};
+```
+
+The [Gesture Study](../examples/gesture-study.carmen) repeats the first
+bar three times. The grace precedes the C on each pass and the attacks
+grow louder. `@hairpin (start, end, kind)` takes whole-note offsets and
+`"crescendo"` or `"diminuendo"`. Put it in a part to shape every staff
+or in a staff to shape that staff alone. Both offsets are measured from
+the declaration. The ramp changes attack velocity inside the span.
+Mark the next dynamic explicitly to set the level beyond it.
+
+Put `@repeat (start, end, plays)` in a timeline or movement. Its offsets
+must land on written barlines. The last argument is the total number of
+plays, from 2 to 8. Plain repeat sections can follow each other.
+Full-file Carmen MIDI and WAV exports play the repeats. Bar navigation,
+Studio auditions, cue sheets, range exports, and Studio movement
+deliveries use the written form.
+LilyPond and MusicXML show the repeat signs.
+
 ### Importing MusicXML
 
 ```sh
@@ -1362,8 +1401,10 @@ metronome marks supply the tempo when playback tempo is absent. Named dynamics
 at a unique compatible event onset keep their scope. Unsupported composite or unmeasured meters stop the
 import with the affected part and measure. It joins adjacent tied notes and chords when their written
 pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
-unsupported notation. Review grace notes, repeats and section layout against
-the original before using the imported score for delivery.
+unsupported notation. The importer retains pitched grace notes before a
+note or chord, hairpins, and plain repeat sections. Repeat endings and
+complex jumps are reported for review in the written form. Compare the
+import messages and the engraved score against the source before delivery.
 
 ### Importing MIDI
 
@@ -1474,7 +1515,7 @@ and you can assign it explicitly with `@channel 10;`. Overlapping notes of
 the same sounding pitch on one channel require separate parts and channels.
 Export reports unsupported meters and conflicting channel assignments.
 
-MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
+MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, grace notes, hairpins, repeat signs, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
 
 ### Programmable synthesis
 

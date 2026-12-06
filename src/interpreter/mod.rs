@@ -606,6 +606,9 @@ impl TryFrom<Value> for MetadataKey {
                 "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
                 "midi_program" => Ok(MetadataKey::MidiProgram),
                 "midi_event" => Ok(MetadataKey::MidiEvent),
+                "hairpin" => Ok(MetadataKey::Hairpin),
+                "repeat" => Ok(MetadataKey::Repeat),
+
                 "harmonics" => Ok(MetadataKey::Harmonics),
                 "synth" => Ok(MetadataKey::Synth),
                 "soundfont" => Ok(MetadataKey::SoundFont),
@@ -1083,6 +1086,45 @@ impl Interpreter {
                 )
                 .with_span(*span)),
             },
+            MetadataKey::Repeat | MetadataKey::Hairpin => {
+                let invalid = || {
+                    ErrorSource::Music(
+        "Use @repeat (start, end, 2–8) or @hairpin (start, end, \"crescendo\" or \"diminuendo\") with increasing whole-note offsets.".into()
+    ).with_span(*span)
+                };
+                let Value::Tuple(items) = value else {
+                    return Err(invalid());
+                };
+                let [start, end, setting] = items.as_slice() else {
+                    return Err(invalid());
+                };
+                let time = |value: &Value| match value {
+                    Value::Duration(time) => time.fraction.checked(*span),
+                    Value::Number(time)
+                        if time.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(time) =>
+                    {
+                        Ok(Fraction::new(*time as u32, 1))
+                    }
+                    _ => Err(invalid()),
+                };
+                let (start, end) = (time(start)?, time(end)?);
+                if start >= end {
+                    return Err(invalid());
+                }
+                match (key, setting) {
+                    (MetadataKey::Hairpin, Value::String(kind))
+                        if kind == "crescendo" || kind == "diminuendo" =>
+                    {
+                        Ok(MetadataValue::Hairpin(start, end, kind == "crescendo"))
+                    }
+                    (MetadataKey::Repeat, Value::Number(plays))
+                        if plays.fract() == 0.0 && (2.0..=8.0).contains(plays) =>
+                    {
+                        Ok(MetadataValue::Repeat(start, end, *plays as u8))
+                    }
+                    _ => Err(invalid()),
+                }
+            }
             MetadataKey::MidiEvent => {
                 let invalid = || {
                     ErrorSource::Music(
@@ -1511,8 +1553,17 @@ impl Interpreter {
             }
             Value::Tuple(elements) => Self::build_tuple_voices(elements, span, "staff")?,
             Value::ContextChange(change) => {
-                check_print_scope(&change, *span)?;
+                if change.key != MetadataKey::Hairpin {
+                    check_print_scope(&change, *span)?;
+                }
+                if change.key == MetadataKey::Repeat {
+                    return Err(ErrorSource::Music(
+                        "Set @repeat in a timeline or movement.".into(),
+                    )
+                    .with_span(*span));
+                }
                 staff.add_context_change(change);
+
                 return Ok(());
             }
             _ => return Ok(()),
@@ -1908,6 +1959,12 @@ impl Interpreter {
                         Value::Staff(staff) => part.add_staff(staff),
                         Value::ContextChange(change) => {
                             match (&change.key, &change.value) {
+                                (MetadataKey::Repeat, _) => {
+                                    return Err(ErrorSource::Music(
+                                        "Set @repeat in a timeline or movement.".into(),
+                                    )
+                                    .with_span(span));
+                                }
                                 (MetadataKey::Instrument, MetadataValue::String(name)) => {
                                     part.set_instrument(name.clone())
                                 }
@@ -2356,6 +2413,9 @@ fn check_print_scope(change: &ContextChange, span: Span) -> Result<()> {
 }
 
 fn check_part_scope(change: &ContextChange, span: Span) -> Result<()> {
+    if change.key == MetadataKey::Hairpin {
+        return Err(ErrorSource::Music("Set @hairpin in a part or staff.".into()).with_span(span));
+    }
     if matches!(change.key, MetadataKey::MidiEvent | MetadataKey::Synth) {
         return Err(ErrorSource::Music(format!(
             "Set @{} at the start of a player part",

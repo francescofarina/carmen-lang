@@ -43,7 +43,7 @@ use crate::core::{
 };
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use context::{staff_commands, MeterMap, TempoMap};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -98,6 +98,7 @@ fn collect_cent_alterations(event: &MusicalEvent, alterations: &mut BTreeSet<i16
 }
 
 struct NotationMeter {
+    repeat_bars: BTreeMap<Fraction, (bool, Option<u8>)>,
     changes: MeterMap,
     pickup: Option<Fraction>,
 }
@@ -455,13 +456,23 @@ impl LilyPondExporter {
             );
         }
         let pickup = crate::core::context::timeline_pickup(timeline, &context, &meters)?;
+        let length = timeline
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
+        let mut repeat_bars = BTreeMap::<_, (bool, Option<u8>)>::new();
+        for (range, plays) in
+            crate::core::context::repeat_ranges(&context, length, &meters, pickup)?
+        {
+            repeat_bars.entry(range.start).or_default().0 = true;
+            repeat_bars.entry(range.end).or_default().1 = Some(plays);
+        }
         let meters = NotationMeter {
+            repeat_bars,
+
             changes: meters,
             pickup,
         };
-        let end = timeline
-            .total_duration()
-            .checked(Span::single(Position::start()))?;
+        let end = length;
         for part in &timeline.parts {
             output.push_str(&self.format_part(
                 part,
@@ -681,6 +692,21 @@ impl LilyPondExporter {
             (tempos, Some(marks))
         });
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
+        if emit_meter.is_some() {
+            for (&at, &(opens, closes)) in &meters.repeat_bars {
+                let bar = match (opens, closes) {
+                    (true, Some(_)) => ":|.|:",
+                    (false, Some(_)) => ":|.",
+                    _ => ".|:",
+                };
+                let tokens = commands.entry(at).or_default();
+                tokens.push(format!(r#"\bar "{bar}""#));
+                if let Some(plays @ 3..=8) = closes {
+                    tokens.push(format!(r#"s1*0^\markup \small "{plays} times""#));
+                }
+            }
+        }
+
         if let Some(changes) = emit_meter {
             let zero = Fraction::new(0, 1);
             if let Some(pickup) = meters.pickup {
@@ -727,6 +753,19 @@ impl LilyPondExporter {
             for command in initial {
                 output.push_str(&format!("{indent}  {command}\n"));
             }
+        }
+        for (range, crescendo) in crate::core::context::hairpins(
+            context.iter().map(|change| (change, Fraction::new(0, 1))),
+            bounds.end,
+        )? {
+            commands
+                .entry(range.start)
+                .or_default()
+                .push(if crescendo { r"s1*0\<" } else { r"s1*0\>" }.into());
+            commands
+                .entry(range.end)
+                .or_default()
+                .push(r"s1*0\!".into());
         }
         let timed = !commands.is_empty();
         let staff_end =
@@ -776,7 +815,12 @@ impl LilyPondExporter {
             let tail = (bounds.end - elapsed).checked(Span::single(Position::start()))?;
             writeln!(output, "{indent}  {}", skip_duration(tail)).unwrap();
         }
-        if bounds.end.numerator > 0 {
+        if bounds.end.numerator > 0
+            && meters
+                .repeat_bars
+                .get(&bounds.end)
+                .is_none_or(|(_, closes)| closes.is_none())
+        {
             writeln!(output, "{indent}  \\bar \"|.\"").unwrap();
         }
         Ok(output)
@@ -1147,8 +1191,41 @@ impl LilyPondExporter {
         let dynamic_str = self.format_dynamic(event);
         let attribute_str = self.format_attributes(event);
 
+        let mut graces = String::new();
+        let mut group = None;
+        for attribute in &event.attributes {
+            if let Attribute::Grace {
+                pitch,
+                duration,
+                slashed,
+            } = *attribute
+            {
+                if group != Some(slashed) {
+                    if group.is_some() {
+                        graces.push_str("} ");
+                    }
+                    graces.push_str(if slashed {
+                        "\\slashedGrace { "
+                    } else {
+                        "\\grace { "
+                    });
+                    group = Some(slashed);
+                }
+                let (power, dots) = crate::core::grace_spelling(duration)
+                    .ok_or_else(|| crate::performance::invalid("Invalid written grace duration"))?;
+                graces.push_str(&format!(
+                    "{}{}{} ",
+                    self.format_pitch(&pitch)?,
+                    1 << power,
+                    ".".repeat(dots as usize)
+                ));
+            }
+        }
+        if group.is_some() {
+            graces.push_str("} ");
+        }
         Ok(format!(
-            "{content_str}{duration_str}{attribute_str}{dynamic_str}"
+            "{graces}{content_str}{duration_str}{attribute_str}{dynamic_str}"
         ))
     }
 
@@ -1348,15 +1425,21 @@ impl LilyPondExporter {
         let attrs: Vec<_> = event
             .attributes
             .iter()
-            .map(|a| match a {
-                Attribute::Staccato => "-.",
-                Attribute::Accent => "->",
-                Attribute::Tenuto => "--",
-                Attribute::Fermata => "\\fermata",
-                Attribute::SlurStart => "(",
-                Attribute::SlurEnd => ")",
+            .filter_map(|a| {
+                Some(match a {
+                    Attribute::Staccato => "-.",
+                    Attribute::Accent => "->",
+                    Attribute::Tenuto => "--",
+                    Attribute::Fermata => "\\fermata",
+                    Attribute::SlurStart => "(",
+                    Attribute::SlurEnd => ")",
+                    Attribute::Grace { .. } => return None,
+                })
             })
             .collect();
+        if attrs.is_empty() {
+            return String::new();
+        }
         format!(" {}\n", attrs.join(" "))
     }
 }

@@ -39,6 +39,7 @@ struct Event {
     ties: Vec<Tie>,
     markings: Vec<String>,
     measure: usize,
+    graces: Vec<(Time, String, bool)>,
 }
 
 struct DirectionDynamic<'a> {
@@ -64,6 +65,8 @@ struct Part {
     transposition: Option<(i32, i32)>,
     staves: BTreeMap<u32, Staff>,
     changes: BTreeMap<u32, Changes>,
+    has_endings: bool,
+    repeats: Vec<(Time, Time, u8)>,
 }
 
 fn child<'a>(node: Xml<'a>, name: &str) -> Option<Xml<'a>> {
@@ -160,9 +163,16 @@ fn read_part(
         transposition: None,
         staves: BTreeMap::new(),
         changes: BTreeMap::new(),
+        has_endings: false,
+        repeats: Vec::new(),
     };
     let mut divisions = 0;
     let mut dynamics = Vec::new();
+    let mut wedge_marks = Vec::new();
+    let mut repeat_start = None;
+    let mut repeat_origin = ZERO;
+
+    let mut graces: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for measure in node.children().filter(|node| node.has_tag_name("measure")) {
         let location = format!(
             "{name}, measure {}",
@@ -317,12 +327,6 @@ fn read_part(
                         previous = None;
                     }
                     "note" => {
-                        if child(element, "grace").is_some() {
-                            warn(warnings, "Grace notes omitted", &location);
-                            previous = None;
-                            return Ok(());
-                        }
-                        let time = duration(element, divisions)?;
                         let staff = value(element, "staff")
                             .unwrap_or("1")
                             .parse::<u32>()
@@ -331,6 +335,29 @@ fn read_part(
                             .ok_or("Invalid note staff")?;
                         let voice = value(element, "voice").unwrap_or("1");
                         let chord = child(element, "chord").is_some();
+                        if let Some(grace) = child(element, "grace") {
+                            let kind = value(element, "type").unwrap_or("eighth");
+                            let power = NOTE_TYPES
+                                .iter()
+                                .position(|known| *known == kind)
+                                .filter(|&power| power <= 7);
+                            let dots = element.children().filter(|n| n.has_tag_name("dot")).count();
+                            if let (false, Some(pitch), Some(power), 0..=3) =
+                                (chord, child(element, "pitch"), power, dots)
+                            {
+                                graces.entry((staff, voice)).or_default().push((
+                                    Time::new(1, 1 << power).with_dots(dots as u32),
+                                    read_pitch(pitch)?,
+                                    grace.attribute("slash") == Some("yes"),
+                                ));
+                            } else {
+                                warn(warnings, "Unsupported grace event omitted", &location);
+                            }
+                            previous = None;
+                            return Ok(());
+                        }
+                        let time = duration(element, divisions)?;
+
                         let notes = part
                             .staves
                             .entry(staff)
@@ -372,7 +399,13 @@ fn read_part(
                             cursor = limited(cursor + time)?;
                             furthest = furthest.max(cursor);
                             previous = Some((staff, voice, at));
+                            let graces = graces.remove(&(staff, voice)).unwrap_or_default();
+                            if pitch.is_none() && !graces.is_empty() {
+                                warn(warnings, "Grace notes before a rest omitted", &location);
+                            }
                             notes.push(Event {
+                                graces: if pitch.is_some() { graces } else { Vec::new() },
+
                                 start: at,
                                 end: limited(at + time)?,
                                 ties: pitch.as_ref().map(|_| tie).into_iter().collect(),
@@ -403,6 +436,25 @@ fn read_part(
                                 at + distance
                             })?;
                         }
+                        for wedge in element
+                            .children()
+                            .filter(|n| n.has_tag_name("direction-type"))
+                            .flat_map(|n| n.children().filter(|n| n.has_tag_name("wedge")))
+                        {
+                            let staff = value(element, "staff")
+                                .unwrap_or("1")
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|&staff| staff > 0)
+                                .ok_or("Invalid hairpin staff")?;
+                            wedge_marks.push((
+                                position,
+                                staff,
+                                wedge.attribute("number").unwrap_or("1"),
+                                wedge.attribute("type"),
+                                location.clone(),
+                            ));
+                        }
                         read_direction(
                             element,
                             position,
@@ -419,17 +471,7 @@ fn read_part(
                             warn(warnings, "Unsupported element <sound>", &location);
                         }
                     }
-                    "barline" => {
-                        if child(element, "repeat").is_some() || child(element, "ending").is_some()
-                        {
-                            warn(
-                                warnings,
-                                "Repeat or ending kept in written order",
-                                &location,
-                            );
-                        }
-                    }
-                    "print" => {}
+                    "barline" | "print" => {}
                     name => warn(
                         warnings,
                         &format!("Unsupported element <{name}>"),
@@ -444,13 +486,122 @@ fn read_part(
             part.pickup = measure.attribute("implicit") == Some("yes")
                 || measure.attribute("number") == Some("0");
         }
-        part.length = limited(part.length + furthest)?;
+        let bar_end = limited(part.length + furthest)?;
+        for barline in measure.children().filter(|n| n.has_tag_name("barline")) {
+            part.has_endings |= child(barline, "ending").is_some();
+            let Some(repeat) = child(barline, "repeat") else {
+                continue;
+            };
+            let at = match barline.attribute("location").unwrap_or("right") {
+                "left" => part.length,
+                "right" => bar_end,
+                _ => {
+                    warn(warnings, "Mid-measure repeat omitted", &location);
+                    continue;
+                }
+            };
+            match repeat.attribute("direction") {
+                Some("forward") => {
+                    if repeat_start
+                        .replace(at)
+                        .is_some_and(|previous| previous != at)
+                    {
+                        warn(
+                            warnings,
+                            "Nested repeat starts omitted from playback",
+                            &location,
+                        );
+                        part.has_endings = true;
+                    }
+                }
+                Some("backward") => {
+                    let start = repeat_start.take().unwrap_or(repeat_origin);
+                    let plays = repeat.attribute("times").unwrap_or("2").parse::<u8>().ok();
+                    if let Some(plays @ 2..=8) = plays.filter(|_| start < at) {
+                        part.repeats.push((start, at, plays));
+                        repeat_origin = at;
+                    } else {
+                        warn(
+                            warnings,
+                            "Invalid repeat range or play count omitted",
+                            &location,
+                        );
+                    }
+                }
+                _ => warn(warnings, "Unsupported repeat mark omitted", &location),
+            }
+        }
+        part.length = bar_end;
+
         if part.length > Time::new(10_000, 1) {
             return Err(format!(
                 "{location}: import exceeds the 10,000 whole-note duration limit"
             ));
         }
         part.measures.push(part.length);
+    }
+    if repeat_start.is_some() {
+        warn(warnings, "Repeat start without an end omitted", name);
+    }
+    wedge_marks.sort_by_key(|(at, ..)| *at);
+    let mut open = BTreeMap::new();
+    let mut ends = BTreeMap::new();
+    for (at, staff, number, kind, location) in wedge_marks {
+        match kind {
+            Some("crescendo" | "diminuendo") => {
+                if open.insert((staff, number), (at, kind.unwrap())).is_some() {
+                    warn(warnings, "Unmatched hairpin start omitted", &location);
+                }
+            }
+            Some("stop") => {
+                if let Some((start, kind)) = open
+                    .remove(&(staff, number))
+                    .filter(|(start, _)| *start < at)
+                {
+                    if part.staves.contains_key(&staff)
+                        && at <= part.length
+                        && ends.get(&staff).is_none_or(|&end| end <= start)
+                    {
+                        ends.insert(staff, at);
+                        part.changes.entry(staff).or_default().insert(
+                            (
+                                ZERO,
+                                format!(
+                                    "hairpin ({}, {}, \"{kind}\")",
+                                    source_time(start),
+                                    source_time(at)
+                                ),
+                            ),
+                            String::new(),
+                        );
+                    } else {
+                        warn(
+                            warnings,
+                            "Overlapping or out-of-range hairpin omitted",
+                            &location,
+                        );
+                    }
+                } else {
+                    warn(
+                        warnings,
+                        "Hairpin stop without a matching start omitted",
+                        &location,
+                    );
+                }
+            }
+            Some("continue") => {}
+            _ => warn(warnings, "Unsupported hairpin direction omitted", &location),
+        }
+    }
+    if !open.is_empty() {
+        warn(
+            warnings,
+            "Hairpin start without a matching stop omitted",
+            name,
+        );
+    }
+    if !graces.is_empty() {
+        warn(warnings, "Grace notes with no following note omitted", name);
     }
     if part.staves.is_empty() {
         part.staves
@@ -646,6 +797,7 @@ fn join_tied_notes(
                 && previous.ties.iter().all(|tie| tie.start)
                 && event.ties.iter().all(|tie| tie.stop)
                 && event.markings.is_empty()
+                && event.graces.is_empty()
                 && event.end - previous.start <= Time::new(4, 1)
                 && changes
                     .range((Excluded(previous.start), Excluded(event.end)))
@@ -747,6 +899,7 @@ fn read_direction<'a>(
                     warn(warnings, "Unsupported metronome mark", location);
                 }
             }
+            "wedge" => {}
             "dynamics" => {
                 let mut marks = direction.children().filter(Node::is_element);
                 let name = marks.next().map(|mark| mark.tag_name().name());
@@ -772,6 +925,16 @@ fn read_direction<'a>(
         }
     }
     Ok(())
+}
+
+fn source_time(time: Time) -> String {
+    if time.denominator == 1 {
+        time.numerator.to_string()
+    } else if time > Time::new(4, 1) || time.denominator > 128 {
+        format!("duration({}, {})", time.numerator, time.denominator)
+    } else {
+        format!("{}/{}", time.numerator, time.denominator)
+    }
 }
 
 fn event_line(events: &mut Vec<String>, mut duration: Time, body: &str) -> Result<()> {
@@ -878,6 +1041,15 @@ fn write_staff(
                     write!(body, " {marking}").unwrap();
                 }
                 event_line(&mut lane, limited(event.end - event.start)?, &body)?;
+                if let Some(line) = lane.last_mut() {
+                    for (length, pitch, slashed) in &event.graces {
+                        *line = format!(
+                            "with_grace({line}, {}/{} {pitch}, slashed = {slashed})",
+                            length.numerator, length.denominator
+                        );
+                    }
+                }
+
                 cursor = event.end;
                 *index += 1;
             }
@@ -1085,6 +1257,40 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             "Irregular measure boundaries will change in Carmen",
             &format!("{}, measure at position {}", first.name, matching + 1),
         );
+    }
+    if parts.iter().any(|part| part.has_endings) {
+        warn(
+            &mut warnings,
+            "Complex repeat navigation kept in written order",
+            &first.name,
+        );
+    } else {
+        let repeats: BTreeSet<_> = parts
+            .iter()
+            .flat_map(|part| part.repeats.iter().copied())
+            .collect();
+        let mut previous = ZERO;
+        for (start, stop, plays) in repeats {
+            if start >= previous
+                && imported.iter().any(|bar| bar.start == start)
+                && imported.iter().any(|bar| bar.end == stop)
+            {
+                writeln!(
+                    source,
+                    "    @repeat ({}, {}, {plays});",
+                    source_time(start),
+                    source_time(stop)
+                )
+                .unwrap();
+                previous = stop;
+            } else {
+                warn(
+                    &mut warnings,
+                    "Conflicting or displaced repeat omitted",
+                    &first.name,
+                );
+            }
+        }
     }
     for (key, argument) in global {
         let mut staves = parts.iter().enumerate().flat_map(|(index, part)| {

@@ -199,6 +199,44 @@ impl BuiltinFunction for ShufflePitches {
     }
 }
 
+struct WithGrace;
+impl BuiltinFunction for WithGrace {
+    fn name(&self) -> &'static str {
+        "with_grace"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let invalid = || {
+            ErrorSource::Argument(
+            "Use with_grace(timed note or chord, timed grace note, slashed = true). Give the grace a standard note value with up to three dots.".into(),
+        ).with_span(*span)
+        };
+        let [Value::MusicalEvent(main), Value::MusicalEvent(grace)] = args else {
+            return Err(invalid());
+        };
+        let EventContent::Note(pitch) = grace.content else {
+            return Err(invalid());
+        };
+        let slashed = match kwargs {
+            [] => false,
+            [(name, Value::Boolean(slashed))] if name == "slashed" => *slashed,
+            _ => return Err(invalid()),
+        };
+        if !matches!(main.content, EventContent::Note(_) | EventContent::Chord(_))
+            || crate::core::grace_spelling(grace.duration).is_none()
+        {
+            return Err(invalid());
+        }
+        let mut main = main.clone();
+        main.add_attribute(Attribute::Grace {
+            pitch,
+            duration: grace.duration,
+            slashed,
+        });
+        Ok(Value::MusicalEvent(main))
+    }
+}
+
 /// Identifies a specific written occurrence for a pitch correction.
 struct Anchor;
 impl BuiltinFunction for Anchor {
@@ -1038,6 +1076,11 @@ impl BuiltinRegistry {
             Box::new(Anchor),
             "note_or_chord, name",
             "Name one written occurrence so a correction can follow it through edits.",
+        );
+        registry.register(
+            Box::new(WithGrace),
+            "note_or_chord, grace, slashed = false",
+            "Place a short grace note before a written note or chord.",
         );
         registry.register(
             Box::new(WithRhythm),

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.12.0](https://github.com/francescofarina/carmen-lang/compare/v0.11.0...v0.12.0) - 2026-12-06
+
+### Added
+
+- Write pitched grace notes, staff hairpins, and simple repeats in Carmen.
+  MusicXML import and export preserve these signs, and LilyPond engraves them.
+- Perform grace notes and hairpin attacks in the shared engine. Full-file
+  MIDI and WAV exports follow simple repeats.
+- Try the Gesture Study and follow the example index for a listening or
+  editing exercise with each published score.
+
 ## [0.11.0](https://github.com/francescofarina/carmen-lang/compare/v0.10.1...v0.11.0) - 2026-12-06
 
 ### Added

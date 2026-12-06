@@ -20,7 +20,7 @@ pub(crate) struct WavExporter<'a> {
 
 impl Exporter for WavExporter<'_> {
     fn export(&self, score: &Score, output: &mut dyn Write) -> Result<()> {
-        let performance = Performance::from_score(score)?;
+        let performance = Performance::for_delivery(score)?;
         AudioRender::in_project(
             score,
             &performance,
