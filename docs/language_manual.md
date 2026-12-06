@@ -1050,6 +1050,24 @@ carmen --export lilypond examples/print-layout.carmen score.ly
 carmen --export lilypond --part 2 examples/print-layout.carmen cello.ly
 ```
 
+#### Heading fonts for scores and parts
+
+Set `@heading_font "Space Grotesk";` directly in a score to use that font family for the score title and movement headings in LilyPond. Use `@heading_font "default";` to select LilyPond’s usual headings. Other text, music glyphs, and musical data keep their normal settings.
+
+```carmen export
+score "Fractures & returns" {
+    @heading_font "Space Grotesk";
+    movement "Étude II" {
+        timeline {
+            part "Flute" { 1/2 tune(d4, 25); };
+            part "Cello" { @heading_font "default"; @clef "bass"; 1/2 d3; };
+        };
+    };
+};
+```
+
+A declaration at the start of a part applies to the extracted part. The full score continues to use its score setting. The CLI uses LilyPond’s default headings when there is no declaration. Install the named font on any computer that engraves the exported LilyPond file. Studio includes [Space Grotesk](https://floriankarsten.github.io/space-grotesk/) for its own rendering.
+
 ### Comparing written bars and exporting exact attacks
 
 These commands are available in Carmen 0.3.1 and later.

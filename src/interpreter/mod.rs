@@ -607,6 +607,7 @@ impl TryFrom<Value> for MetadataKey {
                 "midi_program" => Ok(MetadataKey::MidiProgram),
                 "harmonics" => Ok(MetadataKey::Harmonics),
                 "page" => Ok(MetadataKey::Page),
+                "heading_font" => Ok(MetadataKey::HeadingFont),
                 "cue" => Ok(MetadataKey::Cue),
                 "replace_pitch" => Ok(MetadataKey::ReplacePitch),
                 _ => Err(ErrorSource::Argument(format!("Invalid metadata key: {s}"))),
@@ -1078,6 +1079,21 @@ impl Interpreter {
                 }
                 Err(error())
             }
+            MetadataKey::HeadingFont => {
+                if let Value::String(family) = value {
+                    let family = family.trim();
+                    if !family.is_empty()
+                        && !family.contains(',')
+                        && !family.chars().any(char::is_control)
+                    {
+                        return Ok(MetadataValue::String(family.into()));
+                    }
+                }
+                Err(ErrorSource::Music(
+                    "Use @heading_font with one font family name or \"default\"".into(),
+                )
+                .with_span(*span))
+            }
             MetadataKey::Page => {
                 let invalid = || {
                     ErrorSource::Music("Use @page (paper, orientation, staff size). Choose a3, a4, b4 or letter, portrait or landscape, and 10 to 40 points".into()).with_span(*span)
@@ -1383,7 +1399,7 @@ impl Interpreter {
             }
             Value::Tuple(elements) => Self::build_tuple_voices(elements, span, "staff")?,
             Value::ContextChange(change) => {
-                check_page_scope(&change, *span)?;
+                check_print_scope(&change, *span)?;
                 staff.add_context_change(change);
                 return Ok(());
             }
@@ -1793,7 +1809,8 @@ impl Interpreter {
                                     MetadataKey::TransposeInstrument
                                     | MetadataKey::MidiProgram
                                     | MetadataKey::Harmonics
-                                    | MetadataKey::Page,
+                                    | MetadataKey::Page
+                                    | MetadataKey::HeadingFont,
                                     _,
                                 ) if change.time_offset.numerator != 0 => {
                                     return Err(ErrorSource::Music(format!(
@@ -1857,7 +1874,7 @@ impl Interpreter {
                             }
                         }
                         Value::ContextChange(change) => {
-                            check_page_scope(&change, span)?;
+                            check_print_scope(&change, span)?;
                             timeline.add_context_change(change);
                         }
                         _ => {}
@@ -1884,7 +1901,7 @@ impl Interpreter {
                     match value {
                         Value::Timeline(timeline) => movement.set_timeline(timeline),
                         Value::ContextChange(change) => {
-                            check_page_scope(&change, span)?;
+                            check_print_scope(&change, span)?;
                             movement.add_context_change(change);
                         }
                         _ if block => {}
@@ -2209,11 +2226,12 @@ fn semitone_count(number: f64, span: Span) -> Result<i32> {
     Ok(number as i32)
 }
 
-fn check_page_scope(change: &ContextChange, span: Span) -> Result<()> {
-    if change.key == MetadataKey::Page {
-        return Err(ErrorSource::Music(
-            "Set @page directly in the score or at the start of a player part".into(),
-        )
+fn check_print_scope(change: &ContextChange, span: Span) -> Result<()> {
+    if matches!(change.key, MetadataKey::Page | MetadataKey::HeadingFont) {
+        return Err(ErrorSource::Music(format!(
+            "Set @{} directly in the score or at the start of a player part",
+            change.key
+        ))
         .with_span(span));
     }
     Ok(())
