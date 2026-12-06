@@ -892,6 +892,70 @@ fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
 }
 
 #[test]
+fn audition_uses_instrument_names_and_programs_at_each_attack() {
+    use carmen_lang::audio::{AudioRender, SAMPLE_RATE};
+
+    let render = |source: &str| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected a score")
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        AudioRender::new(
+            &score,
+            &performance,
+            0.0..performance.length.to_f64(),
+            |_| true,
+        )
+        .unwrap()
+    };
+    let instrument = |name, metadata| {
+        render(&format!(
+            "score {{ timeline {{ part \"{name}\" {{ {metadata} 1/2 a4; }}; }}; }};"
+        ))
+    };
+    let window = |render: &AudioRender, from| {
+        let mut left = vec![0.0; 4_410];
+        let mut right = vec![0.0; left.len()];
+        render.fill(from, &mut left, &mut right);
+        left
+    };
+    let rate = SAMPLE_RATE as usize;
+    let late = rate / 2;
+    let piano = instrument("Piano", "");
+    let cello = instrument("Cello", "");
+    let flute = instrument("Flute", "");
+    assert_eq!(
+        window(&flute, late),
+        window(&instrument("Voice", "@instrument \" Flute \";"), late)
+    );
+    assert_eq!(
+        window(&cello, late),
+        window(&instrument("Flute", "@midi_program 43;"), late)
+    );
+    let energy = |signal: &[f32]| signal.iter().map(|sample| sample * sample).sum::<f32>();
+    assert!(energy(&window(&piano, late)) < energy(&window(&piano, rate / 20)) * 0.20);
+    assert!(energy(&window(&cello, rate / 2)) > energy(&window(&cello, 0)) * 1.5);
+    let third = |signal: &[f32]| {
+        let step = 1320.0 * std::f64::consts::TAU / f64::from(SAMPLE_RATE);
+        signal
+            .iter()
+            .enumerate()
+            .map(|(index, &sample)| f64::from(sample) * (index as f64 * step).sin())
+            .sum::<f64>()
+            .abs()
+    };
+    assert!(third(&window(&cello, late)) > third(&window(&flute, late)) * 10.0);
+
+    let changing = render("score { timeline { part \"Flute\" { @midi_event (1/2, \"program\", 43); 1/2 a4; 1/2 a4; }; }; };");
+    assert_eq!(window(&changing, late), window(&flute, late));
+    assert_eq!(window(&changing, rate + late), window(&cello, late));
+    assert_eq!(
+        render(include_str!("../../examples/instrument-study.carmen")).frame_count(),
+        rate * 5
+    );
+}
+
+#[test]
 fn synth_changes_partial_strength_and_preserves_audio_alignment() {
     use carmen_lang::audio::{AudioRender, SAMPLE_RATE};
     let source = include_str!("../../examples/harmonic-envelope.carmen");

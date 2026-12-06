@@ -8,6 +8,8 @@ Carmen Studio is a macOS workspace for composing, auditioning, and delivering Ca
 
 Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
 
+Press **⌘K** to open the Command Palette. Type a command or an example name, use **↑** and **↓** to select a result, then press **Return**. Try `function lab` or `instrument study`. Press **Escape** to return to your previous focus. The same commands remain available in the menus.
+
 Type part of a name, for example `with_pi`, then press **Tab**. One match completes the name and several matches open a keyboard-selectable menu. Tab still indents when there’s no match. Use the **Complete Name** button above the editor or **Edit → Complete Name** (⌃⇧Space) to browse from an empty cursor position. Completion includes built-ins, your variables and functions, and declarations from the project’s includes. It works before running the score.
 
 Rest the pointer on a built-in name such as `range` or `with_rhythm` to read its parameters and purpose. You can also place the cursor on the name and choose **Edit → Show Function Help** (⌃⇧K). Studio includes a `carmen` command inside the app bundle at `Contents/MacOS/carmen`. Point an external editor to that executable with `--lsp` for completion, hover help, and syntax diagnostics. [Language server setup](language_manual.md#editor-integration)
@@ -20,7 +22,7 @@ Place the source cursor at a musical statement and choose **Insert Notes** (⌥�
 
 **File → Import MusicXML…** opens a UTF-8 partwise score or a compressed `.mxl` archive as an editable untitled draft. Studio reports unsupported notation with its location. It preserves opening pickups, numeric tempo marks, a single General MIDI program per part and named dynamics at a unique matching event. Composite meters that cannot retain the original bars stop the import. Constant instrument transposition preserves printed pitches and auditions sounding pitches. Simple ties preserve a single sounding note or chord across the barline. Review repeats, grace notes and partial-chord ties against the source before delivering the result.
 
-Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Use a MIDI output or a DAW to hear imported pedals, controllers, bends and program changes. You can edit them as `@midi_event` declarations in the Carmen source. [MIDI import reference](language_manual.md#importing-midi)
+Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Studio’s built-in audio follows program changes at note attacks. Use a MIDI output or a DAW to hear imported pedals, controllers and bends. You can edit them as `@midi_event` declarations in the Carmen source. [MIDI import reference](language_manual.md#importing-midi)
 
 ## Passage navigation
 
@@ -132,7 +134,7 @@ The lower **Export** group uses the displayed audition. **MIDI · Selected Passa
 
 **Export → Deliver Movement…** packages the active take’s score PDF, individual player PDFs, MusicXML, MIDI, full-movement reference WAV and one aligned stereo WAV per part. The PDFs reuse the movement’s clock and rehearsal marks. Every stem starts at the first beat and has the same length. The manifest lists the stems and duration. Repeating a delivery creates a new folder alongside the previous copy.
 
-Parts can set `@midi_program` to choose a General MIDI program in exports and a matching synthesized instrument family in Studio. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics in Studio playback and WAV exports. Choose **Audition output** in the transport to play the current range and mix through a connected MIDI destination. Studio uses the receiving instrument’s sound for MIDI.
+Open **Instrument Study** to hear one phrase on piano, pizzicato strings, cello and flute. Parts can set `@midi_program` to choose a General MIDI program in MIDI exports and a synthesized timbre in Studio and WAV exports. When there’s no program, common names such as `@instrument "Cello";` select a built-in timbre. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics. For sampled or hardware sounds, choose **Audition output** in the transport and select a connected MIDI destination.
 
 Open **File → Open Example → Harmonic Envelope** to audition an instrument with an envelope and a changing harmonic balance. Try `filtered` at 0 and 1 in **Controls** to hear the cutoff alter the timbre over the same passage. Export each take as WAV to compare them on the same clock. [Programmable synthesis](language_manual.md#programmable-synthesis)
 
@@ -155,6 +157,7 @@ The MIDI save panel shows the passage length in quarter-note beats. In the Live 
 | New Score | ⌘N |
 | Open | ⌘O |
 | Save | ⌘S |
+| Command Palette | ⌘K |
 | Find in Source | ⌘F |
 | Run Score | ⌘Return |
 | Run Selection | ⌥Return |

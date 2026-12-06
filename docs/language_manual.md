@@ -187,6 +187,14 @@ Set a 1-based General MIDI program with `@midi_program 74;` at the start of
 a part. Whole-score MIDI can change programs when that player returns in a
 new movement.
 
+Studio’s built-in audition and CLI WAV export use synthesized timbres for
+General MIDI programs. A program change affects notes starting at or after that
+offset. With no program yet in effect, playback looks for a common name such
+as Piano, Cello, Clarinet or Flute in `@instrument`, or in the part name when
+`@instrument` is absent. These name matches are for audio only. Write
+`@midi_program` to assign the program in MIDI exports. The same phrase plays
+four times with different sounds in [Instrument Study](../examples/instrument-study.carmen).
+
 For Studio’s built-in audio and WAV exports, `@harmonics [1, 0.5, 0.2];` at the start of a part defines its additive sound. The first level is the fundamental, followed by ascending harmonics. Supply 1 to 16 levels from 0 to 1. Studio omits partials above its playback bandwidth. MIDI receivers use the assigned instrument and program.
 
 For an instrument written at transposed pitch, put
