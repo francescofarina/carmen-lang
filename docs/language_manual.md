@@ -879,6 +879,8 @@ Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runt
 
 Run **Carmen: Try Expression in Project** in VS Code or `:CarmenEvaluate` in Neovim with the project entry open. The trial can use bindings defined in open, unsaved includes. It displays the result while leaving the score file available for editing. From a shell, `carmen --eval score.carmen 'my_motif |> transpose(7)'` evaluates against the saved entry and its dependencies.
 
+For a musical expression, choose **Carmen: Audition Expression in Project** in VS Code or use `:CarmenAudition` in Neovim. In a shell, `carmen --audition score.carmen 'my_motif |> transpose(7)' preview.wav` writes the audible result. Longer previews use the first 12 seconds.
+
 ### LLM integration
 
 Connect a compatible AI client to Carmen’s local MCP server.

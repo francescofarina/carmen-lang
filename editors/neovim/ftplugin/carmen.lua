@@ -1,6 +1,42 @@
 local buffer = vim.api.nvim_get_current_buf()
+local player
+local audition_revision = 0
 
-vim.api.nvim_buf_create_user_command(buffer, 'CarmenEvaluate', function(opts)
+local function audition(result)
+  local command = vim.fn.has('mac') == 1 and { 'afplay' }
+    or { 'ffplay', '-nodisp', '-autoexit', '-loglevel', 'error' }
+  if vim.fn.executable(command[1]) ~= 1 then
+    vim.notify('Install ' .. command[1] .. ' to play Carmen previews.', vim.log.levels.ERROR)
+    return
+  end
+  local path = vim.fn.tempname() .. '.wav'
+  local file, err = io.open(path, 'wb')
+  if not file then
+    vim.notify(err, vim.log.levels.ERROR)
+    return
+  end
+  for start = 1, #result.wav, 256 do
+    local written, failure = file:write(string.char(unpack(result.wav, start, math.min(start + 255, #result.wav))))
+    if not written then
+      file:close()
+      os.remove(path)
+      vim.notify(failure, vim.log.levels.ERROR)
+      return
+    end
+  end
+  file:close()
+  if player and not player:is_closing() then player:kill(15) end
+  command[#command + 1] = path
+  player = vim.system(command, { text = true }, function(exit)
+    os.remove(path)
+    if exit.code ~= 0 and exit.signal == 0 then
+      vim.schedule(function() vim.notify(exit.stderr, vim.log.levels.ERROR) end)
+    end
+  end)
+  if result.truncated then vim.notify('Playing the first 12 seconds of the Carmen expression.') end
+end
+
+local function evaluate(opts, preview)
   local client = vim.lsp.get_clients({ bufnr = buffer, name = 'carmen' })[1]
   if not client then
     vim.notify('Start the Carmen language server first.', vim.log.levels.ERROR)
@@ -8,19 +44,29 @@ vim.api.nvim_buf_create_user_command(buffer, 'CarmenEvaluate', function(opts)
   end
   local function evaluate(expression)
     if not expression or not expression:match('%S') then return end
+    if preview then audition_revision = audition_revision + 1 end
+    local revision = audition_revision
     client:request('workspace/executeCommand', {
-      command = 'carmen.evaluate',
+      command = preview and 'carmen.audition' or 'carmen.evaluate',
       arguments = { vim.uri_from_bufnr(buffer), expression },
     }, function(err, result)
+      if preview and (revision ~= audition_revision or not vim.api.nvim_buf_is_valid(buffer)) then return end
       if err then
         vim.notify(err.message, vim.log.levels.ERROR)
         return
       end
-      vim.lsp.util.open_floating_preview(vim.split(result, '\n', { plain = true }), 'text', { border = 'rounded' })
+      if preview then audition(result)
+      else vim.lsp.util.open_floating_preview(vim.split(result, '\n', { plain = true }), 'text', { border = 'rounded' }) end
     end, buffer)
   end
   if opts.args == '' then vim.ui.input({ prompt = 'Carmen expression: ' }, evaluate)
   else evaluate(opts.args) end
-end, { nargs = '*', desc = 'Try an expression in the current Carmen project' })
+end
 
-vim.b[buffer].undo_ftplugin = (vim.b[buffer].undo_ftplugin or '') .. ' | delcommand -buffer CarmenEvaluate'
+vim.api.nvim_buf_create_user_command(buffer, 'CarmenEvaluate', function(opts) evaluate(opts, false) end,
+  { nargs = '*', desc = 'Try an expression in the current Carmen project' })
+vim.api.nvim_buf_create_user_command(buffer, 'CarmenAudition', function(opts) evaluate(opts, true) end,
+  { nargs = '*', desc = 'Hear an expression in the current Carmen project' })
+
+vim.b[buffer].undo_ftplugin = (vim.b[buffer].undo_ftplugin or '') ..
+  ' | delcommand -buffer CarmenEvaluate | delcommand -buffer CarmenAudition'

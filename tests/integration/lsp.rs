@@ -94,6 +94,11 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             "workspace/executeCommand",
             json!({"command":"carmen.evaluate","arguments":[uri,"shared_motif |> transpose(2)"]}),
         ),
+        request(
+            9,
+            "workspace/executeCommand",
+            json!({"command":"carmen.audition","arguments":[uri,"1/4 shared_motif"]}),
+        ),
         notify("textDocument/didClose", json!({"textDocument":{"uri":uri}})),
         request(5, "shutdown", Value::Null),
         notify("exit", Value::Null),
@@ -124,7 +129,29 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             _ => {}
         }
     }
-    assert_eq!(responses.len(), 8);
+    assert_eq!(responses.len(), 9);
+    let audition = &responses[7];
+    assert_eq!(audition["truncated"], false);
+    let wav = audition["wav"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|byte| byte.as_u64().unwrap() as u8)
+        .collect::<Vec<_>>();
+    let mut wav = hound::WavReader::new(Cursor::new(wav)).unwrap();
+    assert_eq!(wav.duration(), wav.spec().sample_rate / 2);
+    let samples = wav
+        .samples::<i16>()
+        .map(|sample| sample.unwrap())
+        .collect::<Vec<_>>();
+    let crossings = samples
+        .windows(2)
+        .filter(|samples| samples[0] < 0 && samples[1] >= 0)
+        .count();
+    assert!(
+        (128..=131).contains(&crossings),
+        "Expected unsaved C4, measured {crossings} cycles"
+    );
     assert_eq!(responses[0]["capabilities"]["positionEncoding"], "utf-16");
     assert!(responses[1]["contents"]["value"]
         .as_str()
