@@ -18,3 +18,16 @@ Save the [first score](../../docs/language_manual.md#export-a-score) as
 from its entry buffer. You can also run `:CarmenAudition` and type the
 expression at the prompt. Audio uses macOS’s `afplay` or `ffplay` on other
 systems. Previews run locally and use the first 12 seconds of longer results.
+
+Open the [Suspension Study](../../examples/suspension-study.carmen) and
+use `:CarmenEvaluate positions;` to inspect the attack, hold and release
+states at each bar and beat. To hear the second realization, enter this
+command from the entry buffer.
+
+```vim
+:CarmenAudition solve_passage(reading, voices, 2, 4, domains, rules, prefer=[favor_written], alternative=2);
+```
+
+The excerpt preview starts at the beginning of the score. Set the first
+value of `control realization` to `2`, then export the complete score
+with the CLI to hear the full cadence.

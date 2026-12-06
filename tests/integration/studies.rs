@@ -829,6 +829,128 @@ fn pitch_grid_selects_one_staff_voice_in_the_requested_movement() {
 }
 
 #[test]
+fn rank_realizations_without_changing_independent_rhythms_or_ties() {
+    let source = include_str!("../../examples/suspension-study.carmen");
+    let take = |setting| {
+        let Value::Score(score) =
+            run_with_controls(source, &BTreeMap::from([("realization".into(), setting)])).unwrap()
+        else {
+            panic!("Expected the complete suspension study")
+        };
+        score
+    };
+    let before = Performance::from_score(&take(0)).unwrap();
+    let states = run(&format!("{source}\npositions;")).unwrap().to_string();
+    assert!(states.contains(r#"[2, 1.5, [f2, a3, a3, a4], ["hold", "attack", "hold", "hold"]]"#));
+    assert!(states.contains(r#"[3, 2, [g2, ~, b3, d5], ["hold", "release", "attack", "hold"]]"#));
+    let mut realized = Vec::new();
+    for rank in 1..=3 {
+        let score = take(rank);
+        let after = Performance::from_score(&score).unwrap();
+        assert_eq!(before.length, after.length);
+        assert_eq!(before.tempos, after.tempos);
+        assert_eq!(before.meters, after.meters);
+        let mut changed = Vec::new();
+        for (track, (a, b)) in before.tracks.iter().zip(&after.tracks).enumerate() {
+            assert_eq!(a.notes.len(), b.notes.len());
+            for (original, revised) in a.notes.iter().zip(&b.notes) {
+                assert_eq!(
+                    (
+                        original.start,
+                        original.end,
+                        original.sounding_end,
+                        original.velocity
+                    ),
+                    (
+                        revised.start,
+                        revised.end,
+                        revised.sounding_end,
+                        revised.velocity
+                    ),
+                );
+                if original.pitch.source() != revised.pitch.source() {
+                    assert!([1, 2].contains(&track));
+                    assert!((1.0..4.0).contains(&original.start.to_f64()));
+                    changed.push((track, original.start, revised.pitch.source()));
+                }
+            }
+        }
+        assert!(!changed.is_empty());
+        assert!(!realized.contains(&changed));
+        realized.push(changed);
+        let alto = &after.tracks[1].notes;
+        assert_eq!((alto[2].start.to_f64(), alto[2].end.to_f64()), (1.5, 2.25));
+        assert_eq!(
+            alto[2..5]
+                .iter()
+                .map(|note| note.pitch.source())
+                .collect::<Vec<_>>(),
+            ["c4", "b3", "c4"]
+        );
+        let mut xml = Vec::new();
+        MusicXmlExporter {}.export(&score, &mut xml).unwrap();
+        let xml = String::from_utf8(xml).unwrap();
+        assert!(xml.contains(r#"<tie type="start""#));
+        assert!(xml.contains(r#"<tie type="stop""#));
+        let imported = carmen_lang::musicxml_import::import_musicxml(&xml).unwrap();
+        let Value::Score(reopened) = run(&imported.source).unwrap() else {
+            panic!("Expected the engraved realization to remain editable")
+        };
+        let held = &Performance::from_score(&reopened).unwrap().tracks[1].notes[2];
+        assert_eq!(
+            (held.start, held.end, held.pitch),
+            (alto[2].start, alto[2].end, alto[2].pitch)
+        );
+    }
+}
+
+#[test]
+fn passage_rules_cannot_change_pitch_during_a_hold() {
+    let source = r#"
+        let written = score {
+            @time_signature 3/8;
+            timeline {
+                part "Lower" { 1/16 c3; 5/16 d3; };
+                part "Upper" { 3/8 e4; };
+            };
+        };
+        def impossible_hold(step, previous, current) {
+            if (step == 1) { at(current, 1) == e4; } else { at(current, 1) == f4; };
+        };
+        solve_passage(written, ["Lower", "Upper"], 1, 1, [~, [e4, f4]], [impossible_hold]);
+    "#;
+    let error = run(source).unwrap_err().source.to_string();
+    assert!(error.contains("Bar 1, beat 3/2"), "{error}");
+    assert!(error.contains("impossible_hold"), "{error}");
+}
+
+#[test]
+fn passage_keeps_notes_that_cross_either_selection_boundary() {
+    let source = r#"
+        let written = score {
+            @time_signature 4/4;
+            movement "Prelude" { timeline { part "Alto" { 1/1 g4; }; }; };
+            movement "Answer" { timeline {
+                part "Alto" { 3/2 db4; 1/4 e4; 3/4 fs4; 1/2 a4; };
+            }; };
+        };
+        let voices = ["Alto"];
+        let inside = score_passage(written, voices, 2, 2, movement_number=2);
+        let revised = solve_passage(written, voices, 2, 2, [(ab4, bb4)], [], movement_number=2);
+        [inside, score_passage(revised, voices, 1, 3, movement_number=2),
+         score_passage(revised, voices, 1, 1)];
+    "#;
+    let result = run(source).unwrap().to_string();
+    assert!(result.contains(r#"[2, 1, [db4], ["hold"]]"#), "{result}");
+    assert!(result.contains(r#"[2, 3, [ab4], ["attack"]]"#), "{result}");
+    assert!(result.contains(r#"[3, 1, [f#4], ["hold"]]"#), "{result}");
+    assert!(
+        result.ends_with(r#"[[1, 1, [g4], ["attack"]]]]"#),
+        "{result}"
+    );
+}
+
+#[test]
 fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
     assert_eq!(
         run("sieve([[3, 0], [2, 1]], 6);").unwrap().to_string(),

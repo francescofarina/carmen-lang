@@ -2,7 +2,7 @@
 
 use crate::common::fraction::Fraction;
 use crate::core::{
-    context::{measures, rehearsal_marks, timeline_settings, MeterMap},
+    context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
     Attribute, Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MidiEvent,
     MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
 };
@@ -65,12 +65,7 @@ impl PerformanceMovement {
         if bars.is_empty() || *bars.start() == 0 {
             return Err(invalid("Enter an increasing range of positive bar numbers"));
         }
-        let grid = measures(
-            self.range.end - self.range.start,
-            &self.meter,
-            self.pickup,
-            "Navigation is limited to 10,000 bars per movement",
-        )?;
+        let grid = self.measure_grid()?;
         let first = grid
             .get(bars.start() - 1)
             .ok_or_else(|| invalid(format!("This movement has {} bars", grid.len())))?;
@@ -79,6 +74,15 @@ impl PerformanceMovement {
             .ok_or_else(|| invalid(format!("This movement has {} bars", grid.len())))?;
         Ok((self.range.start + first.start).checked(span())?
             ..(self.range.start + last.end).checked(span())?)
+    }
+
+    pub(crate) fn measure_grid(&self) -> Result<Vec<Measure>> {
+        measures(
+            self.range.end - self.range.start,
+            &self.meter,
+            self.pickup,
+            "Navigation is limited to 10,000 bars per movement",
+        )
     }
 }
 

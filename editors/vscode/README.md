@@ -22,3 +22,15 @@ Choose **Carmen: Audition Expression in Project** to hear a musical result from 
 To try both commands, [save the first score](../../docs/language_manual.md#export-a-score)
 and open `phrase-fifth.carmen`. Try `theme |> transpose(12)` to hear the
 same rhythm one octave higher.
+
+To revise independently timed voices, save the
+[Suspension Study](../../examples/suspension-study.carmen) and open it
+as the entry file. Use **Carmen: Try Expression in Project** with
+`positions;` to inspect the written attacks, holds and releases. Use
+**Carmen: Audition Expression in Project** with the following expression
+to hear the second realization. Edit the default value of
+`control realization` in the score to keep that reading.
+
+```carmen
+solve_passage(reading, voices, 2, 4, domains, rules, prefer=[favor_written], alternative=2);
+```

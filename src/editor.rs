@@ -25,6 +25,12 @@ impl Study {
 const STUDIES: &[Study] = &[
     Study::builtin("solve_grid", include_str!("../examples/quartet-revision.carmen")),
     Study {
+        name: "solve_passage",
+        function: "solve_passage",
+        title: Some("Suspension Study"),
+        source: include_str!("../examples/suspension-study.carmen"),
+    },
+    Study {
         name: "imitation",
         function: "solve_grid",
         title: Some("Imitation and Return"),

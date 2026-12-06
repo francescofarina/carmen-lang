@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/francescofarina/carmen-lang/compare/v0.10.1...v0.11.0) - 2026-12-06
+
+### Added
+
+- Inspect attacks, holds, releases and rests in independently timed voices
+  with `score_passage`.
+- Use `solve_passage` to rank pitch realizations while preserving written
+  rhythms, ties, expression and the rest of the score. Conflicting rules
+  report the bar and beat where the search stopped.
+- Try the four-part Suspension Study with `carmen --try solve_passage`.
+
 ## [0.10.1](https://github.com/francescofarina/carmen-lang/compare/v0.10.0...v0.10.1) - 2026-12-06
 
 ### Changed

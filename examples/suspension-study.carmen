@@ -1,0 +1,93 @@
+control realization(0, 0, 3);
+
+let reading = score "Suspension Study" {
+    @tempo 76;
+    @time_signature 4/4;
+    @key_signature "C";
+    timeline {
+        part "Soprano" {
+            @instrument "Flute";
+            1/1 c4 mp;
+            @rehearsal "Preparation";
+            1/2 [a4, f4];
+            @rehearsal "Suspension";
+            1/2 [d5, b4];
+            @rehearsal "Cadence";
+            1/2 [c5, e5];
+            1/1 c5;
+        };
+        part "Alto" {
+            @instrument "Clarinet";
+            1/1 g3 mp;
+            1/2 a3; 3/4 c4 p slur_start; 3/4 b3 slur_end;
+            1/1 c4;
+            1/1 g3;
+        };
+        part "Tenor" {
+            @instrument "Viola";
+            @clef "alto";
+            1/1 e3 mp;
+            1/8 ~; 7/8 a3;
+            1/4 g3; 1/8 ~; 1/8 d3; 1/2 g3;
+            1/2 e3; 1/2 g3;
+            1/1 e3;
+        };
+        part "Bass" {
+            @instrument "Cello";
+            @clef "bass";
+            1/1 [c3, f2, g2, c3, c3] mp;
+        };
+    };
+};
+
+let voices = ["Bass", "Tenor", "Alto", "Soprano"];
+let positions = score_passage(reading, voices, 2, 4);
+
+def tenor_domain(bar, beat, written) {
+    if (bar == 2) { [f3, a3]; }
+    else {
+        if (bar == 3) { [d3, g3]; }
+        else { if (beat == 1) { e3; } else { [e3, g3]; }; };
+    };
+};
+
+def alto_domain(bar, beat, written) {
+    if (bar == 2 and beat == 1) { [a3, c4]; }
+    else { if (bar == 4) { [c4, e4]; } else { written; }; };
+};
+
+def independent_inner_voices(step, previous, current) {
+    let tenor = at(current, 1);
+    let alto = at(current, 2);
+    tenor == ~ or (pi(at(current, 0), tenor, ordered=true) > 0
+        and pi(tenor, alto, ordered=true) > 0
+        and pi(alto, at(current, 3), ordered=true) > 0);
+};
+
+def suspension_and_cadence(step, previous, current) {
+    let position = at(positions, step - 1);
+    let bar = at(position, 0);
+    let beat = at(position, 1);
+    if (bar == 3 and beat == 1) { at(current, 2) == c4; }
+    else {
+        if (bar == 3 and beat == 2) { at(previous, 2) == c4 and at(current, 2) == b3; }
+        else { if (bar == 4 and beat == 1) { at(current, 2) == c4; } else { true; }; };
+    };
+};
+
+def favor_written(step, previous, current) {
+    let position = at(positions, step - 1);
+    let written = at(position, 2);
+    let states = at(position, 3);
+    let tenor_cost = if (at(states, 1) == "attack") { pi(at(written, 1), at(current, 1)); } else { 0; };
+    let alto_cost = if (at(states, 2) == "attack") { pi(at(written, 2), at(current, 2)); } else { 0; };
+    tenor_cost + alto_cost;
+};
+
+let domains = [~, tenor_domain, alto_domain, ~];
+let rules = [independent_inner_voices, suspension_and_cadence];
+
+if (realization == 0) { reading; }
+else {
+    solve_passage(reading, voices, 2, 4, domains, rules, prefer=[favor_written], alternative=realization);
+};
