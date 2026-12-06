@@ -174,7 +174,12 @@ fn run_cli_app() -> Result<(), ErrorSource> {
         [_, flag, input, start, window, hop, count, peaks, grid @ ..]
             if flag == "--spectrum-sequence" =>
         {
-            let grid = spectral_grid(grid)?;
+            let data_only = matches!(grid, [mode] if mode == "data");
+            let grid = if data_only {
+                PitchGrid::NearestCent
+            } else {
+                spectral_grid(grid)?
+            };
             let invalid = |_| {
                 ErrorSource::Cli(
                     "Expected numeric start, window, step, frame count and peak count".into(),
@@ -194,7 +199,12 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             };
             let frames = crate::spectrum::analyze_sequence(Path::new(input), settings)
                 .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
-            print!("{}", crate::spectrum::sequence_source(&frames, grid));
+            let source = if data_only {
+                crate::spectrum::frame_data_source(&frames)
+            } else {
+                crate::spectrum::sequence_source(&frames, grid)
+            };
+            print!("{source}");
             Ok(())
         }
         [_, flag, input, start, seconds, peaks, grid @ ..] if flag == "--spectrum" => {
@@ -287,7 +297,7 @@ fn print_usage(program_name: &str) {
     eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
     eprintln!("  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone|eighth-tone]");
     eprintln!(
-        "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone|eighth-tone]"
+        "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone|eighth-tone|data]"
     );
     eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
     eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");

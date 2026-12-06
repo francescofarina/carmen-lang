@@ -1,6 +1,6 @@
 //! Analyze a selected window of a WAV recording and turn its partials into editable pitches.
 
-use crate::core::Pitch;
+use crate::core::{Dynamic, Pitch};
 use hound::{SampleFormat, WavReader};
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::fs::File;
@@ -169,6 +169,25 @@ pub enum PitchGrid {
     QuarterTone = 50,
 }
 
+impl PitchGrid {
+    pub(crate) fn quantize(self, hz: f64) -> Pitch {
+        let step = f64::from(self as u8);
+        let cents = 6900.0 + 1200.0 * (hz / 440.0).log2();
+        let cents = ((cents / step).round() * step) as i32;
+        Pitch::from_sounding_cents(cents.clamp(0, 12700))
+    }
+}
+
+pub(crate) fn partial_dynamic(level: f64) -> (Dynamic, &'static str) {
+    match level {
+        level if level < -36.0 => (Dynamic::Pp, "pp"),
+        level if level < -24.0 => (Dynamic::P, "p"),
+        level if level < -12.0 => (Dynamic::Mp, "mp"),
+        level if level < -6.0 => (Dynamic::Mf, "mf"),
+        _ => (Dynamic::F, "f"),
+    }
+}
+
 impl From<bool> for PitchGrid {
     fn from(quarter_tones: bool) -> Self {
         if quarter_tones {
@@ -262,14 +281,41 @@ pub fn sequence_source_json_with_grid(
             serde_json::json!({"track":track, "time":frame.start, "hz":partial.hz, "dbfs":partial.dbfs})
         })
     }).collect();
-    Ok(serde_json::json!({"source":source,"partials":partials}).to_string())
+    Ok(serde_json::json!({
+        "source": source,
+        "dataSource": frame_data_source(&frames),
+        "frameStarts": frames.iter().map(|frame| frame.start).collect::<Vec<_>>(),
+        "window": settings.window,
+        "partials": partials
+    })
+    .to_string())
+}
+
+/// Write measured frame data as an includable Carmen source file.
+pub fn frame_data_source(frames: &[SpectralFrame]) -> String {
+    use std::fmt::Write;
+
+    let mut data = String::from(
+        "// Frames contain start seconds and [track ID, Hz, dBFS] for each partial.\nlet spectral_frames = [\n",
+    );
+    for frame in frames {
+        let items = frame
+            .partials
+            .iter()
+            .map(|(track, partial)| format!("[{track}, {}, {}]", partial.hz, partial.dbfs))
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(data, "    [{}, [{items}]],", frame.start).unwrap();
+    }
+    data.push_str("];\n");
+    data
 }
 
 pub fn sequence_source(frames: &[SpectralFrame], grid: impl Into<PitchGrid>) -> String {
     use std::fmt::Write;
 
     let grid = grid.into();
-    let mut data = String::new();
+    let data = frame_data_source(frames);
     let mut notes = String::new();
     let tempo = frames
         .get(1)
@@ -280,25 +326,13 @@ pub fn sequence_source(frames: &[SpectralFrame], grid: impl Into<PitchGrid>) -> 
                 .clamp(8.0, 1200.0) as u32
         });
     for frame in frames {
-        let items = frame
-            .partials
-            .iter()
-            .map(|(track, partial)| format!("[{track}, {:.3}, {:.2}]", partial.hz, partial.dbfs))
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(data, "    [{:.6}, [{items}]],", frame.start).unwrap();
-        let dynamic = match frame.partials.first().map(|(_, peak)| peak.dbfs) {
-            None => "",
-            Some(level) if level < -36.0 => " pp",
-            Some(level) if level < -24.0 => " p",
-            Some(level) if level < -12.0 => " mp",
-            Some(level) if level < -6.0 => " mf",
-            Some(_) => " f",
-        };
+        let dynamic = frame.partials.first().map_or(String::new(), |(_, peak)| {
+            format!(" {}", partial_dynamic(peak.dbfs).1)
+        });
         let chord = pitch_source(frame.partials.iter().map(|(_, peak)| peak), grid);
         writeln!(notes, "            1/8 {chord}{dynamic};").unwrap();
     }
-    format!("// Frames contain start seconds and [track ID, Hz, dBFS] for each partial.\nlet spectral_frames = [\n{data}];\n\nscore \"Spectral Sequence\" {{\n    @tempo {tempo};\n    timeline {{\n        part \"Partials\" {{\n{notes}        }};\n    }};\n}};\n")
+    format!("{data}\nscore \"Spectral Sequence\" {{\n    @tempo {tempo};\n    timeline {{\n        part \"Partials\" {{\n{notes}        }};\n    }};\n}};\n")
 }
 
 /// The data and executable fragment from the same analysis pass.
@@ -335,19 +369,10 @@ pub fn chord_source(partials: &[Partial], grid: impl Into<PitchGrid>) -> String 
 }
 
 fn pitch_source<'a>(partials: impl Iterator<Item = &'a Partial>, grid: PitchGrid) -> String {
-    let step = f64::from(grid as u8);
-    let mut cents: Vec<_> = partials
-        .map(|partial| {
-            let cent = 6900.0 + 1200.0 * (partial.hz / 440.0).log2();
-            ((cent / step).round() * step) as i32
-        })
-        .collect();
-    cents.sort_unstable();
-    cents.dedup();
-    let pitches: Vec<_> = cents
-        .into_iter()
-        .map(|value| Pitch::from_sounding_cents(value.clamp(0, 12700)).source())
-        .collect();
+    let mut pitches: Vec<_> = partials.map(|partial| grid.quantize(partial.hz)).collect();
+    pitches.sort_unstable_by_key(Pitch::sounding_cents);
+    pitches.dedup_by_key(|pitch| pitch.sounding_cents());
+    let pitches: Vec<_> = pitches.into_iter().map(|pitch| pitch.source()).collect();
     match pitches.as_slice() {
         [] => "~".into(),
         [pitch] => pitch.clone(),

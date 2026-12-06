@@ -1,0 +1,19 @@
+include "Partials.carmen";
+
+control staggered(0, 0, 1);
+
+let low = spectral_voice(spectral_frames, 1, 1/2);
+let middle = spectral_voice(spectral_frames, 2, 1/2);
+let high = spectral_voice(spectral_frames, 3, 1/2);
+let uneven = [1/4, 3/4] * 8;
+let answer = if (staggered == 1) { middle |> with_rhythm(uneven); } else { middle; };
+
+score "A Resonant Trio" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Flute" { @midi_program 74; high; };
+        part "Clarinet" { @midi_program 72; answer; };
+        part "Cello" { @midi_program 43; @clef "bass"; low; };
+    };
+};
