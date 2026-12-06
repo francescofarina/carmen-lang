@@ -1,0 +1,26 @@
+include "Original.carmen";
+
+control realization(1, 0, 4);
+let voices = ["Bass", "Tenor", "Alto", "Soprano"];
+let written = score_pitch_grid(original, voices, 2, 2);
+let downbeat = at(written, 0);
+let answer = at(written, 1);
+let choices = [
+    [at(downbeat, 0), [e3, g3], at(downbeat, 2), at(downbeat, 3)],
+    [at(answer, 0), at(answer, 1), [a3, fs4], at(answer, 3)],
+];
+
+def avoid_bass_octave(step, previous, current) {
+    pi(at(current, 0), at(current, 1)) % 12 != 0;
+};
+
+def favor_written(step, previous, current) {
+    let before = at(written, step - 1);
+    pi(at(before, 1), at(current, 1)) + pi(at(before, 2), at(current, 2));
+};
+
+let original_issues = check_grid(written, [avoid_bass_octave]);
+if (realization == 0) { original; } else {
+    let pitches = solve_grid(choices, [avoid_bass_octave], prefer=[favor_written], alternative=realization);
+    with_score_pitch_grid(original, voices, 2, 2, pitches);
+};

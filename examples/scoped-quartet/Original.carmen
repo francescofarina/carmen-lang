@@ -1,0 +1,10 @@
+let original = score "A Quartet Revision" {
+    @tempo 88;
+    @time_signature 4/4;
+    timeline {
+        part "Bass" { @clef "bass"; @midi_program 43; 1/2 [c3, g2, c3, d3, g2, c3] p; };
+        part "Tenor" { @clef "alto"; @midi_program 42; 1/2 [g3, d3, c4, f3, d3, e3] mp; };
+        part "Alto" { @midi_program 41; 1/2 [e4, b3, g4, a4, b3, g4] mf; };
+        part "Soprano" { @midi_program 41; 1/2 [c5, g4, e5, d5, g4, c5] mp; };
+    };
+};

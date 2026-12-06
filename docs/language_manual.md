@@ -782,6 +782,20 @@ let line = solve_grid([[[c4, e4]], [d4], [g4], [e4]], [], across=form);
 
 [Imitation and Return](../examples/imitation-and-return.carmen) uses an eighth-note grid shared by two voices. One voice answers the other a fifth higher after a bar, each voice can attack or rest on its own steps, and the opening pitch returns in the final bar. Use `carmen --try imitation` or open the study in Studio’s **Function Lab**. Change `realization` to hear four admissible combinations of opening pitch and flute upbeat.
 
+#### Apply rules to written parts
+
+Use `score_pitch_grid(score, voices, first_bar, last_bar, movement_number=1)` to read the pitches of voices with shared written attacks. It produces one row per attack and one column per selected voice, in the order you supplied. Select a part by name or player ID. For a part with several voices, use `[player, staff_number, voice_number]`, with a one-based voice number. Bar numbers are inclusive and local to the chosen movement.
+
+In [A Quartet Revision](../examples/scoped-quartet/Revise.carmen), read bar 2, give only two notes new pitch options, and rank the solutions. `with_score_pitch_grid(score, voices, first_bar, last_bar, pitches, movement_number=1)` substitutes the result at those attacks. Each voice must have single notes at the selected attack positions, and the selection must contain the full duration of each selected note. Rests, written expression, and unselected music carry through to the revised score.
+
+```sh
+carmen --eval Revise.carmen 'original_issues;'
+carmen --set realization=0 --export lilypond Revise.carmen Original.ly
+carmen --set realization=2 --export lilypond Revise.carmen Revised.ly
+```
+
+To revise an imported work, save the output of `--import-musicxml` and bind its score with `let original = score …` as in [the quartet source](../examples/scoped-quartet/Original.carmen). Run `check_grid` on the original rows to see which constraints they fail, then use `solve_grid` with the freedoms you choose. The cited step numbers count the selected attacks, starting at one.
+
 #### Composition material and analysis
 
 - `euclidean(pulses, steps, rotation=0)` returns a list of booleans with evenly distributed attacks. Positive rotation moves attacks to the right.

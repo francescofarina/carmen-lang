@@ -731,3 +731,99 @@ fn scala_duet_keeps_independent_references_and_exact_cent_spelling() {
     };
     assert_eq!(cents(&reopened), written);
 }
+
+#[test]
+fn constrain_an_imported_quartet_without_rewriting_unselected_notes() {
+    let Value::Score(original) = run(&format!(
+        "{}\noriginal;",
+        include_str!("../../examples/scoped-quartet/Original.carmen")
+    ))
+    .unwrap() else {
+        panic!("Expected the quartet")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter {}.export(&original, &mut xml).unwrap();
+    let editable =
+        carmen_lang::musicxml_import::import_musicxml(&String::from_utf8(xml).unwrap()).unwrap();
+    let (_, revision) = include_str!("../../examples/scoped-quartet/Revise.carmen")
+        .split_once('\n')
+        .unwrap();
+    let project = format!("let original = {}\n{revision}", editable.source);
+    let take = |setting| {
+        let Value::Score(score) =
+            run_with_controls(&project, &BTreeMap::from([("realization".into(), setting)]))
+                .unwrap()
+        else {
+            panic!("Expected a complete realization of the quartet")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let before = take(0);
+    let mut alternatives = Vec::new();
+    for rank in 1..=4 {
+        let after = take(rank);
+        assert_eq!(before.length, after.length);
+        assert_eq!(before.tempos, after.tempos);
+        assert_eq!(before.meters, after.meters);
+        let mut changed = Vec::new();
+        for (voice, (a, b)) in before.tracks.iter().zip(&after.tracks).enumerate() {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.notes.len(), b.notes.len());
+            for (step, (a, b)) in a.notes.iter().zip(&b.notes).enumerate() {
+                assert_eq!(
+                    (a.start, a.end, a.sounding_end, a.velocity),
+                    (b.start, b.end, b.sounding_end, b.velocity)
+                );
+                if (voice, step) == (1, 2) || (voice, step) == (2, 3) {
+                    assert_ne!(a.pitch, b.pitch);
+                    changed.push(b.pitch.sounding_cents());
+                } else {
+                    assert_eq!(a.pitch.source(), b.pitch.source());
+                }
+            }
+        }
+        assert!(!alternatives.contains(&changed));
+        alternatives.push(changed);
+    }
+    assert_eq!(
+        run(&format!("{project}\noriginal_issues;"))
+            .unwrap()
+            .to_string(),
+        r#"[[1, "avoid_bass_octave"]]"#
+    );
+    let error = run(&format!(
+        "{project}\ndef keep_unison(step, before, row) {{ at(row, 0) == at(row, 1); }};\nsolve_grid(choices, [keep_unison]);"
+    )).unwrap_err();
+    assert!(error.to_string().contains("keep_unison"));
+}
+
+#[test]
+fn pitch_grid_selects_one_staff_voice_in_the_requested_movement() {
+    let source = r#"
+        let original = score {
+            movement "Opening" { timeline { part "Piano" { 1/1 c4; }; }; };
+            movement "Answer" { timeline { part "Piano" {
+                staff 0 { 1/2 [d4, e4]; };
+                staff 1 { 1/2 [g3, a3]; };
+            }; }; };
+        };
+        let lower = [["Piano", 1, 1]];
+    "#;
+    let excerpt = run(&format!(
+        "{source}score_pitch_grid(original, lower, 1, 1, movement_number=2);"
+    ))
+    .unwrap();
+    assert_eq!(excerpt.to_string(), "[[g3], [a3]]");
+    let revised = run(&format!(
+        "{source}
+        let result = with_score_pitch_grid(original, lower, 1, 1, [[fs3], [bb3]], movement_number=2);
+        [score_pitch_grid(result, lower, 1, 1, movement_number=2),
+         score_pitch_grid(result, [[\"Piano\", 0, 1]], 1, 1, movement_number=2),
+         score_pitch_grid(result, [\"Piano\"], 1, 1)];"
+    ))
+    .unwrap();
+    assert_eq!(
+        revised.to_string(),
+        "[[[f#3], [bb3]], [[d4], [e4]], [[c4]]]"
+    );
+}
