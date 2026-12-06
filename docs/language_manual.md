@@ -76,7 +76,8 @@ Metadata are specified as `@` statements. They provide additional information ab
   - Dynamics persist across sequential notes and chords within the same sequence until a new dynamic is specified.
 
 - **Attribute:** Written markings on a note or chord.
-  - Carmen supports `staccato`, `accent`, `tenuto`, `slur_start`, and `slur_end`.
+  - Carmen supports `staccato`, `accent`, `tenuto`, `fermata`, `slur_start`, and `slur_end`.
+  - `fermata` marks a written hold in LilyPond and MusicXML. Set explicit tempo changes when the hold should change the playback clock.
   - Attributes apply only to the specific note/chord they follow and do not persist like dynamics.
   - LilyPond and MusicXML carry these markings. Studio audition and MIDI use the written durations and dynamics.
 
@@ -685,7 +686,7 @@ let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
 let answer = theme |> with_dynamics(["p", "mf", "f"]);
 ```
 
-- `with_articulations(phrase, groups)` replaces the local staccato, accent and tenuto markings. Give one group for every note or chord. Rests take no group. Use a name, a list of names for combined markings, or `[]` to clear a slot. The phrase keeps its pitches, exact durations, dynamics and slurs. Studio and MIDI play staccato at half the written duration and accents with 12 added velocity units, capped at 127. Tenuto uses the full written duration.
+- `with_articulations(phrase, groups)` replaces the local staccato, accent, tenuto and fermata markings. Give one group for every note or chord. Rests take no group. Use a name, a list of names for combined markings, or `[]` to clear a slot. The phrase keeps its pitches, exact durations, dynamics and slurs. Studio and MIDI play staccato at half the written duration and accents with 12 added velocity units, capped at 127. Tenuto uses the full written duration.
 
 ```carmen
 let phrase = [1/8 c4 p slur_start, 1/8 ~, 1/4 (db4, f4) mf slur_end, 1/2 g4];

@@ -1,0 +1,142 @@
+// J. S. Bach, Aus meines Herzens Grunde (BWV 269).
+// Source: Alfred Dörffel, 371 vierstimmige Choralgesänge, 4th ed. (Breitkopf & Härtel, ca. 1875), no. 1, p. 1.
+// https://vmirror.imslp.org/files/imglnks/usimg/7/7b/IMSLP318117-SIBLEY1802.26185.dcca-39087032500649score.pdf#page=9
+// The opening repeat is written out in playback below. Durations that cross barlines engrave as ties.
+
+let soprano_opening = [
+    1/4 g4,
+    1/2 g4, 1/4 d5,
+    3/8 b4, 1/8 a4, 1/4 g4,
+    3/8 g4, 1/8 a4, 1/4 b4,
+    1/2 a4 fermata, 1/4 b4,
+    1/2 d5, 1/4 c5,
+    1/4 b4, 1/2 a4,
+    1/2 g4 fermata
+];
+let alto_opening = [
+    1/4 d4,
+    1/4 d4, 1/4 e4, 1/4 d4,
+    1/2 d4, 1/4 b3,
+    1/8 e4, 1/8 d4, 1/8 e4, 1/8 fs4, 1/4 g4,
+    1/2 fs4 fermata, 1/4 g4,
+    1/4 d4, 1/4 e4, 1/4 fs4,
+    1/2 g4, 1/4 fs4,
+    1/2 d4 fermata
+];
+let tenor_opening = [
+    1/4 b3,
+    1/4 b3, 1/8 c4, 1/8 b3, 1/4 a3,
+    1/4 g3, 1/4 fs3, 1/4 g3,
+    1/8 c4, 1/8 b3, 1/4 c4, 1/4 d4,
+    1/2 d4 fermata, 1/4 d4,
+    1/4 a3, 1/4 b3, 1/4 c4,
+    1/4 d4, 1/4 e4, 1/8 d4, 1/8 c4,
+    1/2 b3 fermata
+];
+let bass_opening = [
+    1/4 g2,
+    1/4 g3, 1/4 e3, 1/4 fs3,
+    1/4 g3, 1/4 d3, 1/4 e3,
+    1/4 c3, 1/8 b2, 1/8 a2, 1/4 g2,
+    1/2 d3 fermata, 1/4 g2,
+    1/4 fs2, 1/4 g2, 1/4 a2,
+    1/4 b2, 1/4 c3, 1/4 d3,
+    1/2 g2 fermata
+];
+
+let soprano_continuation = [
+    1/4 b4,
+    1/4 b4, 1/4 c5, 1/4 d5,
+    3/8 d5, 1/8 c5, 1/4 b4,
+    1/2 a4 fermata, 1/4 g4,
+    1/2 b4, 1/4 c5,
+    1/2 d5, 1/4 c5,
+    3/4 b4,
+    1/2 g4 fermata, 1/4 b4,
+    1/2 d5, 1/4 c5,
+    1/2 b4, 1/4 a4,
+    3/8 g4, 1/8 a4, 1/4 b4,
+    1/2 a4 fermata, 1/4 b4,
+    1/2 d5, 1/4 c5,
+    1/4 b4, 1/2 a4,
+    1/2 g4 fermata
+];
+let alto_continuation = [
+    3/8 g4, 1/8 fs4, 1/8 e4, 1/8 fs4, 3/8 g4,
+    1/8 a4, 1/8 g4, 1/8 fs4, 1/4 g4,
+    1/2 fs4 fermata, 1/4 e4,
+    1/4 e4, 1/8 fs4, 1/8 g4, 1/4 a4,
+    1/4 a4, 3/8 g4, 1/8 fs4,
+    1/2 g4, 1/4 f4,
+    1/2 e4 fermata, 1/4 g4,
+    3/8 a4, 1/8 g4, 1/4 fs4,
+    1/2 g4, 3/8 fs4,
+    1/8 e4, 1/8 e4, 1/8 fs4, 1/4 g4,
+    1/2 fs4 fermata, 1/4 g4,
+    1/2 a4, 1/8 g4, 1/8 fs4,
+    1/2 g4, 1/4 fs4,
+    1/2 d4 fermata
+];
+let tenor_continuation = [
+    1/4 d4,
+    1/4 d4, 1/4 c4, 1/8 b3, 1/8 a3,
+    1/8 b3, 1/8 c4, 1/4 d4, 1/4 d4,
+    1/2 d4 fermata, 1/4 b3,
+    1/4 g3, 1/4 b3, 1/4 e4,
+    1/2 d4, 1/4 d4,
+    3/4 d4,
+    1/2 c4 fermata, 1/4 d4,
+    1/8 d4, 1/8 c4, 1/4 b3, 1/4 c4,
+    1/2 d4, 1/8 d4, 1/8 c4,
+    1/4 b3, 1/4 c4, 1/4 d4,
+    1/2 d4 fermata, 1/4 d4,
+    1/2 d4, 1/4 e4,
+    1/2 e4, 1/8 d4, 1/8 c4,
+    1/2 b3 fermata
+];
+let bass_continuation = [
+    1/4 g2,
+    1/4 g2, 1/4 a2, 1/4 b2,
+    3/8 b2, 1/8 a2, 1/4 g2,
+    1/2 d3 fermata, 1/2 e3,
+    1/4 d3, 1/4 c3,
+    3/8 b2, 1/8 c3, 1/4 d3,
+    1/8 g2, 1/8 a2, 1/4 b2, 1/4 g2,
+    1/2 c3 fermata, 1/4 g2,
+    1/4 fs2, 1/4 g2, 1/4 a2,
+    1/4 b2, 1/4 g2, 1/4 d3,
+    1/8 e3, 1/8 d3, 1/8 c3, 1/8 b2, 1/8 a2, 1/8 g2,
+    1/2 d3 fermata, 1/2 g3,
+    1/4 fs3, 3/8 e3,
+    1/8 d3, 1/4 c3, 1/4 d3,
+    1/2 g2 fermata
+];
+
+score "Aus meines Herzens Grunde" {
+    @composer "Johann Sebastian Bach · BWV 269";
+    @tempo 92;
+    @time_signature 3/4;
+    @key_signature "G";
+    @page ("a4", "portrait", 15);
+    timeline {
+        @pickup 1/4;
+        part "Soprano" {
+            @midi_program 53;
+            soprano_opening; soprano_opening; soprano_continuation;
+        };
+        part "Alto" {
+            @midi_program 53;
+            alto_opening; alto_opening; alto_continuation;
+        };
+        part "Tenor" {
+            @clef "tenor";
+            @midi_program 53;
+            tenor_opening; tenor_opening; tenor_continuation;
+        };
+        part "Bass" {
+            @clef "bass";
+            @midi_program 53;
+            bass_opening; bass_opening; bass_continuation;
+        };
+    };
+};

@@ -892,6 +892,64 @@ fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
 }
 
 #[test]
+fn bach_chorale_keeps_the_pickup_repeat_voices_and_fermatas() {
+    let Value::Score(score) = run(include_str!("../../examples/bach-bwv-269.carmen")).unwrap()
+    else {
+        panic!("Expected the chorale");
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    assert_eq!(performance.length.to_f64(), 21.0);
+    assert_eq!(
+        performance
+            .tracks
+            .iter()
+            .map(|track| track.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Soprano", "Alto", "Tenor", "Bass"]
+    );
+    assert_eq!(
+        performance
+            .tracks
+            .iter()
+            .map(|track| track.notes.len())
+            .sum::<usize>(),
+        300
+    );
+    let notes = |performance: &Performance| {
+        performance
+            .tracks
+            .iter()
+            .map(|track| {
+                track
+                    .notes
+                    .iter()
+                    .map(|note| (note.start, note.end, note.pitch))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut engraving = Vec::new();
+    LilyPondExporter {}.export(&score, &mut engraving).unwrap();
+    let engraving = String::from_utf8(engraving).unwrap();
+    assert!(engraving.contains("short-indent = 15\\mm"));
+    assert_eq!(engraving.matches("\\fermata").count(), 32);
+    let mut exchanged = Vec::new();
+    MusicXmlExporter.export(&score, &mut exchanged).unwrap();
+    let xml = String::from_utf8(exchanged).unwrap();
+    assert!(xml.contains("number=\"0\" implicit=\"yes\""));
+    assert_eq!(xml.matches("<fermata/>").count(), 32);
+    let imported = carmen_lang::musicxml_import::import_musicxml(&xml).unwrap();
+    assert_eq!(imported.source.matches("fermata").count(), 32);
+    let Value::Score(round_trip) = run(&imported.source).unwrap() else {
+        panic!("Expected the imported chorale")
+    };
+    assert_eq!(
+        notes(&Performance::from_score(&round_trip).unwrap()),
+        notes(&performance)
+    );
+}
+
+#[test]
 fn audition_uses_instrument_names_and_programs_at_each_attack() {
     use carmen_lang::audio::{AudioRender, SAMPLE_RATE};
 

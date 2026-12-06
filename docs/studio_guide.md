@@ -4,6 +4,8 @@ Open **Help → Countercurrent Walkthrough** to compose a twelve-bar duet from a
 
 Carmen Studio is a macOS workspace for composing, auditioning, and delivering Carmen scores. A fresh launch or **File → New Score** (⌘N) opens an untitled score with an empty part and a selected place to add notes. Draft recovery takes precedence. Use **File → Open Example → Return (150 bars)** for a playable score for twelve parts.
 
+Open **Bach · BWV 269** from the examples to hear *Aus meines Herzens Grunde*. Solo a voice in the Parts inspector, or open Notation to read the four lines with the opening repeat written out.
+
 ## Editing and playback
 
 Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.

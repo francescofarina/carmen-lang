@@ -420,7 +420,7 @@ impl Lexer {
     fn is_attribute(&self, text: &str) -> bool {
         matches!(
             text,
-            "staccato" | "legato" | "accent" | "tenuto" | "slur_start" | "slur_end"
+            "staccato" | "legato" | "accent" | "tenuto" | "fermata" | "slur_start" | "slur_end"
         )
     }
 

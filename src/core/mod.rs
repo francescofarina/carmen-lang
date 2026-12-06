@@ -383,6 +383,7 @@ pub enum Attribute {
     Staccato,
     Accent,
     Tenuto,
+    Fermata,
     SlurStart,
     SlurEnd,
 }
@@ -395,6 +396,7 @@ impl FromStr for Attribute {
             "staccato" => Ok(Attribute::Staccato),
             "accent" => Ok(Attribute::Accent),
             "tenuto" => Ok(Attribute::Tenuto),
+            "fermata" => Ok(Attribute::Fermata),
             "slur_start" => Ok(Attribute::SlurStart),
             "slur_end" => Ok(Attribute::SlurEnd),
             _ => Err(ErrorSource::Argument(format!("Invalid attribute: {s}"))),
