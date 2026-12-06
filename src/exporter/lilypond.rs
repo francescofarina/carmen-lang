@@ -459,12 +459,16 @@ impl LilyPondExporter {
             changes: meters,
             pickup,
         };
+        let end = timeline
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
         for part in &timeline.parts {
             output.push_str(&self.format_part(
                 part,
                 &context,
                 &mut conductor,
                 &meters,
+                end,
                 indent_level + 1,
             )?);
         }
@@ -498,6 +502,7 @@ impl LilyPondExporter {
         parent_context: &[ContextChange],
         conductor: &mut Option<(TempoMap, &RehearsalMarks)>,
         meters: &NotationMeter,
+        end: Fraction,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
@@ -544,10 +549,9 @@ impl LilyPondExporter {
             ));
         }
 
-        // Remove time signature and bar engravers if no time signature is defined
-        if meters.changes.is_empty() && meters.pickup.is_none() {
-            with_block_content
-                .push_str("\\remove \"Time_signature_engraver\" \\remove \"Bar_engraver\" ");
+        let unmetered = meters.changes.is_empty() && meters.pickup.is_none();
+        if unmetered && !multiple_staves {
+            with_block_content.push_str("\\remove \"Time_signature_engraver\" ");
         }
 
         if !with_block_content.is_empty() {
@@ -586,9 +590,14 @@ impl LilyPondExporter {
 
         if multiple_staves {
             output.push_str(&format!("{indent}  <<\n"));
+            let engravers = if unmetered {
+                "\\with { \\remove \"Time_signature_engraver\" } "
+            } else {
+                ""
+            };
             for staff in staves {
                 output.push_str(&format!(
-                    "{} \\new Staff {{\n",
+                    "{} \\new Staff {engravers}{{\n",
                     "  ".repeat(indent_level + 2)
                 ));
                 if let Some(command) = &transposition {
@@ -599,7 +608,7 @@ impl LilyPondExporter {
                     &context,
                     conductor.take(),
                     meters,
-                    part.offset,
+                    part.offset..end,
                     indent_level + 3,
                 )?);
                 output.push_str(&format!("{} }}\n", "  ".repeat(indent_level + 2)));
@@ -614,7 +623,7 @@ impl LilyPondExporter {
                 &context,
                 conductor.take(),
                 meters,
-                part.offset,
+                part.offset..end,
                 indent_level + 1,
             )?);
         }
@@ -645,11 +654,12 @@ impl LilyPondExporter {
         parent_context: &[ContextChange],
         conductor: Option<(TempoMap, &RehearsalMarks)>,
         meters: &NotationMeter,
-        offset: Fraction,
+        bounds: std::ops::Range<Fraction>,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
         let mut output = String::new();
+        let offset = bounds.start;
         let context: Vec<_> = parent_context
             .iter()
             .cloned()
@@ -659,6 +669,14 @@ impl LilyPondExporter {
             }))
             .collect();
         let emit_meter = conductor.is_some().then_some(&meters.changes);
+        if emit_meter.is_some() && meters.changes.is_empty() && meters.pickup.is_none() {
+            writeln!(output, "{indent}  \\set Timing.measureBarType = #'()").unwrap();
+            writeln!(
+                output,
+                "{indent}  \\set Timing.forbidBreakBetweenBarLines = ##f"
+            )
+            .unwrap();
+        }
         let (tempos, rehearsal) = conductor.map_or((TempoMap::new(), None), |(tempos, marks)| {
             (tempos, Some(marks))
         });
@@ -711,6 +729,11 @@ impl LilyPondExporter {
             }
         }
         let timed = !commands.is_empty();
+        let staff_end =
+            (offset + staff.total_duration()).checked(Span::single(Position::start()))?;
+        let elapsed = commands
+            .last_key_value()
+            .map_or(staff_end, |(&at, _)| at.max(staff_end));
         if timed {
             // A parallel stream can change context while a voice is resting or holding a note.
             output.push_str(&format!("{indent}  <<\n{indent}    {{"));
@@ -748,6 +771,13 @@ impl LilyPondExporter {
         output.push_str(&format!("{music_indent}}}\n"));
         if timed {
             output.push_str(&format!("{indent}  >>\n"));
+        }
+        if elapsed < bounds.end {
+            let tail = (bounds.end - elapsed).checked(Span::single(Position::start()))?;
+            writeln!(output, "{indent}  {}", skip_duration(tail)).unwrap();
+        }
+        if bounds.end.numerator > 0 {
+            writeln!(output, "{indent}  \\bar \"|.\"").unwrap();
         }
         Ok(output)
     }

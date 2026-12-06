@@ -114,7 +114,16 @@ impl ExportManager {
     /// * `score` - The musical score to export
     /// * `config` - Export configuration specifying format and output destination
     pub fn export_score(&self, score: &Score, config: &ExportConfig) -> Result<()> {
-        let exporter = self.get_exporter(&config.format);
+        self.export_score_in_project(score, config, None)
+    }
+
+    pub(crate) fn export_score_in_project(
+        &self,
+        score: &Score,
+        config: &ExportConfig,
+        project: Option<&std::path::Path>,
+    ) -> Result<()> {
+        let exporter = self.get_exporter(&config.format, project);
 
         match &config.output {
             ExportOutput::Stdout => {
@@ -131,13 +140,17 @@ impl ExportManager {
     ///
     /// Creates and returns the appropriate exporter implementation based on
     /// the requested format.
-    fn get_exporter(&self, format: &ExportFormat) -> Box<dyn Exporter> {
+    fn get_exporter<'a>(
+        &self,
+        format: &ExportFormat,
+        project: Option<&'a std::path::Path>,
+    ) -> Box<dyn Exporter + 'a> {
         match format {
             ExportFormat::Text => Box::new(text::TextExporter::new()),
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
             ExportFormat::Midi => Box::new(midi::MidiExporter),
             ExportFormat::MusicXml => Box::new(musicxml::MusicXmlExporter),
-            ExportFormat::Wav => Box::new(crate::audio::WavExporter),
+            ExportFormat::Wav => Box::new(crate::audio::WavExporter { project }),
         }
     }
 
@@ -155,7 +168,7 @@ impl ExportManager {
     ///
     /// A filename string with the appropriate extension for the format
     pub fn get_default_filename(&self, format: &ExportFormat, base_name: Option<&str>) -> String {
-        let exporter = self.get_exporter(format);
+        let exporter = self.get_exporter(format, None);
         let base = base_name.unwrap_or("score");
         format!("{}.{}", base, exporter.file_extension())
     }

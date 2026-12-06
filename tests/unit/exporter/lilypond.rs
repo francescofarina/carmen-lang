@@ -366,7 +366,8 @@ fn test_no_time_signature() {
     score.timeline = Some(timeline);
     let output = get_exporter_output(&score);
     assert!(output.contains("\\remove \"Time_signature_engraver\""));
-    assert!(output.contains("\\remove \"Bar_engraver\""));
+    assert!(output.contains("\\set Timing.measureBarType = #'()"));
+    assert!(output.contains("\\bar \"|.\""));
 }
 
 #[test]

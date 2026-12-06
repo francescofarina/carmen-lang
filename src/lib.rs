@@ -35,6 +35,7 @@ pub mod performance;
 pub mod project;
 pub mod repl;
 mod scala;
+pub mod soundfont;
 pub mod spectrum;
 
 use ast::inspector::{inspect_ast, inspect_ast_to_file};

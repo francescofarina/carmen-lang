@@ -1038,6 +1038,34 @@ Edit `@midi_event` declarations at the start of a part. Each has a part-relative
 
 Carmen applies channel messages before simultaneous note events on export. Keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
 
+### Auditioning with SoundFonts
+
+Store a SoundFont 2 bank (`.sf2`) beside the Carmen file or in a folder inside
+the project. Assign its sampled sound to a part with a top-level declaration.
+Carmen applies these declarations to the result of the file, including scores
+assembled with functions and includes.
+
+```carmen
+@soundfont (1, "Cello", "SoundFonts/Chamber.sf2", 0, 43);
+score "Prelude" {
+    timeline { part "Cello" { 1/4 c3; 1/4 g3; }; };
+};
+```
+
+The arguments are the one-based movement number, the part’s `@player` ID or
+name, the path relative to the entry file, the bank number (0–255), and the
+one-based program (1–128). Set a unique `@player` ID when several parts have
+the same name. Use `@soundfont (1, "Cello", "");` to return to built-in
+synthesis. The last assignment for a player in a movement wins.
+
+Studio and `carmen --export wav` use these presets and retain per-note cent
+offsets. An assigned preset stays in effect for that player through the
+movement. MIDI output still uses `@midi_program` and `@midi_event`, and the
+printed instrument name follows `@instrument`. Editor expression previews
+use the lightweight built-in sound. Keep the `.sf2` files with the score
+when moving or sharing a project. Missing banks and programs report an error
+when Carmen prepares the audio.
+
 ### Exporting Scores
 
 Carmen can export your compositions to various formats. The `--export` flag is used for this purpose.
@@ -1085,6 +1113,10 @@ evaluated meter. The beat and both whole-note offsets are exact fractions.
 Elapsed seconds use the MIDI tempo clock. With a picture cue, each row also
 contains its cue ID, revision, frame rate, absolute non-drop frame index and
 timecode. A mark inside a frame uses its containing frame.
+
+LilyPond scores and extracted parts end each movement with a thin–thick
+barline at the shared end of the music. Unmetered scores keep the final
+barline and omit automatic interior barlines.
 
 MIDI uses 20,160 ticks per quarter note and rounds to the nearest tick.
 Whole-score exports assign a recurring player one named track across movements.

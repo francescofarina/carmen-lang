@@ -4,22 +4,29 @@ use crate::core::{MetadataValue, Part, Score, SynthSettings};
 use crate::errors::Result;
 use crate::exporter::Exporter;
 use crate::performance::{invalid, Performance};
+use crate::soundfont::{project_bank, SampleNote, SampleTrack};
+use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
+use std::path::Path;
+use std::sync::Mutex;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 8192;
 
-pub(crate) struct WavExporter;
+pub(crate) struct WavExporter<'a> {
+    pub project: Option<&'a Path>,
+}
 
-impl Exporter for WavExporter {
+impl Exporter for WavExporter<'_> {
     fn export(&self, score: &Score, output: &mut dyn Write) -> Result<()> {
         let performance = Performance::from_score(score)?;
-        AudioRender::new(
+        AudioRender::in_project(
             score,
             &performance,
             0.0..performance.length.to_f64(),
             |_| true,
+            self.project,
         )?
         .write_wav(output)
     }
@@ -106,6 +113,7 @@ pub struct AudioRender {
     frames: usize,
     tones: Vec<Tone>,
     latest_ends: Vec<i64>,
+    sampled: Vec<Mutex<SampleTrack>>,
 }
 
 impl AudioRender {
@@ -115,6 +123,17 @@ impl AudioRender {
         performance: &Performance,
         range: Range<f64>,
         audible: impl Fn(usize) -> bool,
+    ) -> Result<Self> {
+        Self::in_project(score, performance, range, audible, None)
+    }
+
+    /// Resolve any sampled instruments relative to the canonical directory of the score entry.
+    pub fn in_project(
+        score: &Score,
+        performance: &Performance,
+        range: Range<f64>,
+        audible: impl Fn(usize) -> bool,
+        project: Option<&Path>,
     ) -> Result<Self> {
         if !range.start.is_finite()
             || !range.end.is_finite()
@@ -133,24 +152,40 @@ impl AudioRender {
         }
         let frames = frames as usize;
         let mut tones = Vec::new();
+        let mut sampled = Vec::new();
+        let mut banks = HashMap::new();
         let parts = score.timelines().flat_map(|(timeline, _)| &timeline.parts);
         for (index, (part, track)) in parts.zip(&performance.tracks).enumerate() {
             if !audible(index) {
                 continue;
             }
+            let frame = |time: crate::common::fraction::Fraction| {
+                ((clock.seconds(time.to_f64()) - origin) * rate).round() as i64
+            };
             let default_program = part
                 .instrument
                 .as_deref()
                 .or(part.name.as_deref())
                 .and_then(named_program);
+            let mut sample_notes = Vec::new();
+            let choice = part.soundfont();
             for note in &track.notes {
                 if note.sounding_end.to_f64() <= range.start || note.start.to_f64() >= range.end {
                     continue;
                 }
-                let start = ((clock.seconds(note.start.to_f64()) - origin) * rate).round() as i64;
-                let end =
-                    ((clock.seconds(note.sounding_end.to_f64()) - origin) * rate).round() as i64;
+                let start = frame(note.start);
+                let end = frame(note.sounding_end);
                 if end <= start {
+                    continue;
+                }
+                if choice.is_some() {
+                    sample_notes.push(SampleNote {
+                        start,
+                        end,
+                        key: note.midi,
+                        cents: note.pitch.cents(),
+                        velocity: note.velocity,
+                    });
                     continue;
                 }
                 let program = track
@@ -173,6 +208,14 @@ impl AudioRender {
                     partials,
                 });
             }
+            if let Some(choice) = choice.filter(|_| !sample_notes.is_empty()) {
+                let bank = project_bank(project, choice, &mut banks)?;
+                sampled.push(Mutex::new(SampleTrack::new(
+                    &bank,
+                    choice.clone(),
+                    sample_notes,
+                )?));
+            }
         }
         tones.sort_by_key(|tone| tone.start);
         let mut latest = i64::MIN;
@@ -187,6 +230,7 @@ impl AudioRender {
             frames,
             tones,
             latest_ends,
+            sampled,
         })
     }
 
@@ -236,6 +280,17 @@ impl AudioRender {
                 left[index] += sample * if tone.left { 1.0 } else { 0.64 };
                 right[index] += sample * if tone.left { 0.64 } else { 1.0 };
             }
+        }
+        for track in &self.sampled {
+            track
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .mix(
+                    start,
+                    &mut left[..length],
+                    &mut right[..length],
+                    self.frames,
+                );
         }
         for sample in left[..length].iter_mut().chain(&mut right[..length]) {
             *sample = sample.clamp(-1.0, 1.0);

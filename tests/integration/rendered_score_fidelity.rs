@@ -3,17 +3,85 @@ use carmen_lang::common::fraction::Fraction;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 struct RenderDirectory(PathBuf);
 
+#[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn final_barlines_engrave_at_one_shared_position_in_scores_and_parts() {
+    let output = RenderDirectory::new();
+    let source = output.0.join("closes.carmen");
+    for meter in ["", "@time_signature 3/4;"] {
+        fs::write(
+            &source,
+            format!(
+                r#"
+            score "Ending" {{ {meter} timeline {{
+                part "Short" {{ 1/4 c4; }};
+                part "Long" {{ 1/1 [e4, d4]; 1/8 g4; }};
+            }}; }};
+        "#
+            ),
+        )
+        .unwrap();
+        for (name, parts) in [("score", 2), ("part", 1)] {
+            let lily = output.0.join(name).with_extension("ly");
+            let mut export = Command::new(env!("CARGO_BIN_EXE_carmen"));
+            export.args(["--export", "lilypond"]);
+            if name == "part" {
+                export.args(["--part", "1"]);
+            }
+            run(export.arg(&source).arg(&lily));
+            run(Command::new("lilypond")
+                .args(["-dbackend=svg", "-dno-point-and-click"])
+                .arg("-o")
+                .arg(output.0.join(name))
+                .arg(&lily));
+            let svg = fs::read_to_string(output.0.join(name).with_extension("svg")).unwrap();
+            let svg = roxmltree::Document::parse(&svg).unwrap();
+            let bars: Vec<_> =
+                svg.descendants()
+                    .filter(|node| node.has_tag_name("rect"))
+                    .filter_map(|node| {
+                        let width = node.attribute("width")?.parse::<f64>().ok()?;
+                        let height = node.attribute("height")?.parse::<f64>().ok()?;
+                        let translate = node
+                            .parent()?
+                            .attribute("transform")?
+                            .strip_prefix("translate(")?
+                            .strip_suffix(')')?;
+                        let (x, y) = translate.split_once(',')?;
+                        ((3.99..=4.01).contains(&height) && (0.17..=1.0).contains(&width))
+                            .then_some((x.trim().parse::<f64>().ok()?, y.trim(), width))
+                    })
+                    .collect();
+            let end: Vec<_> = bars.iter().filter(|(_, _, width)| *width > 0.5).collect();
+            assert_eq!(end.len(), parts, "{name} with meter {meter}");
+            assert!(end.iter().all(|(x, y, _)| (*x - end[0].0).abs() < 0.01
+                && bars.iter().any(|(thin_x, thin_y, thin_width)| y == thin_y
+                    && *thin_width < 0.4
+                    && (0.3..0.9).contains(&(x - thin_x)))));
+            if meter.is_empty() {
+                assert_eq!(bars.len(), 2 * parts, "Unexpected interior barline");
+            }
+        }
+    }
+}
+
 impl RenderDirectory {
     fn new() -> Self {
+        static NEXT_RENDER: AtomicU64 = AtomicU64::new(0);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = std::env::temp_dir().join(format!("carmen-render-{}-{now}", std::process::id()));
+        let index = NEXT_RENDER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "carmen-render-{}-{now}-{index}",
+            std::process::id()
+        ));
         fs::create_dir(&path).unwrap();
         Self(path)
     }

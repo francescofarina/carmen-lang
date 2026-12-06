@@ -608,6 +608,7 @@ impl TryFrom<Value> for MetadataKey {
                 "midi_event" => Ok(MetadataKey::MidiEvent),
                 "harmonics" => Ok(MetadataKey::Harmonics),
                 "synth" => Ok(MetadataKey::Synth),
+                "soundfont" => Ok(MetadataKey::SoundFont),
                 "page" => Ok(MetadataKey::Page),
                 "heading_font" => Ok(MetadataKey::HeadingFont),
                 "cue" => Ok(MetadataKey::Cue),
@@ -888,11 +889,36 @@ impl Interpreter {
     /// expression statement, or the returned value if a return statement is encountered.
     pub fn interpret(&mut self, program: &Program) -> Result<Value> {
         self.remaining_work = WORK_LIMIT;
-        match self.execute_block(&program.statements) {
-            Ok(value) => Ok(value),
-            Err(EvalExit::Return(value)) => Ok(*value),
-            Err(EvalExit::Error(error)) => Err(error),
+        fn soundfont(statement: &SpannedStatement) -> Option<&SpannedExpression> {
+            match &statement.node {
+                Statement::Metadata { key, value, .. } if key == "soundfont" => Some(value),
+                _ => None,
+            }
         }
+        let choices = program
+            .statements
+            .iter()
+            .filter_map(soundfont)
+            .map(crate::soundfont::assignment)
+            .collect::<Result<Vec<_>>>()?;
+        let mut value = Value::Nil;
+        for statement in &program.statements {
+            if soundfont(statement).is_some() {
+                continue;
+            }
+            match self.execute_statement(statement) {
+                Ok(result) => value = result,
+                Err(EvalExit::Return(result)) => {
+                    value = *result;
+                    break;
+                }
+                Err(EvalExit::Error(error)) => return Err(error),
+            }
+        }
+        if let Value::Score(score) = &mut value {
+            crate::soundfont::assign(score, choices)?;
+        }
+        Ok(value)
     }
 
     fn charge(&mut self, work: usize, span: Span) -> Result<()> {
@@ -1098,6 +1124,10 @@ impl Interpreter {
                 };
                 Ok(MetadataValue::MidiEvent(time, event))
             }
+            MetadataKey::SoundFont => Err(ErrorSource::Music(
+                "Write @soundfont outside the score as a top-level declaration".into(),
+            )
+            .with_span(*span)),
             MetadataKey::Synth => {
                 let invalid = || {
                     ErrorSource::Music(

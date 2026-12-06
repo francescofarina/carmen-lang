@@ -26,6 +26,21 @@ Place the source cursor at a musical statement and choose **Insert Notes** (⌥�
 
 Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Studio’s built-in audio follows program changes at note attacks. Use a MIDI output or a DAW to hear imported pedals, controllers and bends. You can edit them as `@midi_event` declarations in the Carmen source. [MIDI import reference](language_manual.md#importing-midi)
 
+### Choosing an audition instrument
+
+Run the draft, then open **Parts** in the piano-roll inspector and click the
+piano-keys button for the player you want to hear. Choose a `.sf2` SoundFont,
+pick a preset by name, and click **Apply**. If the score is untitled, Studio
+first asks where to save it. Studio uses an existing bank inside the score
+folder or copies an external bank into `SoundFonts` beside the entry file.
+
+Save the score to keep the choice in its Carmen source. To reset a part, open
+its picker and choose **Use Built-in Sound**. The preset applies to Studio
+audition, WAV exports, and delivery stems. It stays with that player in the
+selected movement even when you reorder the parts. Keep the SoundFonts in the
+project folder when moving the score. Save comparisons alongside the score
+to share the same banks. [SoundFont declarations](language_manual.md#auditioning-with-soundfonts)
+
 ## Passage navigation
 
 The form ruler above the score shows movements, rehearsal sections, the audition range and the visible piano-roll window. Click a section or choose it from **Form** to select it. Drag across the ruler to scroll the piano roll. Orange ticks mark written changes when viewing one of the two compared takes.
@@ -124,19 +139,19 @@ Switch to **Notation** to see the displayed take beside the code. Open the **Ful
 
 The upper **Export** group uses the selected full-score take for PDF, MIDI and LilyPond source, including after a source diagnostic. MusicXML writes one movement per file. For a multi-movement score, choose **MusicXML · Movement** or **MIDI · Movement** for a file with local timing and inherited settings. A named checkpoint and the movement appear in the suggested filename. Carmen looks for LilyPond on `PATH` and in the usual Homebrew and MacPorts locations. For a standalone install, select `bin/lilypond` when prompted. [LilyPond downloads](https://lilypond.org/download.html)
 
-Choose **Export → PDF · Player Part** to save one player’s printable part from the selected take. **PDF · Movement** saves all players in one movement of a multi-movement score. The PDFs keep the movement’s inherited settings and rehearsal marks.
+Choose **Export → PDF · Player Part** to save one player’s printable part from the selected take. **PDF · Movement** saves all players in one movement of a multi-movement score. The PDFs keep the movement’s inherited settings and rehearsal marks. Each engraved movement or player part closes with a thin–thick final barline, including unmetered music.
 
 In **Notation**, open **Heading font** to choose **Carmen (Space Grotesk)** or **LilyPond** as the default for scores without a font declaration. The choice applies to previews, PDF export, movement deliveries, and exported LilyPond source. Set `@heading_font "Space Grotesk";` or another family in the score to take that choice with the source. Use `@heading_font "default";` to select LilyPond’s headings for a particular score or extracted part. Studio bundles Space Grotesk for local engraving. To engrave a standalone `.ly` file elsewhere, install the selected family there. [Heading font reference](language_manual.md#heading-fonts-for-scores-and-parts)
 
 Use `@page ("a3", "landscape", 16);` in the score to set its paper, orientation, and staff size. Put `@page ("letter", "portrait", 19.5);` at the start of a player part to give it a different layout. Run the score and switch between **All Players** and that player in **Notation** to check both. **PDF · Player Part** and **Deliver Movement…** use the player’s setting when there is one. [Print layout reference](language_manual.md#print-layouts-for-scores-and-parts)
 
-The lower **Export** group uses the displayed audition. **MIDI · Selected Passage…** exports all players from the explicit range. Use **MIDI · Player in Selected Passage…** to replace one lane, choosing the exported player name or `@player` ID. Both choices preserve the shared clock, clipped notes and trailing silence and start at zero. Set an explicit `@channel` to keep the player's routing stable and export the player independently of the full score’s channel budget. The stereo WAV uses the audition range and the current mute/solo mix. Playback and WAV stream the full selected duration with built-in synthesized tones. [MusicXML and MIDI support](language_manual.md#exporting-scores)
+The lower **Export** group uses the displayed audition. **MIDI · Selected Passage…** exports all players from the explicit range. Use **MIDI · Player in Selected Passage…** to replace one lane, choosing the exported player name or `@player` ID. Both choices preserve the shared clock, clipped notes and trailing silence and start at zero. Set an explicit `@channel` to keep the player's routing stable and export the player independently of the full score’s channel budget. The stereo WAV uses the audition range, current mute/solo mix and assigned instruments. Playback and WAV stream the full selected duration. [MusicXML and MIDI support](language_manual.md#exporting-scores)
 
 ## Cue sheets and delivery
 
 **Export → Deliver Movement…** packages the active take’s score PDF, individual player PDFs, MusicXML, MIDI, full-movement reference WAV and one aligned stereo WAV per part. The PDFs reuse the movement’s clock and rehearsal marks. Every stem starts at the first beat and has the same length. The manifest lists the stems and duration. Repeating a delivery creates a new folder alongside the previous copy.
 
-Open **Instrument Study** to hear one phrase on piano, pizzicato strings, cello and flute. Parts can set `@midi_program` to choose a General MIDI program in MIDI exports and a synthesized timbre in Studio and WAV exports. When there’s no program, common names such as `@instrument "Cello";` select a built-in timbre. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics. For sampled or hardware sounds, choose **Audition output** in the transport and select a connected MIDI destination.
+Open **Instrument Study** to hear one phrase on piano, pizzicato strings, cello and flute. Parts can set `@midi_program` to choose a General MIDI program in MIDI exports and a synthesized timbre in Studio and WAV exports. When there’s no program, common names such as `@instrument "Cello";` select a built-in timbre. At the start of a part, `@harmonics [1, 0.5, 0.2];` sets additive amplitudes for the fundamental and the next two harmonics. To play a hardware or software instrument over MIDI, choose **Audition output** in the transport and select a connected MIDI destination.
 
 Open **File → Open Example → Harmonic Envelope** to audition an instrument with an envelope and a changing harmonic balance. Try `filtered` at 0 and 1 in **Controls** to hear the cutoff alter the timbre over the same passage. Export each take as WAV to compare them on the same clock. [Programmable synthesis](language_manual.md#programmable-synthesis)
 

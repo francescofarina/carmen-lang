@@ -26,6 +26,7 @@ dependencies = [
  "roxmltree",
  "rustfft",
  "rustyline",
+ "rustysynth-ext",
  "serde_json",
  "zip",
 ]
@@ -369,6 +370,12 @@ dependencies = [
  "utf8parse",
  "windows-sys",
 ]
+
+[[package]]
+name = "rustysynth-ext"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "165c878cdf8a17c2220b7c7aff54df8d32fbbe754a3a4ade6e2b583969669d71"
 
 [[package]]
 name = "serde"
