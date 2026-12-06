@@ -809,7 +809,7 @@ let tuned = (tune(c4, 50), edo(c4, 6, 19), tune(g4, -14));
 
 Use `edo(root, step, 48)` or a multiple of 25 cents with `tune` to write eighth tones. LilyPond engraves 25-cent steps through double flats and double sharps. The eighth-tone accidental shows the nearest semitone sign with its signed cent adjustment. For example, `tune(d4, 75)` prints D-sharp with `−25¢`. Quarter-tone accidentals use their usual signs. Run `carmen --try eighth-tones` or choose **Between Semitones** in Studio’s **Function Lab** to hear and print a flute and viola study. [Study source](../examples/eighth-tones.carmen)
 
-MusicXML carries cent offsets as decimal alterations. The receiving editor determines how it displays those pitches. Use the PDF for the signed cent notation. For eighth-tone playback, use `carmen --export midi` or Studio’s MIDI export. Carmen allocates separate pitch-bend channels for distinct offsets within a part and reports when the MIDI channel budget is insufficient. LilyPond shares a pitch bend across notes on the same channel, so Carmen’s eighth-tone `.ly` files generate engraving output only. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
+LilyPond engraves other cent offsets beside the nearest semitone accidental. MusicXML carries the offsets as decimal alterations, and the receiving editor determines their display. For independent bends, use `carmen --export midi` or Studio’s MIDI export. Carmen allocates separate pitch-bend channels for distinct offsets within a part and reports when the MIDI channel budget is insufficient. LilyPond shares a pitch bend across notes on the same channel, so Carmen’s `.ly` files with signed cent labels generate engraving output only. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
 
 Use `ratio_cents(numerator, denominator)` to express a tuning ratio as a cent interval and reuse a list of offsets with `scale_pitch(root, degree, offsets, period=1200)`. Start the list with zero and keep offsets in increasing order below the period. Degree zero is the root. Negative degrees and degrees beyond the list repeat by the period. The result rounds to the nearest cent.
 
@@ -817,6 +817,17 @@ Use `ratio_cents(numerator, denominator)` to express a tuning ratio as a cent in
 let just_scale = [0, ratio_cents(9, 8), ratio_cents(5, 4), ratio_cents(3, 2), ratio_cents(5, 3)];
 1/8 (for (degree in range(-2, 8)) { scale_pitch(c4, degree, just_scale); });
 ```
+
+#### Scala scales and reference frequencies
+
+Convert a [Scala scale](https://www.huygens-fokker.org/scala/scl_format.html) to Carmen source with `carmen --import-scala 19-edo.scl > Tuning.carmen`. The exported `scala_steps` list keeps the scale’s written order and final period. Include it in a score and call `tuning_pitch(reference_hz, degree, scala_steps)`. Degree zero is the reference frequency. Positive and negative degrees repeat by the final period. Carmen rounds the final result to the nearest cent.
+
+```carmen
+let steps = [63.157894736842, 126.315789473684, 189.473684210526, 252.631578947368];
+1/4 (for (degree in [-1, 0, 1, 2, 4]) { tuning_pitch(432, degree, steps); });
+```
+
+Assign a separate scale or reference to each part by constructing its pitches from those values. In [Nineteen Steps](../examples/scala-duet/Duet.carmen), the flute uses [19-EDO](../examples/scala-duet/19-edo.scl) with A at 432 Hz while the cello uses twelve-tone equal temperament with A at 440 Hz. The scale file supplies intervals. Carmen source supplies the pitch reference and degree sequence.
 
 ### Other constructs
 - `interval_class` or `ic`: returns the interval class of a given interval

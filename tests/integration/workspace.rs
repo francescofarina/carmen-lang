@@ -1434,7 +1434,7 @@ fn print_headings_use_the_score_font_and_player_overrides() {
     );
     assert!(full.contains(r#"composer = "Carmen""#));
     assert!(full.contains("set-global-staff-size 16"));
-    assert!(full.contains("independent eighth-tone pitch bends"));
+    assert!(full.contains("independent microtonal pitch bends"));
     assert!(!full.contains("Another font") && !full.contains("Times New Roman"));
     let inherited = engrave(&score.player_part(1, 1).unwrap(), None);
     assert!(inherited.contains("Space Grotesk, Bold"));

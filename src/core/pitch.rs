@@ -195,6 +195,10 @@ impl Pitch {
         100 * self.sounding_semitone() + i32::from(self.cents())
     }
 
+    pub(crate) fn cents_from_hz(hz: f64) -> f64 {
+        6900.0 + 1200.0 * (hz / 440.0).log2()
+    }
+
     pub(crate) fn from_sounding_cents(cents: i32) -> Self {
         let midi = (cents + 50) / 100;
         Self::from_midi(midi as u8).with_cents((cents - midi * 100) as i16)
