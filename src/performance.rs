@@ -3,7 +3,7 @@
 use crate::common::fraction::Fraction;
 use crate::core::{
     context::{measures, rehearsal_marks, timeline_settings, MeterMap},
-    Attribute, Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue,
+    Attribute, Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MidiEvent,
     MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
@@ -29,6 +29,7 @@ pub struct PerformanceTrack {
     pub channel: Option<u8>,
     pub notes: Vec<PerformanceNote>,
     pub programs: BTreeMap<Fraction, u8>,
+    pub midi_events: Vec<(Fraction, MidiEvent)>,
 }
 
 #[derive(Clone)]
@@ -181,8 +182,24 @@ impl Performance {
                         .into_iter()
                         .map(|program| (offset, program - 1))
                         .collect(),
+                    midi_events: Vec::new(),
                 };
                 let start = (offset + part.offset).checked(span())?;
+                for change in &part.context_changes {
+                    if let MetadataValue::MidiEvent(delay, event) = change.value {
+                        let local = (part.offset + delay).checked(span())?;
+                        if local > duration {
+                            return Err(invalid("A MIDI event lies after the end of its movement"));
+                        }
+                        let time = (offset + local).checked(span())?;
+                        if let MidiEvent::Program(program) = event {
+                            track.programs.insert(time, program - 1);
+                        } else {
+                            track.midi_events.push((time, event));
+                        }
+                    }
+                }
+                track.midi_events.sort_by_key(|event| event.0);
                 let transposition = part
                     .instrument_transposition()
                     .map_or(0, |(_, semitones)| i32::from(semitones));

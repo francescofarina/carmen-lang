@@ -605,6 +605,7 @@ impl TryFrom<Value> for MetadataKey {
                 "player" => Ok(MetadataKey::Player),
                 "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
                 "midi_program" => Ok(MetadataKey::MidiProgram),
+                "midi_event" => Ok(MetadataKey::MidiEvent),
                 "harmonics" => Ok(MetadataKey::Harmonics),
                 "page" => Ok(MetadataKey::Page),
                 "heading_font" => Ok(MetadataKey::HeadingFont),
@@ -1055,6 +1056,43 @@ impl Interpreter {
                 )
                 .with_span(*span)),
             },
+            MetadataKey::MidiEvent => {
+                let invalid = || {
+                    ErrorSource::Music(
+                    "Use @midi_event (offset, \"cc\", controller, value), (offset, \"bend\", -8192 to 8191), or (offset, \"program\", 1 to 128)".into()
+                ).with_span(*span)
+                };
+                let Value::Tuple(items) = value else {
+                    return Err(invalid());
+                };
+                let [time, Value::String(kind), arguments @ ..] = items.as_slice() else {
+                    return Err(invalid());
+                };
+                let time = match time {
+                    Value::Duration(time) => time.fraction.checked(*span)?,
+                    Value::Number(0.0) => Fraction::new(0, 1),
+                    _ => return Err(invalid()),
+                };
+                let number = |value: &Value, low: i32, high: i32| {
+                    let Value::Number(value) = value else {
+                        return Err(invalid());
+                    };
+                    if value.fract() != 0.0 || !(f64::from(low)..=f64::from(high)).contains(value) {
+                        return Err(invalid());
+                    }
+                    Ok(*value as i32)
+                };
+                let event = match (kind.as_str(), arguments) {
+                    ("cc", [controller, value]) => MidiEvent::Control(
+                        number(controller, 0, 127)? as u8,
+                        number(value, 0, 127)? as u8,
+                    ),
+                    ("bend", [bend]) => MidiEvent::Bend(number(bend, -8192, 8191)? as i16),
+                    ("program", [program]) => MidiEvent::Program(number(program, 1, 128)? as u8),
+                    _ => return Err(invalid()),
+                };
+                Ok(MetadataValue::MidiEvent(time, event))
+            }
             MetadataKey::Harmonics => {
                 let error = || {
                     ErrorSource::Music(
@@ -1808,6 +1846,7 @@ impl Interpreter {
                                 (
                                     MetadataKey::TransposeInstrument
                                     | MetadataKey::MidiProgram
+                                    | MetadataKey::MidiEvent
                                     | MetadataKey::Harmonics
                                     | MetadataKey::Page
                                     | MetadataKey::HeadingFont,
@@ -1931,7 +1970,7 @@ impl Interpreter {
                     name: score_name,
                     ..Score::default()
                 };
-                self.musical_body(body, |_, value, _| {
+                self.musical_body(body, |_, value, span| {
                     let values = match value {
                         Value::List(values) => values,
                         value => vec![value],
@@ -1940,7 +1979,15 @@ impl Interpreter {
                         match value {
                             Value::Timeline(timeline) => score.set_timeline(timeline),
                             Value::Movement(movement) => score.add_movement(movement),
-                            Value::ContextChange(change) => score.add_context_change(change),
+                            Value::ContextChange(change) => {
+                                if change.key == MetadataKey::MidiEvent {
+                                    return Err(ErrorSource::Music(
+                                        "Set @midi_event at the start of a player part".into(),
+                                    )
+                                    .with_span(span));
+                                }
+                                score.add_context_change(change)
+                            }
                             _ => {}
                         }
                     }
@@ -2227,6 +2274,12 @@ fn semitone_count(number: f64, span: Span) -> Result<i32> {
 }
 
 fn check_print_scope(change: &ContextChange, span: Span) -> Result<()> {
+    if change.key == MetadataKey::MidiEvent {
+        return Err(
+            ErrorSource::Music("Set @midi_event at the start of a player part".into())
+                .with_span(span),
+        );
+    }
     if matches!(change.key, MetadataKey::Page | MetadataKey::HeadingFont) {
         return Err(ErrorSource::Music(format!(
             "Set @{} directly in the score or at the start of a player part",

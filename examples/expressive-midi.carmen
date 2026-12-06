@@ -1,0 +1,15 @@
+score "Pedal and Bend" {
+    @tempo 84;
+    timeline {
+        part "Keys" {
+            @midi_program 5;
+            @midi_event (0, "cc", 64, 127);
+            @midi_event (1/8, "cc", 11, 96);
+            @midi_event (1/8, "bend", 2048);
+            @midi_event (1/4, "bend", 0);
+            @midi_event (1/2, "cc", 64, 0);
+            @midi_event (1/2, "program", 1);
+            1/4 [c4, g4, e4, c5] mf;
+        };
+    };
+};

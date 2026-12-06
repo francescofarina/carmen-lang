@@ -1,6 +1,6 @@
 use super::Exporter;
 use crate::common::fraction::Fraction;
-use crate::core::{Cue, MetadataKey, MetadataValue, Part, Score};
+use crate::core::{Cue, MetadataKey, MetadataValue, MidiEvent, Part, Score};
 use crate::errors::Result;
 use crate::performance::{invalid, Performance, PerformanceTrack};
 use std::collections::{BTreeMap, BTreeSet};
@@ -268,6 +268,19 @@ impl MidiExporter {
                 events.push((start, 2, note_channel, note.midi, note.velocity));
                 events.push((end, 0, note_channel, note.midi, 0));
             }
+            if channels.keys().any(|&cents| cents != 0)
+                && part.midi_events.iter().any(|(_, event)| {
+                    matches!(
+                        event,
+                        MidiEvent::Bend(_) | MidiEvent::Control(6 | 38 | 96 | 97 | 100 | 101, _)
+                    )
+                })
+            {
+                return Err(invalid(format!(
+                    "{} mixes channel pitch automation with individually tuned notes. Split them into separate parts.",
+                    part.name
+                )));
+            }
             for &note_channel in channels.values() {
                 for (time, program) in settings(&part.programs, clip) {
                     events.push((time, 1, note_channel, program, 0));
@@ -298,7 +311,44 @@ impl MidiExporter {
                     &[note_channel | 0xe0, (bend & 127) as u8, (bend >> 7) as u8],
                 )?;
             }
-            let mut clock_events = clock.iter().peekable();
+            let mut channel_events = clock.clone();
+            for &(time, event) in &part.midi_events {
+                let time = ticks(time);
+                if time > limit || (clip.is_some() && time == limit) {
+                    continue;
+                }
+                let time = time.saturating_sub(origin);
+                for &channel in channels.values() {
+                    let bytes = match event {
+                        MidiEvent::Control(controller, value) => {
+                            [channel | 0xb0, controller, value]
+                        }
+                        MidiEvent::Bend(value) => {
+                            let raw = (i32::from(value) + 8192) as u16;
+                            [channel | 0xe0, (raw & 127) as u8, (raw >> 7) as u8]
+                        }
+                        MidiEvent::Program(_) => continue,
+                    };
+                    channel_events.push((time, bytes.to_vec()));
+                }
+            }
+            if clip.is_some()
+                && part
+                    .midi_events
+                    .iter()
+                    .rev()
+                    .find_map(|&(time, event)| match event {
+                        MidiEvent::Control(64, value) if ticks(time) < limit => Some(value >= 64),
+                        _ => None,
+                    })
+                    == Some(true)
+            {
+                for &channel in channels.values() {
+                    channel_events.push((end, vec![channel | 0xb0, 64, 0]));
+                }
+            }
+            channel_events.sort_by_key(|event| event.0);
+            let mut clock_events = channel_events.iter().peekable();
             for (time, kind, channel, pitch, velocity) in events {
                 while let Some((at, event)) = clock_events.next_if(|(at, _)| *at <= time) {
                     write_event(&mut track, &mut cursor, *at, event)?;
@@ -394,6 +444,7 @@ fn player_performance(score: &Score) -> Result<(Performance, Option<Cue>)> {
                     player.channel = player.channel.or(track.channel);
                     player.notes.append(&mut track.notes);
                     player.programs.append(&mut track.programs);
+                    player.midi_events.append(&mut track.midi_events);
                     continue;
                 }
                 players.insert(id, tracks.len());

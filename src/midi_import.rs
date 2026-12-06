@@ -1,7 +1,7 @@
 //! Convert score material in a Standard MIDI File to editable Carmen source.
 
 use crate::common::fraction::Fraction;
-use crate::core::{context::measures, Pitch};
+use crate::core::{context::measures, MidiEvent, Pitch};
 use crate::interpreter::Value;
 use crate::musicxml_import::quote;
 use crate::performance::Performance;
@@ -24,6 +24,7 @@ pub struct MidiImport {
 #[derive(Default)]
 struct Channel {
     program: Option<u8>,
+    midi_events: Vec<(u32, MidiEvent)>,
     pending: BTreeMap<u8, VecDeque<(u32, u8)>>,
     notes: Vec<Note>,
 }
@@ -97,6 +98,7 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
     };
     let mut warnings = BTreeSet::new();
     let mut parts = Vec::new();
+    let mut unassigned = BTreeMap::<u8, Vec<(u32, MidiEvent)>>::new();
     let mut length = 0;
     let mut event_count = 0;
     let declared_tracks = tracks.size_hint().0;
@@ -183,25 +185,28 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
                         }
                         MidiMessage::ProgramChange { program } => {
                             let program = program.as_int() + 1;
-                            if material.notes.is_empty()
-                                && material.pending.values().all(VecDeque::is_empty)
-                            {
+                            if tick == 0 {
                                 material.program = Some(program);
-                            } else if material.program != Some(program) {
-                                warnings.insert("Program changes during playback were omitted. Each part uses its opening program.");
+                            } else {
+                                material
+                                    .midi_events
+                                    .push((tick, MidiEvent::Program(program)));
                             }
                         }
-                        MidiMessage::PitchBend { bend } if bend.as_int() != 0 => {
-                            warnings.insert(
-                                "Pitch bends were omitted. Notes use their MIDI key pitches.",
-                            );
+                        MidiMessage::PitchBend { bend } => {
+                            material
+                                .midi_events
+                                .push((tick, MidiEvent::Bend(bend.as_int())));
                         }
-                        MidiMessage::Controller { .. }
-                        | MidiMessage::Aftertouch { .. }
-                        | MidiMessage::ChannelAftertouch { .. } => {
-                            warnings.insert("Controller and pressure messages were omitted, including sustain pedal. Durations follow the recorded key releases.");
+                        MidiMessage::Controller { controller, value } => {
+                            material.midi_events.push((
+                                tick,
+                                MidiEvent::Control(controller.as_int(), value.as_int()),
+                            ));
                         }
-                        _ => {}
+                        MidiMessage::Aftertouch { .. } | MidiMessage::ChannelAftertouch { .. } => {
+                            warnings.insert("MIDI pressure messages were omitted.");
+                        }
                     }
                 }
                 _ => {}
@@ -237,6 +242,12 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
                     },
                     material,
                 });
+            } else if !material.midi_events.is_empty() || material.program.is_some() {
+                let events = unassigned.entry(channel).or_default();
+                if let Some(program) = material.program {
+                    events.push((0, MidiEvent::Program(program)));
+                }
+                events.extend(material.midi_events);
             }
         }
     }
@@ -246,6 +257,18 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
     }
     if parts.is_empty() {
         return Err("MIDI file has no notes of positive duration".into());
+    }
+    for (channel, events) in unassigned {
+        let mut receivers = parts.iter_mut().filter(|part| part.channel == channel);
+        match (receivers.next(), receivers.next()) {
+            (Some(part), None) => {
+                part.material.midi_events.extend(events);
+                part.material.midi_events.sort_by_key(|event| event.0);
+            }
+            _ => {
+                warnings.insert("Channel messages on a separate track without one matching player were omitted.");
+            }
+        }
     }
 
     let steps = u32::from(grid.unwrap_or(0));
@@ -308,6 +331,14 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
         }
         if let Some(program) = part.material.program {
             writeln!(source, "      @midi_program {program};").unwrap();
+        }
+        for (tick, event) in part.material.midi_events {
+            let position = if tick == 0 {
+                "0".into()
+            } else {
+                duration_source(time(tick))
+            };
+            writeln!(source, "      @midi_event ({position}, {event});").unwrap();
         }
         let voices = voice_lanes(part.material.notes, &mut warnings);
         if voices.len() > 1 {
@@ -572,14 +603,14 @@ mod tests {
     }
 
     #[test]
-    fn reports_omitted_expression_and_rejects_missing_releases_and_malformed_files() {
+    fn preserves_expression_and_rejects_missing_releases_and_malformed_files() {
         let controlled = b"\0\x90\x3c\x71\0\xb0\x40\x7f\0\xe0\0\x50\x01\x80\x3c\0\0\xff\x2f\0";
         let imported = import_midi(&file(0, &[controlled]), "Sketch", Some(16)).unwrap();
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
         assert!(imported
-            .warnings
-            .iter()
-            .any(|w| w.contains("sustain pedal")));
-        assert!(imported.warnings.iter().any(|w| w.contains("Pitch bends")));
+            .source
+            .contains("@midi_event (0, \"cc\", 64, 127);"));
+        assert!(imported.source.contains("@midi_event (0, \"bend\", 2048);"));
         assert_eq!(
             performance(&imported).tracks[0].notes[0].end,
             Fraction::new(1, 16)
@@ -593,5 +624,41 @@ mod tests {
         truncated.pop();
         assert!(import_midi(&truncated, "Sketch", None).is_err());
         assert!(import_midi(&file(0, &[controlled]), "Sketch", Some(0)).is_err());
+    }
+
+    #[test]
+    fn round_trip_keeps_timed_expression_after_a_note_edit() {
+        use crate::exporter::{midi::MidiExporter, Exporter};
+        let notes = b"\0\xc0\x04\0\x90\x3c\x71\x81\x70\x80\x3c\0\x81\x70\x90\x3e\x60\x83\x60\x80\x3e\0\0\xff\x2f\0";
+        let control = b"\0\xb0\x40\x7f\x81\x70\xb0\x0b\x64\0\xe0\0\x50\x81\x70\xc0\x48\x83\x60\xb0\x40\0\0\xe0\0\x40\0\xff\x2f\0";
+        let imported = import_midi(&file(1, &[notes, control]), "Expression", None).unwrap();
+        assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+        let original = performance(&imported);
+        let source = imported.source.replace("c4", "e4");
+        let Value::Score(edited) = crate::run(&source).unwrap() else {
+            panic!("Expected editable score")
+        };
+        let mut midi = Vec::new();
+        MidiExporter.export(&edited, &mut midi).unwrap();
+        let reopened = performance(&import_midi(&midi, "Edited expression", None).unwrap());
+        assert_eq!(
+            reopened.tracks[0].midi_events,
+            original.tracks[0].midi_events
+        );
+        assert_eq!(reopened.tracks[0].programs, original.tracks[0].programs);
+        let notes = &reopened.tracks[0].notes;
+        assert_eq!((notes[0].midi, notes[1].midi), (64, 62));
+        assert_eq!(notes[0].end, original.tracks[0].notes[0].end);
+        let clip = MidiExporter::clip_score(&edited, 0.2, 0.45).unwrap();
+        let clipped = performance(&import_midi(&clip, "Clip", None).unwrap());
+        let events = &clipped.tracks[0].midi_events;
+        assert_eq!(
+            events[0],
+            (Fraction::new(0, 1), MidiEvent::Control(64, 127))
+        );
+        assert_eq!(
+            events.last().map(|event| event.1),
+            Some(MidiEvent::Control(64, 0))
+        );
     }
 }
