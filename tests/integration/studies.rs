@@ -892,6 +892,83 @@ fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
 }
 
 #[test]
+fn soundfont_presets_follow_the_selected_player_and_keep_tuned_audio_seekable() {
+    use carmen_lang::audio::AudioRender;
+    use std::path::PathBuf;
+
+    // Original test bank. Its first preset is a sine and the second has a strong third harmonic.
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace");
+    assert_eq!(
+        carmen_lang::soundfont::presets(&root.join("audition-test.sf2")).unwrap(),
+        [(0, 1, "Warm Sine".into()), (0, 2, "Bright Reed".into())]
+    );
+    let Value::Score(mut score) = run(r#"
+        return score { timeline {
+            part "Keyboard" { @player "Keys 1"; 1/1 tune(a4, 25); };
+            part "Keyboard" { @player "Keys 2"; 1/1 tune(a4, 25); };
+        }; };
+        @soundfont (1, "Keys 1", "audition-test.sf2", 0, 1);
+        @soundfont (1, "Keys 2", "audition-test.sf2", 0, 2);
+    "#)
+    .unwrap() else {
+        panic!("Expected a playable score")
+    };
+    score.project_directory = Some(root);
+    let performance = Performance::from_score(&score).unwrap();
+    let render =
+        |index| AudioRender::new(&score, &performance, 0.0..1.0, |part| part == index).unwrap();
+    let a = render(0);
+    let b = render(1);
+    let samples = |render: &AudioRender, start, count| {
+        let (mut left, mut right) = (vec![0.0; count], vec![0.0; count]);
+        assert_eq!(render.fill(start, &mut left, &mut right), count);
+        left
+    };
+    let first = samples(&a, 4400, 22_050);
+    let second = samples(&b, 4400, 22_050);
+    let energy = |signal: &[f32], hz: f64| {
+        let step = hz * std::f64::consts::TAU / 44100.0;
+        let (real, imag) =
+            signal
+                .iter()
+                .enumerate()
+                .fold((0.0, 0.0), |(real, imag), (n, &sample)| {
+                    let (sin, cos) = (n as f64 * step).sin_cos();
+                    (
+                        real + f64::from(sample) * cos,
+                        imag + f64::from(sample) * sin,
+                    )
+                });
+        real.hypot(imag)
+    };
+    let tuned = 440.0 * 2.0_f64.powf(0.25 / 12.0);
+    assert!(energy(&first, tuned) > 10.0 * energy(&first, 440.0));
+    assert!(energy(&second, 3.0 * tuned) > 20.0 * energy(&first, 3.0 * tuned));
+    assert_eq!(samples(&a, 4500, 212), first[100..312]);
+    assert_eq!(samples(&a, 4777, 37), first[377..414]);
+    assert_eq!(samples(&a, 4400, 22_050), first);
+
+    let part = score.player_part(1, 2).unwrap();
+    let part_performance = Performance::from_score(&part).unwrap();
+    let export = AudioRender::new(&part, &part_performance, 0.0..1.0, |_| true).unwrap();
+    assert_eq!(samples(&export, 4400, 22_050), second);
+
+    let mut invalid = score.clone();
+    invalid.timeline.as_mut().unwrap().parts[0]
+        .soundfont
+        .as_mut()
+        .unwrap()
+        .program = 3;
+    assert!(AudioRender::new(&invalid, &performance, 0.0..1.0, |_| true)
+        .err()
+        .unwrap()
+        .source
+        .to_string()
+        .contains("no bank 0, program 3"));
+    assert!(run(r#"score { timeline { part "Keys" { 1/4 a4; }; }; }; @soundfont (1, "Keys", "../private.sf2", 0, 1);"#).is_err());
+}
+
+#[test]
 fn bach_chorale_keeps_the_pickup_repeat_voices_and_fermatas() {
     let Value::Score(score) = run(include_str!("../../examples/bach-bwv-269.carmen")).unwrap()
     else {

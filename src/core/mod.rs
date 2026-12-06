@@ -1042,6 +1042,7 @@ pub struct Part {
     pub events: Vec<MusicalEvent>,           // Events not assigned to specific staves
     pub context_changes: Vec<ContextChange>, // Part-level context changes
     pub staves: Vec<Staff>,                  // Multiple staves (e.g., piano grand staff)
+    pub soundfont: Option<crate::soundfont::SoundFontChoice>,
 }
 
 impl Default for Part {
@@ -1054,6 +1055,7 @@ impl Default for Part {
             events: Vec::new(),
             context_changes: Vec::new(),
             staves: Vec::new(),
+            soundfont: None,
         }
     }
 }
@@ -1098,12 +1100,7 @@ impl Part {
     pub fn new(name: Option<String>) -> Self {
         Self {
             name,
-            instrument: None,
-            channel: None,
-            offset: Fraction::new(0, 1),
-            events: Vec::new(),
-            context_changes: Vec::new(),
-            staves: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -1399,6 +1396,8 @@ pub struct Score {
     pub movements: Vec<Movement>,            // Multiple movements (if multi-movement)
     pub timeline: Option<Timeline>,          // Direct timeline (if single-movement)
     pub context_changes: Vec<ContextChange>, // Score-level context changes
+    /// The directory holding the score's referenced audio assets.
+    pub project_directory: Option<std::path::PathBuf>,
 }
 
 impl Score {
@@ -1455,6 +1454,7 @@ impl Score {
             movements: movement.cloned().into_iter().collect(),
             timeline: movement.is_none().then(|| timeline.clone()),
             context_changes: self.context_changes.clone(),
+            project_directory: self.project_directory.clone(),
         })
     }
 

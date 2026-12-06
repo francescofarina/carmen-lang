@@ -388,11 +388,17 @@ fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource 
 /// * `filename` - Path to the Carmen script file to execute
 fn evaluate_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Value, ErrorSource> {
     let source = read_file_source(filename)?;
-    if controls.is_empty() {
-        return run(&source.source).map_err(|error| report_file_error(&source, error));
+    let mut value = if controls.is_empty() {
+        run(&source.source)
+    } else {
+        run_with_controls(&source.source, controls)
     }
-    let value = run_with_controls(&source.source, controls)
-        .map_err(|error| report_file_error(&source, error))?;
+    .map_err(|error| report_file_error(&source, error))?;
+    if let Value::Score(score) = &mut value {
+        score.project_directory = std::fs::canonicalize(filename)
+            .ok()
+            .and_then(|entry| entry.parent().map(std::path::Path::to_path_buf));
+    }
     for (name, value) in controls {
         eprintln!("Using temporary control {name}={value}");
     }
