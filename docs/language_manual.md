@@ -945,6 +945,24 @@ In **Function Lab**, select **Audio spectrum** to choose the WAV and see its det
 
 Run successive windows with `carmen --spectrum-sequence bell.wav 0 0.2 0.25 16 6 eighth-tone`. The arguments after the file are the start in seconds, window length, step between windows, frame count, and maximum peaks per frame. The output stores each frame’s time and its `[track ID, Hz, dBFS]` records. A track continues when a nearby peak persists in the next frame. Chords follow the detected frequencies and selected pitch grid, dynamics follow peak level, and empty frames become rests. The generated tempo approximates the frame spacing as eighth-note durations. Use **Frames** in Studio’s Audio Spectrum to plot the tracks and hear the original range beside the derived score.
 
+#### Compose from partial tracks
+
+Pass `data` to export the measured frames without a score. Include the file in a composition and use `spectral_voice(frames, track, duration, cents=25)` to turn one track into a timed phrase. The duration is the written time for each frame. The track’s level sets its dynamics, and frames without that track become rests. Use 1, 25, or 50 for the cent grid. Transform the phrase with the usual pitch, rhythm, and dynamics functions.
+
+```carmen
+let frames = [[0, []], [0.1, [[1, 460.1, -13]]], [0.2, [[1, 461.0, -20]]]];
+let voice = spectral_voice(frames, 1, 1/8);
+voice |> with_rhythm([1/8, 1/16, 3/16]);
+```
+
+[A Resonant Trio](../examples/spectral-trio/Trio.carmen) assigns three tracks from the [metal strike recording](https://www.carmen-lang.org/demos/spectral-chord/metal-strike.wav) to flute, clarinet and cello. Save the recording beside `Trio.carmen`, then run these commands in that folder. The clarinet alone changes its rhythm across the two takes.
+
+```sh
+carmen --spectrum-sequence metal-strike.wav 0 0.1 0.1 16 3 data > Partials.carmen
+carmen --export midi Trio.carmen Even.mid
+carmen --set staggered=1 --export midi Trio.carmen Staggered.mid
+```
+
 ### Importing MusicXML
 
 ```sh

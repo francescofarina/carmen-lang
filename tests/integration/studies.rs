@@ -561,7 +561,37 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
         quarter_tones: true,
     };
     let frames = carmen_lang::spectrum::analyze_sequence(&file, settings).unwrap();
+    let data = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .arg("--spectrum-sequence")
+        .arg(&file)
+        .args(["0", "0.2", "0.2", "4", "2", "data"])
+        .output()
+        .unwrap();
     std::fs::remove_file(&file).unwrap();
+    assert!(data.status.success(), "{:?}", data.stderr);
+    let data = String::from_utf8(data.stdout).unwrap();
+    assert_eq!(data, carmen_lang::spectrum::frame_data_source(&frames));
+    assert!(!data.contains("score "));
+    let track = run(&format!(
+        "{data}\nspectral_voice(spectral_frames, 1, 1/4, cents=25);"
+    ))
+    .unwrap();
+    let track = Performance::from_score(&audition_score(&track).unwrap()).unwrap();
+    assert_eq!(
+        track.length,
+        carmen_lang::common::fraction::Fraction::new(1, 1)
+    );
+    let notes = &track.tracks[0].notes;
+    assert_eq!(notes.len(), 3);
+    assert_eq!(
+        notes[0].start,
+        carmen_lang::common::fraction::Fraction::new(1, 4)
+    );
+    assert_eq!(notes[0].pitch.sounding_cents(), 6975);
+    assert!(run(&format!(
+        "{data}\nspectral_voice(spectral_frames, 99, 1/4);"
+    ))
+    .is_err());
     assert_eq!(partials.len(), 2, "{partials:?}");
     assert!((partials[0].hz - 460.1).abs() < 0.25, "{partials:?}");
     assert!((partials[1].hz - 713.4).abs() < 0.25, "{partials:?}");
@@ -599,6 +629,52 @@ fn spectral_analysis_finds_off_grid_peaks_in_a_stereo_selection() {
             assert!(String::from_utf8(lilypond)
                 .unwrap()
                 .contains("$(ly:make-pitch"));
+        }
+    }
+}
+
+#[test]
+fn spectral_trio_remaps_one_rhythm_and_reopens_identically() {
+    use carmen_lang::{common::fraction::Fraction, project::ProjectSource};
+    use std::path::Path;
+
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/spectral-trio/Trio.carmen");
+    let take = |setting| {
+        let source = ProjectSource::load(&file).unwrap();
+        let Value::Score(score) = run_with_controls(
+            &source.source,
+            &BTreeMap::from([("staggered".into(), setting)]),
+        )
+        .unwrap() else {
+            panic!("Expected the spectral trio");
+        };
+        let mut midi = Vec::new();
+        MidiExporter {}.export(&score, &mut midi).unwrap();
+        (Performance::from_score(&score).unwrap(), midi)
+    };
+    let (even, midi) = take(0);
+    let (staggered, different_midi) = take(1);
+    assert_ne!(midi, different_midi);
+    assert_eq!(take(0).1, midi);
+    assert_eq!(take(1).1, different_midi);
+    assert_eq!(even.length, Fraction::new(8, 1));
+    assert_eq!(staggered.length, even.length);
+    assert_eq!(even.tracks.len(), 3);
+    for (before, after) in even.tracks.iter().zip(&staggered.tracks) {
+        assert_eq!(before.name, after.name);
+        assert_eq!(before.notes.len(), 16);
+        assert_eq!(after.notes.len(), before.notes.len());
+        for (original, revised) in before.notes.iter().zip(&after.notes) {
+            assert_eq!(original.pitch, revised.pitch);
+            assert_eq!(original.velocity, revised.velocity);
+            if before.name != "Clarinet" {
+                assert_eq!(original.start, revised.start);
+                assert_eq!(original.end, revised.end);
+            }
+        }
+        if before.name == "Clarinet" {
+            assert_eq!(before.notes[1].start, Fraction::new(1, 2));
+            assert_eq!(after.notes[1].start, Fraction::new(1, 4));
         }
     }
 }

@@ -17,6 +17,7 @@ mod harmonize;
 mod materials;
 mod ranked_paths;
 mod sequence;
+mod spectral;
 mod study;
 mod voicing;
 
@@ -1009,6 +1010,7 @@ impl BuiltinRegistry {
             functions: std::collections::HashMap::new(),
         };
         study::register(&mut registry);
+        spectral::register(&mut registry);
 
         registry.register(
             Box::new(PitchInterval),
