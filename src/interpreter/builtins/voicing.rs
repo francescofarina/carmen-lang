@@ -26,26 +26,18 @@ impl BuiltinFunction for VoiceLead {
                 "voice_lead needs two chords with the same number of pitches, from 2 to 8",
             ));
         }
-        if from
-            .pitches
-            .iter()
-            .chain(&target.pitches)
-            .chain([low, high])
-            .any(|pitch| pitch.cents() != 0)
+        let range = low.sounding_cents()..=high.sounding_cents();
+        let mut from: Vec<_> = from.pitches.iter().map(Pitch::sounding_cents).collect();
+        if range.is_empty()
+            || ![low, high]
+                .into_iter()
+                .chain(target.pitches.iter())
+                .all(|pitch| (0..=127).contains(&pitch.sounding_semitone()))
+            || from.iter().any(|pitch| !(-99..=12_799).contains(pitch))
         {
             return Err(invalid(
-                "voice_lead uses twelve-tone chords and register bounds",
+                "voice_lead needs an ascending MIDI-playable register and MIDI-playable pitches",
             ));
-        }
-        let range = low.sounding_semitone()..=high.sounding_semitone();
-        let mut from: Vec<_> = from.pitches.iter().map(Pitch::sounding_semitone).collect();
-        if range.is_empty()
-            || ![*range.start(), *range.end()]
-                .iter()
-                .chain(&from)
-                .all(|pitch| (0..=127).contains(pitch))
-        {
-            return Err(invalid("voice_lead needs an ascending MIDI-playable register and MIDI-playable source pitches"));
         }
         from.sort_unstable();
         let pitches = closest_voicing(&from, &target.pitches, range)
@@ -71,26 +63,33 @@ fn closest_voicing(
         cost: 0,
         pitches: [Pitch::from_midi(0); MAX_VOICES],
     });
-    for semitone in range {
+    let mut candidates: std::collections::BTreeMap<i32, Vec<(usize, Pitch)>> =
+        std::collections::BTreeMap::new();
+    for (index, pitch) in target.iter().enumerate() {
+        for octave in -1..=9 {
+            let written = Pitch { octave, ..*pitch };
+            let cents = written.sounding_cents();
+            if range.contains(&cents) && (0..=127).contains(&written.sounding_semitone()) {
+                candidates.entry(cents).or_default().push((index, written));
+            }
+        }
+    }
+    for (cents, choices) in candidates {
         // Descending masks keep each sounding pitch available to only one voice.
         for mask in (0..complete).rev() {
             let Some(voicing) = best[mask] else { continue };
             let voice = mask.count_ones() as usize;
-            let cost = voicing.cost + (from[voice] - semitone).abs();
-            for (index, pitch) in target.iter().enumerate() {
+            let cost = voicing.cost + (from[voice] - cents).abs();
+            for &(index, pitch) in &choices {
                 let bit = 1 << index;
-                let shift = semitone - pitch.sounding_semitone();
-                if mask & bit != 0 || shift % 12 != 0 {
+                if mask & bit != 0 {
                     continue;
                 }
                 let next = &mut best[mask | bit];
                 if next.is_none_or(|current| cost < current.cost) {
                     let mut update = voicing;
                     update.cost = cost;
-                    update.pitches[voice] = Pitch {
-                        pitch_class: pitch.pitch_class,
-                        octave: (i32::from(pitch.octave) + shift / 12) as i8,
-                    };
+                    update.pitches[voice] = pitch;
                     *next = Some(update);
                 }
             }

@@ -14,8 +14,30 @@ pub(crate) struct Preview {
 }
 
 pub(crate) fn render(value: &Value) -> Result<Preview, String> {
+    render_bars(value, None)
+}
+
+pub(crate) fn render_bars(
+    value: &Value,
+    bars: Option<(usize, usize, usize)>,
+) -> Result<Preview, String> {
     let score = audition_score(value).ok_or("The expression does not produce playable music")?;
-    let performance = Performance::from_score(&score).map_err(|error| error.to_string())?;
+    let (performance, movements) =
+        Performance::from_score_with_movements(&score).map_err(|error| error.to_string())?;
+    let window = if let Some((movement, first, last)) = bars {
+        movements
+            .get(
+                movement
+                    .checked_sub(1)
+                    .ok_or("Choose a positive movement")?,
+            )
+            .ok_or("The selected movement is absent")?
+            .bar_range(first..=last)
+            .map_err(|error| error.to_string())?
+    } else {
+        crate::common::fraction::Fraction::new(0, 1)..performance.length
+    };
+
     if performance
         .tracks
         .iter()
@@ -25,13 +47,15 @@ pub(crate) fn render(value: &Value) -> Result<Preview, String> {
     }
 
     let clock = Clock::new(&performance);
-    let duration = clock.seconds(performance.length.to_f64());
+    let origin = clock.seconds(window.start.to_f64());
+    let duration = clock.seconds(window.end.to_f64()) - origin;
     let truncated = duration > PREVIEW_SECONDS;
     let sample_count = (duration.min(PREVIEW_SECONDS) * f64::from(RATE)).ceil() as usize;
     let mut samples = vec![0.0_f64; sample_count];
     let mut work = 0;
     let frame = |time: crate::common::fraction::Fraction| {
-        (clock.seconds(time.to_f64()).min(PREVIEW_SECONDS) * f64::from(RATE)).round() as usize
+        ((clock.seconds(time.to_f64()) - origin).clamp(0.0, PREVIEW_SECONDS) * f64::from(RATE))
+            .round() as usize
     };
     for track in &performance.tracks {
         for note in &track.notes {

@@ -386,6 +386,8 @@ pub enum Attribute {
     Fermata,
     SlurStart,
     SlurEnd,
+    Pizzicato,
+    Arco,
     Grace {
         pitch: Pitch,
         duration: Duration,
@@ -433,6 +435,8 @@ impl FromStr for Attribute {
             "fermata" => Ok(Attribute::Fermata),
             "slur_start" => Ok(Attribute::SlurStart),
             "slur_end" => Ok(Attribute::SlurEnd),
+            "pizzicato" => Ok(Attribute::Pizzicato),
+            "arco" => Ok(Attribute::Arco),
             _ => Err(ErrorSource::Argument(format!("Invalid attribute: {s}"))),
         }
     }
@@ -790,6 +794,7 @@ pub enum MetadataKey {
     MidiEvent,
     Hairpin,
     Repeat,
+    Volta,
     Harmonics,
     Synth,
     SoundFont,
@@ -820,6 +825,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::MidiEvent => write!(f, "midi_event"),
             MetadataKey::Hairpin => write!(f, "hairpin"),
             MetadataKey::Repeat => write!(f, "repeat"),
+            MetadataKey::Volta => write!(f, "volta"),
 
             MetadataKey::Harmonics => write!(f, "harmonics"),
             MetadataKey::Synth => write!(f, "synth"),
@@ -846,6 +852,7 @@ pub enum MetadataValue {
     MidiEvent(Fraction, MidiEvent),
     Hairpin(Fraction, Fraction, bool),
     Repeat(Fraction, Fraction, u8),
+    Volta(Fraction, Fraction, Fraction),
 
     Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
@@ -912,6 +919,7 @@ impl std::fmt::Display for MetadataValue {
                 write!(f, "({start}, {end}, \"{kind}\")")
             }
             MetadataValue::Repeat(start, end, plays) => write!(f, "({start}, {end}, {plays})"),
+            MetadataValue::Volta(start, middle, end) => write!(f, "({start}, {middle}, {end})"),
 
             MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
             MetadataValue::Synth(settings) => write!(

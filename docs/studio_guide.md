@@ -184,6 +184,29 @@ Open **Function Lab → Current project** and try `positions;` to see
 the attacks, holds and releases that the rules inspect.
 [Passage constraint reference](language_manual.md#revise-independently-timed-voices)
 
+### Composition Graph
+
+Choose **View → Composition Graph…** from the project entry. Open
+Countercurrent to see its theme, answer, pulse, and score. Select
+`answer`, change the transposition in its expression, and choose
+**Apply Edit**. **Evaluate Node** shows just that result. **Run Score**
+auditions the complete graph. Switch between the roll and notation
+when the result is musical.
+
+Drag a node's output circle onto a later node's input, or choose a
+binding from that input's menu. **Add Node** creates a Carmen binding,
+and **Use as Score Output** makes a named score the project result.
+Disconnect a node's outputs before deleting it. Move nodes by dragging
+their labels. Use **Arrange** to restore an automatic layout, or zoom
+and scroll to work across a larger graph. Saved entries remember node
+positions on this Mac.
+
+Nodes are the entry file's top-level statements. The inspector edits
+their source directly. Multiline blocks stay editable as expressions,
+and project includes are evaluated in their normal context. Undo in the
+source editor restores the last graph edit. Save the entry normally to
+share the composition.
+
 ### From recording to score
 
 In Function Lab, select **Audio spectrum** and choose a WAV. Set a start
@@ -198,6 +221,35 @@ partials through time. Select a point on the plot to set a new start time,
 then analyse again. Silent frames become rests.
 
 Choose a partial and select **Preview Track** to hear it on its own. Select a note in the piano roll and choose **Play Source Window** to hear the segment of the recording that produced it. **Copy Track Data** copies the measurements as Carmen source. Save them in a separate `.carmen` file, include it in your score, and use `spectral_voice` to assign individual tracks to parts. [Compose from partial tracks](language_manual.md#compose-from-partial-tracks)
+
+### Arrange spectral tracks
+
+In Function Lab's **Audio Spectrum**, choose a WAV, select the start,
+window and frame count, then analyse the recording. Choose
+**Arrange in Project…** to assign partial tracks to players across bars.
+Name the binding that holds your original score and use
+`movement:first-last` for the range. For each player, specify a track and
+an inclusive register. Add a list of pitches to constrain the tuning.
+
+**Preview in Project** auditions the affected bars in the full score.
+**Keep Arrangement** saves the measured frames and the arranging
+expression as one source edit. The copied or kept expression records
+the analysis settings used to produce those frames. Open **Analysis →
+Texture by Section** after running it to examine the change in register
+and simultaneous voices.
+
+### Try a function in score
+
+Choose bars 5–6 of **Countercurrent**, then open **Edit → Try Function in
+Score…**. Select **Flute** and enter `phrase |> transpose(7)`. Compare
+**Original** and **Trial** over the cello part. **Show Notation** opens
+the active version. **Keep Trial** writes the transformation into the
+project as one undoable edit. Try a one-argument function from your own
+project by calling it with `phrase` inside the trial expression.
+
+Use the entry file and run the draft before previewing. Choose one
+player and a bar range with whole events at its edges. Each trial keeps
+the bar span, the rest of the ensemble, and the saved takes.
 
 ### Trial a change in the draft
 

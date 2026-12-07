@@ -1155,6 +1155,11 @@ impl BuiltinRegistry {
         sequence::register(&mut registry);
         grid::register(&mut registry);
         score_grid::register(&mut registry);
+        registry.register(
+            Box::new(RhythmPhrase),
+            "pitches, states, step",
+            "Realize a grid of rests, attacks and holds as a timed phrase.",
+        );
         materials::register(&mut registry);
         generators::register(&mut registry);
 
@@ -1246,5 +1251,71 @@ impl BuiltinRegistry {
     /// This is useful for auto-completion and help systems.
     pub fn get_function_names(&self) -> Vec<&str> {
         self.functions.keys().map(|s| s.as_str()).collect()
+    }
+}
+
+struct RhythmPhrase;
+
+impl BuiltinFunction for RhythmPhrase {
+    fn name(&self) -> &'static str {
+        "rhythm_phrase"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        use crate::core::MusicalEvent;
+        let invalid = |message: String| ErrorSource::Argument(message).with_span(*span);
+        let ([Value::List(pitches), Value::List(states), Value::Duration(step)], []) =
+            (args, kwargs)
+        else {
+            return Err(invalid("Use rhythm_phrase(pitches, states, step)".into()));
+        };
+        if states.is_empty() || step.fraction.numerator == 0 {
+            return Err(invalid(
+                "Give the rhythm a nonempty grid and a positive step".into(),
+            ));
+        }
+        let mut pitches = pitches.iter();
+        let mut events: Vec<MusicalEvent> = Vec::new();
+        let mut sounding = false;
+        for (index, state) in states.iter().enumerate() {
+            match state {
+                Value::Number(0.0) => {
+                    sounding = false;
+                    events.push(MusicalEvent::rest(*step));
+                }
+                Value::Number(1.0) => {
+                    sounding = true;
+                    events.push(match pitches.next() {
+                        Some(Value::Pitch(pitch)) => MusicalEvent::note(*pitch, *step),
+                        Some(Value::Chord(chord)) => MusicalEvent::chord(chord.clone(), *step),
+                        _ => {
+                            return Err(invalid(format!(
+                                "Rhythm step {} needs another pitch or chord",
+                                index + 1
+                            )))
+                        }
+                    });
+                }
+                Value::Number(2.0) if sounding => {
+                    let event = events.last_mut().expect("hold follows an attack");
+                    event.duration.fraction =
+                        (event.duration.fraction + step.fraction).checked(*span)?;
+                }
+                _ => {
+                    return Err(invalid(format!(
+                        "Rhythm step {} needs 0 (rest), 1 (attack), or 2 (hold after an attack)",
+                        index + 1
+                    )))
+                }
+            }
+        }
+        if pitches.next().is_some() {
+            return Err(invalid(
+                "The rhythm has fewer attacks than supplied pitch groups".into(),
+            ));
+        }
+        Ok(Value::List(
+            events.into_iter().map(Value::MusicalEvent).collect(),
+        ))
     }
 }

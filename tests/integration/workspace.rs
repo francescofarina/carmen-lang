@@ -2028,3 +2028,178 @@ fn musicxml_graces_hairpin_and_repeat_round_trip_and_play() {
         .any(|warning| warning.contains("Complex repeat")));
     assert!(!imported.source.contains("@repeat"));
 }
+
+#[test]
+fn graph_preserves_unicode_ranges_dependencies_and_local_names() {
+    use carmen_lang::editor::source_graph;
+    let source = "include \"Motif-🎼.carmen\";\n// 🎹\nlet theme = 1/4 c4;\nlet answer = theme |> transpose(7);\ndef shadow(theme) { theme; };\nscore { timeline { part { answer; }; }; };";
+    let graph = source_graph(source).unwrap();
+    let nodes = graph.as_array().unwrap();
+    assert_eq!(nodes.len(), 4);
+    assert_eq!(nodes[1]["inputs"][0]["node"], 0);
+    assert_eq!(nodes[3]["inputs"][0]["node"], 1);
+    assert_eq!(nodes[2]["inputs"].as_array().unwrap().len(), 0);
+    assert_eq!(nodes[1]["ports"][1]["text"], "7");
+    let input = &nodes[1]["inputs"][0]["range"];
+    let text: Vec<_> = source.encode_utf16().collect();
+    let start = input[0].as_u64().unwrap() as usize;
+    let end = input[1].as_u64().unwrap() as usize;
+    assert_eq!(String::from_utf16(&text[start..end]).unwrap(), "theme");
+}
+
+#[test]
+fn source_trial_changes_only_the_selected_bars_and_voice() {
+    let original = include_str!("../../examples/countercurrent.carmen");
+    let source = carmen_lang::editor::passage_trial_source(
+        original,
+        "Flute",
+        1,
+        5,
+        6,
+        "phrase |> transpose(7)",
+    )
+    .unwrap();
+    assert!(
+        carmen_lang::editor::passage_trial_source(original, "Flute", 1, 5, 6, "1; 2;").is_err()
+    );
+    let Value::Score(before) = run(original).unwrap() else {
+        panic!("Expected written score")
+    };
+    let Value::Score(after) = run(&source).unwrap() else {
+        panic!("Expected edited score")
+    };
+    let (before, movements) = Performance::from_score_with_movements(&before).unwrap();
+    let after = Performance::from_score(&after).unwrap();
+    let bars = movements[0].bar_range(5..=6).unwrap();
+    assert_eq!(before.length, after.length);
+    for (track, (before, after)) in before.tracks.iter().zip(&after.tracks).enumerate() {
+        assert_eq!(before.notes.len(), after.notes.len());
+        for (before, after) in before.notes.iter().zip(&after.notes) {
+            assert_eq!((before.start, before.end), (after.start, after.end));
+            let difference = if track == 0 && bars.contains(&before.start) {
+                7
+            } else {
+                0
+            };
+            assert_eq!(before.midi + difference, after.midi);
+        }
+    }
+}
+
+#[test]
+fn alternate_endings_and_string_technique_survive_delivery() {
+    use carmen_lang::musicxml_import::import_musicxml;
+    let source = include_str!("../../examples/ensemble-expression.carmen");
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score")
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&score, &mut xml).unwrap();
+    let xml = String::from_utf8(xml).unwrap();
+    assert!(xml.contains("<ending number=\"1\" type=\"start\"/>"));
+    assert!(xml.contains("<ending number=\"2\" type=\"stop\"/>"));
+    assert!(xml.contains("<note pizzicato=\"yes\">"));
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+    let Value::Score(score) = run(&imported.source).unwrap() else {
+        panic!("Expected imported score")
+    };
+    let delivered = Performance::for_delivery(&score).unwrap();
+    let notes = &delivered.tracks[0].notes;
+    assert_eq!(
+        notes.iter().map(|note| note.midi).collect::<Vec<_>>(),
+        [48, 55, 57, 59, 52, 48, 53]
+    );
+    assert!(notes[1..5].iter().all(|note| note.pizzicato));
+    assert!(!notes[5].pizzicato && !notes[6].pizzicato);
+    let mut midi = Vec::new();
+    MidiExporter.export(&score, &mut midi).unwrap();
+    let midi = Midi::parse(&midi);
+    assert!(midi
+        .programs
+        .iter()
+        .any(|&(at, _, program)| at == Fraction::new(1, 1) && program == 45));
+    assert!(midi
+        .programs
+        .iter()
+        .any(|&(at, _, program)| at == Fraction::new(2, 1) && program == 42));
+
+    let baseline = source.replace("@hairpin (0, 1, \"crescendo\");", "");
+    let Value::Score(dry) = run(&baseline).unwrap() else {
+        panic!("Expected dry score")
+    };
+    let ballistics = |score: &carmen_lang::core::Score, at| {
+        let performance = Performance::from_score(score).unwrap();
+        let audio =
+            carmen_lang::audio::AudioRender::new(score, &performance, 0.0..1.0, |_| true).unwrap();
+        let mut left = vec![0.0_f32; 4096];
+        let mut right = left.clone();
+        audio.fill(at, &mut left, &mut right);
+        left.into_iter().map(|value| value * value).sum::<f32>()
+    };
+    let early = ballistics(&score, 18_000) / ballistics(&dry, 18_000);
+    let late = ballistics(&score, 88_000) / ballistics(&dry, 88_000);
+    assert!(
+        late > early * 1.35,
+        "A held note should swell above its dry reference"
+    );
+}
+
+#[test]
+fn spectral_assignment_fits_tuning_range_and_score_length() {
+    let source = r#"
+        let reading = score { timeline {
+            part "Viola" { 1/1 c4; };
+            part "Cello" { 1/1 c3; };
+        }; };
+        let frames = [[0, [[1, 440, -10]]], [1, [[1, 480, -18]]]];
+        arrange_spectrum(reading, frames, 1, 1, [["Viola", 1, (g4, c5), [tune(a4, 17), b4]]]);
+    "#;
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected spectral score")
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    assert_eq!(performance.length, Fraction::new(1, 1));
+    let viola = &performance.tracks[0].notes;
+    assert_eq!(viola[0].pitch.cents(), 17);
+    assert_eq!(viola[1].start, Fraction::new(1, 2));
+    assert_eq!(performance.tracks[1].notes[0].midi, 48);
+    let Value::Chord(voicing) =
+        run("voice_lead((a3, c4), (tune(a4, 17), tune(c5, -31)), c3, c5);").unwrap()
+    else {
+        panic!("Expected tuned voicing")
+    };
+    assert_eq!(
+        voicing
+            .pitches
+            .iter()
+            .map(|pitch| pitch.cents())
+            .collect::<Vec<_>>(),
+        [17, -31]
+    );
+}
+
+#[test]
+fn rhythm_constraints_rank_different_playable_phrases() {
+    let source = include_str!("../../examples/rhythm-constraints.carmen");
+    let read = |rank| {
+        let source = source.replacen("realization(1,", &format!("realization({rank},"), 1);
+        let Value::Score(score) = run(&source).unwrap() else {
+            panic!("Expected solved rhythm")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    let one = read(1);
+    let two = read(2);
+    let attacks = |performance: &Performance| {
+        performance.tracks[1]
+            .notes
+            .iter()
+            .map(|note| note.start)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(one.length, two.length);
+    assert_eq!(attacks(&one).len(), 3);
+    assert_ne!(attacks(&one), attacks(&two));
+    assert!(run("rhythm_phrase([c4], [2, 1], 1/8);").is_err());
+}

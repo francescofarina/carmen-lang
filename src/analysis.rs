@@ -977,7 +977,9 @@ fn normalize_attributes(attributes: &mut Vec<Attribute>) {
         Attribute::Fermata => 3,
         Attribute::SlurStart => 4,
         Attribute::SlurEnd => 5,
-        Attribute::Grace { .. } => 6,
+        Attribute::Pizzicato => 6,
+        Attribute::Arco => 7,
+        Attribute::Grace { .. } => 8,
     });
     attributes.dedup_by(|a, b| !matches!(a, Attribute::Grace { .. }) && *a == *b);
 }

@@ -287,8 +287,11 @@ impl MidiExporter {
                     part.name
                 )));
             }
-            for &note_channel in channels.values() {
-                for (time, program) in settings(&part.programs, clip) {
+            for (&cents, &note_channel) in &channels {
+                let techniques = technique_programs(part, cents)?;
+                let programs = techniques.as_ref().unwrap_or(&part.programs);
+
+                for (time, program) in settings(programs, clip) {
                     events.push((time, 1, note_channel, program, 0));
                 }
             }
@@ -383,6 +386,47 @@ impl MidiExporter {
         }
         Ok(output)
     }
+}
+
+fn technique_programs(
+    part: &PerformanceTrack,
+    cents: i16,
+) -> Result<Option<BTreeMap<Fraction, u8>>> {
+    if !part
+        .notes
+        .iter()
+        .any(|note| note.pizzicato && note.pitch.cents() == cents)
+    {
+        return Ok(None);
+    }
+    let mut onsets = BTreeMap::new();
+    for note in part.notes.iter().filter(|note| note.pitch.cents() == cents) {
+        if onsets
+            .insert(note.start, note.pizzicato)
+            .is_some_and(|previous| previous != note.pizzicato)
+        {
+            return Err(invalid(format!(
+                "{} plays arco and pizzicato together. Use separate player parts for MIDI.",
+                part.name
+            )));
+        }
+    }
+    let mut programs = part.programs.clone();
+    let mut previous = false;
+    for (at, pizzicato) in onsets {
+        if pizzicato != previous {
+            let authored = part
+                .programs
+                .range(..=at)
+                .next_back()
+                .map_or(48, |(_, program)| *program);
+            programs.insert(at, if pizzicato { 45 } else { authored });
+            previous = pizzicato;
+        } else if pizzicato && part.programs.contains_key(&at) {
+            programs.insert(at, 45);
+        }
+    }
+    Ok(Some(programs))
 }
 
 fn player_identity(part: &Part) -> Option<(bool, &str)> {

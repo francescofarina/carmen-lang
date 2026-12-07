@@ -26,6 +26,12 @@ pub(super) fn register(registry: &mut BuiltinRegistry) {
         "Read bar, beat, pitches and attack, hold, release or rest for independently timed voices.",
     );
     registry.insert(
+    "transform_passage",
+    "score, voice, first_bar, last_bar, transform, movement_number=1",
+    "Apply a phrase function to one written voice in inclusive bars, preserving the span and other voices.",
+    Implementation::Contextual(transform_passage),
+);
+    registry.insert(
         "solve_passage",
         "score, voices, first_bar, last_bar, domains, rules, movement_number=1, prefer=[], alternative=1, across=[], prefer_across=[]",
         "Find new pitches in a written polyphonic passage while preserving rhythms and held notes.",
@@ -455,6 +461,7 @@ fn solve_passage(
         steps.push(grid::PassageStep {
             location: moment.location(),
             held,
+            rhythmic: false,
         });
         rows.push(Value::List(row));
     }
@@ -567,7 +574,7 @@ impl Lane {
         }
     }
 
-    fn events_mut<'a>(&self, part: &'a mut Part) -> &'a mut [MusicalEvent] {
+    fn events_mut<'a>(&self, part: &'a mut Part) -> &'a mut Vec<MusicalEvent> {
         match self.staff_voice {
             None => &mut part.events,
             Some((staff, voice)) => &mut part.staves[staff].voices[voice].events,
@@ -698,4 +705,235 @@ fn event_at<'a>(events: &'a mut [MusicalEvent], path: &[usize]) -> Option<&'a mu
         return None;
     };
     event_at(children, remaining)
+}
+
+fn transform_passage(
+    engine: &mut Interpreter,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+    span: Span,
+) -> Result<Value> {
+    let [Value::Score(score), voice, Value::Number(first), Value::Number(last), transform] = args
+    else {
+        return Err(invalid(
+            "Supply a score, voice, first and last bar, and one phrase function",
+            span,
+        ));
+    };
+    let movement = movement_number(kwargs, span)?;
+    revise_passage(score, voice, *first, *last, movement, span, |phrase, _| {
+        grid::call(engine, transform, &[Value::List(phrase)], span)
+    })
+    .map(Value::Score)
+}
+
+pub(super) fn revise_passage(
+    score: &Score,
+    voice: &Value,
+    first: f64,
+    last: f64,
+    movement: usize,
+    span: Span,
+    transform: impl FnOnce(Vec<Value>, Fraction) -> Result<Value>,
+) -> Result<Score> {
+    let first = positive(first, "First bar", span)?;
+    let last = positive(last, "Last bar", span)?;
+    let selected = score
+        .movement_score(movement)
+        .ok_or_else(|| invalid("The selected movement is absent", span))?;
+    let (_, clock) = Performance::from_score_with_movements(&selected)?;
+    let window = clock
+        .first()
+        .ok_or_else(|| invalid("The selected movement has no clock", span))?
+        .bar_range(first..=last)
+        .map_err(|error| error.source.with_span(span))?;
+    let parts = &selected
+        .timelines()
+        .next()
+        .expect("selected movement")
+        .0
+        .parts;
+    let lane = Lane::select(parts, voice, span)?;
+    let part = &parts[lane.part];
+    if window.start < part.offset {
+        return Err(invalid(
+            "Choose bars after the selected player's offset",
+            span,
+        ));
+    }
+    let start = (window.start - part.offset).checked(span)?;
+    let end = (window.end - part.offset).checked(span)?;
+    let mut events = Vec::new();
+    let zero = Fraction::new(0, 1);
+    flatten_phrase(lane.events(part), zero, &mut events, span)?;
+    events.sort_by_key(|event| event.offset);
+    let mut prefix = Vec::new();
+    let mut suffix = Vec::new();
+    let mut phrase = Vec::new();
+    let mut cursor = start;
+    let gap = |from, to| -> Result<MusicalEvent> {
+        let fraction: Fraction = to - from;
+        Ok(MusicalEvent::rest(crate::core::Duration {
+            fraction: fraction.checked(span)?,
+        }))
+    };
+    for mut event in events {
+        let event_end = (event.offset + event.duration.fraction).checked(span)?;
+        if event_end <= start {
+            prefix.push(event);
+        } else if event.offset >= end {
+            suffix.push(event);
+        } else {
+            if event.offset < cursor || event_end > end {
+                return Err(invalid("A voiced event overlaps another event or crosses a selection edge. Choose different bars", span));
+            }
+            if cursor < event.offset {
+                phrase.push(Value::MusicalEvent(gap(cursor, event.offset)?));
+            }
+            cursor = event_end;
+            event.offset = zero;
+            phrase.push(Value::MusicalEvent(event));
+        }
+    }
+    if cursor < end {
+        phrase.push(Value::MusicalEvent(gap(cursor, end)?));
+    }
+    let style = |events: &[MusicalEvent]| {
+        let dynamic = events.iter().rev().find_map(|event| event.dynamic);
+        let technique = events.iter().rev().find_map(|event| {
+            event
+                .attributes
+                .iter()
+                .rev()
+                .find(|attr| {
+                    matches!(
+                        attr,
+                        crate::core::Attribute::Arco | crate::core::Attribute::Pizzicato
+                    )
+                })
+                .copied()
+        });
+        (dynamic, technique)
+    };
+    let inherited = style(&prefix);
+    let outgoing_dynamic = phrase
+        .iter()
+        .rev()
+        .find_map(|value| match value {
+            Value::MusicalEvent(event) => event.dynamic,
+            _ => None,
+        })
+        .or(inherited.0);
+    let outgoing_technique = phrase
+        .iter()
+        .rev()
+        .find_map(|value| match value {
+            Value::MusicalEvent(event) => event
+                .attributes
+                .iter()
+                .rev()
+                .find(|attr| {
+                    matches!(
+                        attr,
+                        crate::core::Attribute::Arco | crate::core::Attribute::Pizzicato
+                    )
+                })
+                .copied(),
+            _ => None,
+        })
+        .or(inherited.1);
+    let transformed = transform(phrase, (end - start).checked(span)?)?;
+    let mut replacement = Vec::new();
+    let mut cursor = start;
+    append_transformed(transformed, &mut cursor, &mut replacement, span)?;
+    if cursor != end {
+        return Err(invalid(
+            "The transformation must keep the selected bars' total duration",
+            span,
+        ));
+    }
+    if let Some(next) = suffix.first_mut() {
+        use crate::core::{Attribute, Dynamic};
+        let after = style(&replacement);
+        if next.dynamic.is_none() && after.0.or(inherited.0) != outgoing_dynamic {
+            next.dynamic = Some(outgoing_dynamic.unwrap_or(Dynamic::Mp));
+        }
+        if !next
+            .attributes
+            .iter()
+            .any(|attr| matches!(attr, Attribute::Arco | Attribute::Pizzicato))
+            && after.1.or(inherited.1) != outgoing_technique
+        {
+            next.attributes
+                .push(outgoing_technique.unwrap_or(Attribute::Arco));
+        }
+    }
+    prefix.extend(replacement);
+    prefix.extend(suffix);
+    let mut result = score.clone();
+    *lane.events_mut(&mut movement_parts(&mut result, movement)[lane.part]) = prefix;
+    Ok(result)
+}
+
+fn flatten_phrase(
+    events: &[MusicalEvent],
+    base: Fraction,
+    result: &mut Vec<MusicalEvent>,
+    span: Span,
+) -> Result<()> {
+    for event in events {
+        let at = (base + event.offset).checked(span)?;
+        if let EventContent::Sequence(inner) = &event.content {
+            let first = result.len();
+            flatten_phrase(inner, at, result, span)?;
+            if let Some(head) = result.get_mut(first) {
+                head.dynamic = head.dynamic.or(event.dynamic);
+                for attribute in &event.attributes {
+                    if !head.attributes.contains(attribute) {
+                        head.attributes.push(*attribute);
+                    }
+                }
+            }
+        } else {
+            result.push(event.clone().with_offset(at));
+        }
+    }
+    Ok(())
+}
+
+fn append_transformed(
+    value: Value,
+    cursor: &mut Fraction,
+    result: &mut Vec<MusicalEvent>,
+    span: Span,
+) -> Result<()> {
+    match value {
+        Value::List(values) => {
+            for value in values {
+                append_transformed(value, cursor, result, span)?;
+            }
+        }
+        Value::MusicalEvent(event) => {
+            let start = result.len();
+            let event = event.with_offset(*cursor);
+            *cursor = (*cursor + event.total_duration()).checked(span)?;
+            flatten_phrase(&[event], Fraction::new(0, 1), result, span)?;
+            if result[start..]
+                .iter()
+                .any(|event| event.duration.fraction.numerator == 0)
+            {
+                return Err(invalid(
+                    "The transformed phrase has an event with no duration",
+                    span,
+                ));
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "The transformation must return timed notes, chords or rests",
+                span,
+            ))
+        }
+    }
+    Ok(())
 }

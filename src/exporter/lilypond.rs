@@ -99,6 +99,7 @@ fn collect_cent_alterations(event: &MusicalEvent, alterations: &mut BTreeSet<i16
 
 struct NotationMeter {
     repeat_bars: BTreeMap<Fraction, (bool, Option<u8>)>,
+    voltas: BTreeMap<Fraction, Vec<&'static str>>,
     changes: MeterMap,
     pickup: Option<Fraction>,
 }
@@ -460,14 +461,25 @@ impl LilyPondExporter {
             .total_duration()
             .checked(Span::single(Position::start()))?;
         let mut repeat_bars = BTreeMap::<_, (bool, Option<u8>)>::new();
-        for (range, plays) in
-            crate::core::context::repeat_ranges(&context, length, &meters, pickup)?
-        {
+        let repeats = crate::core::context::repeat_ranges(&context, length, &meters, pickup)?;
+        let endings =
+            crate::core::context::volta_ranges(&context, &repeats, length, &meters, pickup)?;
+        let mut voltas = BTreeMap::<_, Vec<_>>::new();
+        for (middle, (start, end)) in endings {
+            voltas.entry(start).or_default().push(r#"(volta "1.")"#);
+            voltas
+                .entry(middle)
+                .or_default()
+                .extend([r"(volta #f)", r#"(volta "2.")"#]);
+            voltas.entry(end).or_default().push(r"(volta #f)");
+        }
+        for (range, plays) in repeats {
             repeat_bars.entry(range.start).or_default().0 = true;
             repeat_bars.entry(range.end).or_default().1 = Some(plays);
         }
         let meters = NotationMeter {
             repeat_bars,
+            voltas,
 
             changes: meters,
             pickup,
@@ -693,6 +705,12 @@ impl LilyPondExporter {
         });
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
         if emit_meter.is_some() {
+            for (&at, marks) in &meters.voltas {
+                commands.entry(at).or_default().push(format!(
+                    r"\set Score.repeatCommands = #'({})",
+                    marks.join(" ")
+                ));
+            }
             for (&at, &(opens, closes)) in &meters.repeat_bars {
                 let bar = match (opens, closes) {
                     (true, Some(_)) => ":|.|:",
@@ -1433,6 +1451,8 @@ impl LilyPondExporter {
                     Attribute::Fermata => "\\fermata",
                     Attribute::SlurStart => "(",
                     Attribute::SlurEnd => ")",
+                    Attribute::Pizzicato => r#"^\markup \italic "pizz.""#,
+                    Attribute::Arco => r#"^\markup \italic "arco""#,
                     Attribute::Grace { .. } => return None,
                 })
             })

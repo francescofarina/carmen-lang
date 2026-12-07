@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0](https://github.com/francescofarina/carmen-lang/compare/v0.12.0...v0.13.0) - 2026-12-07
+
+### Added
+
+- Preview and apply phrase functions to written bars in the CLI, Studio, VS Code, and Neovim.
+- Inspect and edit a score's source-backed composition graph in Studio.
+- Solve rhythms with attacks, rests, and holds. Fit measured partial tracks to an ensemble, and voice chords in cents.
+- Carry first and second endings and bowed or plucked indications through MusicXML. Shape held notes in the built-in synthesizer.
+
 ## [0.12.0](https://github.com/francescofarina/carmen-lang/compare/v0.11.0...v0.12.0) - 2026-12-06
 
 ### Added

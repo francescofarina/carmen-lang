@@ -41,6 +41,8 @@ pub struct PerformanceNote {
     pub pitch: Pitch,
     pub midi: u8,
     pub velocity: u8,
+    pub pizzicato: bool,
+    pub(crate) expression: Vec<(Fraction, f64)>,
     pub source: Option<Box<NoteSource>>,
 }
 
@@ -55,6 +57,7 @@ pub struct PerformanceMovement {
     pub(crate) meter: MeterMap,
     pub pickup: Option<Fraction>,
     repeats: Vec<(Range<Fraction>, u8)>,
+    voltas: BTreeMap<Fraction, (Fraction, Fraction)>,
 }
 
 impl PerformanceMovement {
@@ -145,6 +148,11 @@ impl Performance {
                 let end = (movement.range.start + repeat.end).checked(span())?;
                 segments.push(start..end);
                 start = (movement.range.start + repeat.start).checked(span())?;
+                if let Some(&(first_ending, _)) = movement.voltas.get(&repeat.end) {
+                    let skip = (movement.range.start + first_ending).checked(span())?;
+                    segments.push(start..skip);
+                    start = end;
+                }
                 for _ in 2..*plays {
                     segments.push(start..end);
                 }
@@ -201,6 +209,9 @@ impl Performance {
                         note.sounding_end = (at
                             + (note.sounding_end.min(segment.end) - segment.start))
                             .checked(span())?;
+                        if !note.expression.is_empty() {
+                            note.expression = expression_slice(&note.expression, &segment, at)?;
+                        }
                         target.notes.push(note);
                     }
                     let split = source
@@ -355,7 +366,10 @@ impl Performance {
                     &mut track.notes,
                     &part.events,
                     start,
-                    &mut Dynamic::Mp,
+                    &mut VoiceStyle {
+                        dynamic: Dynamic::Mp,
+                        pizzicato: false,
+                    },
                     transposition,
                     Attack::default(),
                 )?;
@@ -375,7 +389,10 @@ impl Performance {
                             &mut track.notes,
                             &voice.events,
                             start,
-                            &mut Dynamic::Mp,
+                            &mut VoiceStyle {
+                                dynamic: Dynamic::Mp,
+                                pizzicato: false,
+                            },
                             transposition,
                             Attack::default(),
                         )?;
@@ -417,6 +434,8 @@ impl Performance {
             }
             let pickup = crate::core::context::timeline_pickup(timeline, &ctx, &meters)?;
             let repeats = crate::core::context::repeat_ranges(&ctx, duration, &meters, pickup)?;
+            let voltas =
+                crate::core::context::volta_ranges(&ctx, &repeats, duration, &meters, pickup)?;
             movements.push(PerformanceMovement {
                 name,
                 range: offset..output.length,
@@ -425,6 +444,7 @@ impl Performance {
                 cue,
                 pickup,
                 repeats,
+                voltas,
                 meter: meters,
             });
         }
@@ -468,25 +488,68 @@ fn repeat_controller_default(controller: u8) -> Option<u8> {
     }
 }
 
+fn expression_slice(
+    expression: &[(Fraction, f64)],
+    segment: &Range<Fraction>,
+    at: Fraction,
+) -> Result<Vec<(Fraction, f64)>> {
+    let mut points = vec![(at, expression_at(expression, segment.start))];
+    for &(position, gain) in expression {
+        if segment.contains(&position) {
+            points.push(((at + (position - segment.start)).checked(span())?, gain));
+        }
+    }
+    points.push((
+        (at + (segment.end - segment.start)).checked(span())?,
+        expression_at(expression, segment.end),
+    ));
+    Ok(points)
+}
+
+fn expression_at(points: &[(Fraction, f64)], at: Fraction) -> f64 {
+    let later = points.partition_point(|(position, _)| *position <= at);
+    match (
+        later.checked_sub(1).and_then(|index| points.get(index)),
+        points.get(later),
+    ) {
+        (Some(&(start, from)), Some(&(end, to))) => {
+            from + (to - from) * ((at - start).to_f64() / (end - start).to_f64())
+        }
+        (Some(&(_, value)), None) | (None, Some(&(_, value))) => value,
+        (None, None) => 1.0,
+    }
+}
+
 fn apply_hairpins(
     notes: &mut [PerformanceNote],
     offset: Fraction,
     hairpins: &[(Range<Fraction>, bool)],
 ) {
     for note in notes {
-        let at = note.start - offset;
-        let next = hairpins.partition_point(|(range, _)| range.end <= at);
-        if let Some((range, crescendo)) =
-            hairpins.get(next).filter(|(range, _)| range.contains(&at))
+        let start = note.start - offset;
+        let end = note.sounding_end - offset;
+        let next = hairpins.partition_point(|(range, _)| range.end <= start);
+        let base = f64::from(note.velocity);
+        let mut level = base;
+        for (range, crescendo) in hairpins[next..]
+            .iter()
+            .take_while(|(range, _)| range.start < end)
         {
-            let phase = (at - range.start).to_f64() / (range.end - range.start).to_f64();
-            let base = f64::from(note.velocity);
-            let target = if *crescendo {
-                (base + 24.0).min(127.0)
-            } else {
-                (base - 24.0).max(1.0)
+            let shift = if *crescendo { 24.0 } else { -24.0 };
+            let target = (level + shift).clamp(1.0, 127.0);
+            let from = range.start.max(start);
+            let to = range.end.min(end);
+            let at = |time: Fraction| {
+                let phase = (time - range.start).to_f64() / (range.end - range.start).to_f64();
+                level + (target - level) * phase
             };
-            note.velocity = (base + (target - base) * phase).round() as u8;
+            if from == start {
+                note.velocity = at(from).round() as u8;
+            }
+            let velocity = f64::from(note.velocity);
+            note.expression.push((offset + from, at(from) / velocity));
+            note.expression.push((offset + to, at(to) / velocity));
+            level = target;
         }
     }
 }
@@ -498,11 +561,16 @@ struct Attack {
     accent: bool,
 }
 
+struct VoiceStyle {
+    dynamic: Dynamic,
+    pizzicato: bool,
+}
+
 fn append_notes(
     notes: &mut Vec<PerformanceNote>,
     events: &[MusicalEvent],
     offset: Fraction,
-    dynamic: &mut Dynamic,
+    style: &mut VoiceStyle,
     transposition: i32,
     first_attack: Attack,
 ) -> Result<()> {
@@ -513,9 +581,17 @@ fn append_notes(
             accent: inherited.accent || event.attributes.contains(&Attribute::Accent),
         };
         if let Some(marking) = event.dynamic {
-            *dynamic = marking;
+            style.dynamic = marking;
+        }
+        for attr in &event.attributes {
+            match attr {
+                Attribute::Pizzicato => style.pizzicato = true,
+                Attribute::Arco => style.pizzicato = false,
+                _ => {}
+            }
         }
         let start = (offset + event.offset).checked(span())?;
+
         let end = (start + event.duration.fraction).checked(span())?;
         let mut append =
             |pitch: Pitch, start: Fraction, end: Fraction, ornament: bool| -> Result<()> {
@@ -526,7 +602,7 @@ fn append_notes(
                         pitch.to_note_name()
                     )));
                 }
-                let mut velocity = dynamic.to_velocity().min(127);
+                let mut velocity = style.dynamic.to_velocity().min(127);
                 if velocity > 0 {
                     if attack.accent && !ornament {
                         velocity = (velocity + 12).min(127);
@@ -546,6 +622,8 @@ fn append_notes(
                         pitch,
                         midi: midi as u8,
                         velocity,
+                        pizzicato: style.pizzicato,
+                        expression: Vec::new(),
                         source: event.source.clone(),
                     });
                 }
@@ -584,7 +662,7 @@ fn append_notes(
                 }
             }
             EventContent::Sequence(inner) => {
-                append_notes(notes, inner, start, dynamic, transposition, attack)?
+                append_notes(notes, inner, start, style, transposition, attack)?
             }
             EventContent::Rest => {}
         }

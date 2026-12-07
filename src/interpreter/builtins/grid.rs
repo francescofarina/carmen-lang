@@ -14,6 +14,12 @@ const MAX_HISTORIES: usize = 2_048;
 
 pub(super) fn register(registry: &mut BuiltinRegistry) {
     registry.insert(
+    "solve_rhythm",
+    "grid, rules, beats_per_bar, steps_per_beat, first_bar=1, prefer=[], alternative=1, across=[], prefer_across=[]",
+    "Rank rhythms of attacks, holds and rests. Report impossible rules at their written bar and beat.",
+    Implementation::Contextual(solve_rhythm),
+);
+    registry.insert(
         "solve_grid",
         "grid, rules, prefer=[], alternative=1, across=[], prefer_across=[]",
         "Solve a grid with composer-defined rules and rank the alternatives by preference cost.",
@@ -346,9 +352,96 @@ fn solve(
     solve_steps(engine, args, kwargs, None, span)
 }
 
+fn solve_rhythm(
+    engine: &mut Interpreter,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+    span: Span,
+) -> Result<Value> {
+    let [grid @ Value::List(rows), rules @ Value::List(_), Value::Number(beats), Value::Number(subdivisions)] =
+        args
+    else {
+        return Err(invalid(
+            "Use solve_rhythm(grid, rules, beats_per_bar, steps_per_beat)",
+            span,
+        ));
+    };
+    let beats = integer(*beats, "Beats per bar", span)?;
+    let subdivisions = integer(*subdivisions, "Steps per beat", span)?;
+    if !(1..=32).contains(&beats)
+        || !(1..=64).contains(&subdivisions)
+        || !(1..=256).contains(&rows.len())
+    {
+        return Err(invalid(
+            "Use 1 to 32 beats, 1 to 64 subdivisions and at most 256 steps",
+            span,
+        ));
+    }
+    let mut first = None;
+    let mut options = Vec::new();
+    let state = |cell: &Value| matches!(cell, Value::Number(0.0 | 1.0 | 2.0));
+    for row in rows {
+        if !matches!(row, Value::List(cells) if cells.iter().all(|cell| match cell {
+            Value::List(choices) => !choices.is_empty() && choices.iter().all(state),
+            fixed => state(fixed),
+        })) {
+            return Err(invalid(
+                "Rhythm cells contain 0 (rest), 1 (attack), 2 (hold), or a list of those options",
+                span,
+            ));
+        }
+    }
+    for (name, value) in kwargs {
+        if name == "first_bar" {
+            if first.is_some() {
+                return Err(invalid("Supply first_bar once", span));
+            }
+            let Value::Number(value) = value else {
+                return Err(invalid("Use a positive first bar", span));
+            };
+            let number = integer(*value, "First bar", span)?;
+            if !(1..=10000).contains(&number) {
+                return Err(invalid("Use a first bar from 1 to 10,000", span));
+            }
+            first = Some(number);
+        } else {
+            options.push((name.clone(), value.clone()));
+        }
+    }
+    let per_bar = beats * subdivisions;
+    let steps: Vec<_> = (0..rows.len() as i32)
+        .map(|index| {
+            let bar = first.unwrap_or(1) + index / per_bar;
+            let step = index % per_bar;
+            let beat = crate::common::fraction::Fraction::new(
+                (subdivisions + step) as u32,
+                subdivisions as u32,
+            );
+            let label = if beat.denominator == 1 {
+                beat.numerator.to_string()
+            } else {
+                beat.to_string()
+            };
+            PassageStep {
+                location: format!("Bar {bar}, beat {label}"),
+                held: Vec::new(),
+                rhythmic: true,
+            }
+        })
+        .collect();
+    solve_steps(
+        engine,
+        &[grid.clone(), rules.clone()],
+        &options,
+        Some(&steps),
+        span,
+    )
+}
+
 pub(super) struct PassageStep {
     pub(super) location: String,
     pub(super) held: Vec<usize>,
+    pub(super) rhythmic: bool,
 }
 
 pub(super) fn solve_steps(
@@ -408,6 +501,7 @@ pub(super) fn solve_steps(
         let previous = rows.last().expect("sentinel or previous step");
         let mut candidates: Vec<Node<GridState>> = Vec::new();
         let mut rejected = vec![false; rules.len()];
+        let mut blocked_holds = false;
         let here = across.get(index).map_or(&[][..], Vec::as_slice);
         let penalties = prefer_across.get(index).map_or(&[][..], Vec::as_slice);
         let mut blocked = vec![false; here.len()];
@@ -422,6 +516,15 @@ pub(super) fn solve_steps(
                     let (Value::List(before), Value::List(current)) = (before, value) else {
                         unreachable!("grid candidates are rows");
                     };
+                    if position.rhythmic
+                        && current.iter().enumerate().any(|(lane, state)| {
+                            *state == Value::Number(2.0)
+                                && !matches!(before.get(lane), Some(Value::Number(1.0 | 2.0)))
+                        })
+                    {
+                        blocked_holds = true;
+                        continue;
+                    }
                     if position
                         .held
                         .iter()
@@ -530,8 +633,10 @@ pub(super) fn solve_steps(
                             )
                         },
                     ))
+                    .chain(blocked_holds.then(|| "hold after silence".to_owned()))
                     .collect::<Vec<_>>()
                     .join(", ");
+
             return Err(invalid(
                 format!(
                     "{}: no reachable candidate passes the rules. Rejected by {failed}",

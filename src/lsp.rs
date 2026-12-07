@@ -31,7 +31,7 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         "textDocumentSync": {"openClose": true, "change": 1},
         "completionProvider": {},
         "hoverProvider": true,
-        "executeCommandProvider": {"commands": ["carmen.evaluate", "carmen.audition"]},
+        "executeCommandProvider": {"commands": ["carmen.evaluate", "carmen.audition", "carmen.tryPassage"]},
         "semanticTokensProvider": {
             "legend": {"tokenTypes": TOKEN_TYPES, "tokenModifiers": []},
             "full": true
@@ -117,21 +117,29 @@ fn answer(request: Request, docs: &Documents) -> Response {
     let method = request.method.as_str();
     if method == "workspace/executeCommand" {
         let command = request.params["command"].as_str().unwrap_or("");
-        if !matches!(command, "carmen.evaluate" | "carmen.audition") {
+        if !matches!(
+            command,
+            "carmen.evaluate" | "carmen.audition" | "carmen.tryPassage"
+        ) {
             return Response::new_err(
                 request.id,
                 ErrorCode::MethodNotFound as i32,
                 "Unknown Carmen editor command".into(),
             );
         }
-        let result = experiment(&request.params["arguments"], docs).and_then(|value| {
-            if command == "carmen.audition" {
-                crate::audition::render(&value)
-                    .map(|preview| json!({"wav": preview.wav, "truncated": preview.truncated}))
-            } else {
-                Ok(json!(value.to_string()))
-            }
-        });
+        let arguments = &request.params["arguments"];
+        let result = if command == "carmen.tryPassage" {
+            passage_trial(arguments, docs)
+        } else {
+            experiment(arguments, docs).and_then(|value| {
+                if command == "carmen.audition" {
+                    crate::audition::render(&value)
+                        .map(|preview| json!({"wav": preview.wav, "truncated": preview.truncated}))
+                } else {
+                    Ok(json!(value.to_string()))
+                }
+            })
+        };
         return match result {
             Ok(result) => Response::new_ok(request.id, result),
             Err(error) => Response::new_err(request.id, ErrorCode::RequestFailed as i32, error),
@@ -185,6 +193,54 @@ fn answer(request: Request, docs: &Documents) -> Response {
         }
     });
     Response::new_ok(request.id, result)
+}
+
+fn passage_trial(arguments: &Value, docs: &Documents) -> Result<Value, String> {
+    let uri = arguments[0].as_str().ok_or("Choose an entry document")?;
+    let document = docs
+        .get(uri)
+        .ok_or("Open the score entry before trying a passage")?;
+    let input = &arguments[1];
+    let number = |name: &str| {
+        input[name]
+            .as_u64()
+            .and_then(|number| usize::try_from(number).ok())
+            .ok_or_else(|| format!("Supply a positive {name} number"))
+    };
+    let movement = number("movement")?;
+    let first = number("first")?;
+    let last = number("last")?;
+    let voice = input["voice"].as_str().ok_or("Choose a player")?;
+    let expression = input["expression"]
+        .as_str()
+        .ok_or("Enter a phrase expression")?;
+    let source = crate::editor::passage_trial_source(
+        &document.text,
+        voice,
+        movement,
+        first,
+        last,
+        expression,
+    )
+    .map_err(|error| error.to_string())?;
+    let drafts = project_drafts(docs);
+    let audition = |entry: &str| {
+        let expanded = if let Some(path) = &document.path {
+            ProjectSource::expand_with_drafts(path, entry.into(), &drafts)
+                .map_err(|error| error.to_string())?
+                .source
+        } else {
+            entry.into()
+        };
+        let value = crate::run(&expanded).map_err(|error| error.to_string())?;
+        crate::audition::render_bars(&value, Some((movement, first, last)))
+    };
+    let before = audition(&document.text)?;
+    let after = audition(&source)?;
+    Ok(
+        json!({"source": source, "before": before.wav, "after": after.wav,
+        "truncated": before.truncated || after.truncated, "version": document.version}),
+    )
 }
 
 fn experiment(arguments: &Value, docs: &Documents) -> Result<crate::Value, String> {

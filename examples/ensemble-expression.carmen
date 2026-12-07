@@ -1,0 +1,19 @@
+// The first play ends with pizzicato. The second skips to the bowed ending.
+score "Two Endings" {
+    @time_signature 4/4;
+    @tempo 96;
+    timeline {
+        @repeat (0, 2, 2);
+        @volta (1, 2, 3);
+        part "Cello" {
+            @clef "bass";
+
+            @midi_program 43;
+            @hairpin (0, 1, "crescendo");
+            1/1 c3 p arco;
+            1/4 g3 pizzicato;
+            1/4 [a3, b3, e3];
+            1/1 f3 mf arco;
+        };
+    };
+};

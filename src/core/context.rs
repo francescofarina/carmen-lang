@@ -440,3 +440,53 @@ pub(crate) fn repeat_ranges(
     }
     Ok(result)
 }
+
+/// Paired alternate endings with their shared barline as the key.
+pub(crate) fn volta_ranges(
+    context: &[ContextChange],
+    repeats: &[(Range<Fraction>, u8)],
+    length: Fraction,
+    meter: &MeterMap,
+    pickup: Option<Fraction>,
+) -> Result<BTreeMap<Fraction, (Fraction, Fraction)>> {
+    let span = Span::single(Position::start());
+    let mut result = BTreeMap::new();
+    for change in context {
+        if let MetadataValue::Volta(start, middle, end) = change.value {
+            let at = |position: Fraction| (change.time_offset + position).checked(span);
+            let (start, middle, end) = (at(start)?, at(middle)?, at(end)?);
+            if result
+                .insert(middle, (start, end))
+                .is_some_and(|earlier| earlier != (start, end))
+            {
+                return Err(crate::performance::invalid(
+                    "Alternate endings at the same barline disagree",
+                ));
+            }
+        }
+    }
+    if result.is_empty() {
+        return Ok(result);
+    }
+    let bars = measures(
+        length,
+        meter,
+        pickup,
+        "Alternate endings are limited to 10,000 bars",
+    )?;
+    for (&middle, &(start, end)) in &result {
+        if !repeats.iter().any(|(range, plays)| {
+            range.start < start && start < middle && range.end == middle && *plays == 2
+        }) || start >= middle
+            || middle >= end
+            || bars.binary_search_by_key(&start, |bar| bar.start).is_err()
+            || bars.binary_search_by_key(&end, |bar| bar.end).is_err()
+            || repeats
+                .iter()
+                .any(|(range, _)| middle <= range.start && range.start < end)
+        {
+            return Err(crate::performance::invalid("Alternate endings must follow a two-pass repeat, align with bars, and finish before the next repeat"));
+        }
+    }
+    Ok(result)
+}

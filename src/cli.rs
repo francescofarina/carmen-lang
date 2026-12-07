@@ -78,6 +78,47 @@ fn run_cli_app() -> Result<(), ErrorSource> {
     }
 
     if let [_, flag, rest @ ..] = args.as_slice() {
+        if flag == "--graph" {
+            let [file] = rest else {
+                return Err(ErrorSource::Cli("Usage: --graph <entry.carmen>".into()));
+            };
+            let text = std::fs::read_to_string(file)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let graph = crate::editor::source_graph(&text)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            println!("{graph}");
+            return Ok(());
+        }
+        if flag == "--trial-source" {
+            let [file, voice, movement, first, last, expression] = rest else {
+                return Err(ErrorSource::Cli("Usage: --trial-source <entry.carmen> <player> <movement> <first-bar> <last-bar> <phrase-expression>".into()));
+            };
+            let integer = |number: &str| {
+                number
+                    .parse::<usize>()
+                    .map_err(|_| ErrorSource::Cli("Use positive movement and bar numbers".into()))
+            };
+            let text = std::fs::read_to_string(file)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let candidate = crate::editor::passage_trial_source(
+                &text,
+                voice,
+                integer(movement)?,
+                integer(first)?,
+                integer(last)?,
+                expression,
+            )
+            .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let project = ProjectSource::expand(std::path::Path::new(file), candidate.clone())
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let value =
+                run(&project.source).map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            if !matches!(value, Value::Score(_)) {
+                return Err(ErrorSource::Cli("The trial needs a score".into()));
+            }
+            print!("{candidate}");
+            return Ok(());
+        }
         if flag == "--eval" {
             let [file, expression] = rest else {
                 return Err(ErrorSource::Cli(
@@ -310,6 +351,8 @@ fn print_usage(program_name: &str) {
     eprintln!("Options:");
     eprintln!("  -h, --help                  Show this help");
     eprintln!("  -V, --version               Show the Carmen version");
+    eprintln!("  --graph <file>              Print the editable source graph as JSON");
+    eprintln!("  --trial-source <entry> <player> <movement> <first> <last> <expression>  Preview an edited score source");
     eprintln!("  --lsp                       Run the Carmen language server on stdio");
     eprintln!("  --import-scala <scale.scl>  Convert a Scala scale to includable Carmen source");
     eprintln!("  --mcp                       Run the Carmen MCP server on stdio");
