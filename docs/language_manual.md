@@ -1070,6 +1070,10 @@ In [Suspension Study](../examples/suspension-study.carmen), the alto
 holds C4 as the bass moves from F to G and then resolves to B3. Lock the
 bass and soprano and compare three realizations of the inner voices.
 
+![Four staves of the Suspension Study. The clarinet ties C across a barline while the viola enters after a rest.](figures/suspension-score.webp)
+
+*The written reading. Follow the clarinet tie as the lower parts move underneath it.*
+
 ```sh
 carmen --try solve_passage > Suspension.carmen
 carmen --eval Suspension.carmen 'positions;'
@@ -1164,6 +1168,10 @@ let tuned = (tune(c4, 50), edo(c4, 6, 19), tune(g4, -14));
 ```
 
 Use `edo(root, step, 48)` or a multiple of 25 cents with `tune` to write eighth tones. LilyPond engraves 25-cent steps through double flats and double sharps. The eighth-tone accidental shows the nearest semitone sign with its signed cent adjustment. For example, `tune(d4, 75)` prints D-sharp with `−25¢`. Quarter-tone accidentals use their usual signs. Run `carmen --try eighth-tones` or choose **Between Semitones** in Studio’s **Function Lab** to hear and print a flute and viola study. [Study source](../examples/eighth-tones.carmen)
+
+![Flute and viola notation with plus and minus 25-cent labels printed next to the affected accidentals.](figures/eighth-tone-score.webp)
+
+*Between Semitones. The signed labels show how far each pitch lies from its written accidental.*
 
 LilyPond engraves other cent offsets beside the nearest semitone accidental. MusicXML carries the offsets as decimal alterations, and the receiving editor determines their display. For independent bends, use `carmen --export midi` or Studio’s MIDI export. Carmen allocates separate pitch-bend channels for distinct offsets within a part and reports when the MIDI channel budget is insufficient. LilyPond shares a pitch bend across notes on the same channel, so Carmen’s `.ly` files with signed cent labels generate engraving output only. Twelve-tone pitch-class analysis and the two-voice counterpoint solver use the twelve-tone grid.
 
@@ -1477,6 +1485,10 @@ for adjacent first and second endings. Set a two-pass `@repeat` that ends
 where the second ending begins. On the last pass, Carmen plays the shared
 material, skips the first ending, and plays the second. Apply both
 declarations at the start of the timeline or movement.
+
+![Cello staff with a crescendo on the opening C, a pizzicato first ending, and a bowed second ending.](figures/alternate-endings-score.webp)
+
+*Two Endings. On the repeat, the opening bar leads directly to the ending marked 2.*
 
 Mark a note or chord with `pizzicato` to switch the written voice to
 plucked strings and `arco` to return to the bowed sound. These marks

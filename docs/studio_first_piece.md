@@ -95,6 +95,10 @@ The bundled **Countercurrent Comparison** is another study based on the
 duet. It changes only bars 5–6, while this walkthrough changes all four
 uses of the shared answer. [Saved takes and comparisons](studio_guide.md#saved-takes-and-comparisons)
 
+![Studio piano roll with a cyan flute line above the cello's even blue quarter notes in bars 5 and 6.](figures/countercurrent-piano-roll.webp)
+
+*The bundled two-bar comparison. The flute's note lengths change over the cello's steady pulse.*
+
 ## Deliver the duet
 
 1. Select the take you want to deliver. Use **Clear Range** in the transport,
@@ -105,6 +109,10 @@ uses of the shared answer. [Saved takes and comparisons](studio_guide.md#saved-t
 3. Choose **Export → WAV · Current Audition…**. Listen for both players
    and all three sections. Check that the PDFs show the player names,
    rehearsal marks and the final thin–thick barline.
+
+![Countercurrent flute part marked Opening, Answer and Return, with a final thin–thick double barline.](figures/countercurrent-flute-part.webp)
+
+*The flute part has the same rehearsal labels as the source and ends with a final barline.*
 
 For a package of printed parts, editable notation, MIDI, reference audio
 and aligned stems, use **Export → Deliver Movement…**.

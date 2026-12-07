@@ -130,6 +130,10 @@ Switch to **Beat Wheel** in Rhythm Alignment to read one beat clockwise from the
 
 Open **Analysis → Pitch Tuning** to see the current piano-roll viewport on a cent scale. Select a part. Each line starts at the written attack, lasts for the written duration, and sits above or below the nearest semitone. A pitch exactly between two semitones appears as −50¢ from the upper key. Use the note picker or click a line to inspect a note, then loop its beat or navigate to its notation and source.
 
+![Pitch Tuning shows the flute's first four offsets at plus 25, minus 25, minus 50 and minus 25 cents.](figures/pitch-tuning.webp)
+
+*The selected C4 sounds 25 cents sharp. Use Loop Beat to hear it against the other parts.*
+
 ### Written changes and source
 
 Use **Analysis → Changed Bars** on an A/B pair to jump to a written pitch, spelling, rhythm, marking, key or clef change. Click an orange tick on the form ruler or a row in the inspector to open the changed bar. For long scores, the inspector groups results by movements with matching unique names. Switch takes to inspect the corresponding bar even after the movement has moved. The movement's parts, voices, bar count and meter grid must match across both takes.
@@ -188,10 +192,14 @@ the attacks, holds and releases that the rules inspect.
 
 Choose **View → Composition Graph…** from the project entry. Open
 Countercurrent to see its theme, answer, pulse, and score. Select
-`answer`, change the transposition in its expression, and choose
+`answer`, change the list of durations in its expression, and choose
 **Apply Edit**. **Evaluate Node** shows just that result. **Run Score**
 auditions the complete graph. Switch between the roll and notation
 when the result is musical.
+
+![The theme node feeds the selected answer node. The inspector shows the answer's rhythm expression and its inputs.](figures/composition-graph.webp)
+
+*Countercurrent in Composition Graph. Select the answer to see where its rhythm is defined.*
 
 Drag a node's output circle onto a later node's input, or choose a
 binding from that input's menu. **Add Node** creates a Carmen binding,
@@ -325,6 +333,10 @@ Open **Analysis → Cue Sheet…** or choose it from the transport’s timecode 
 before the meter change from 120 to 80 and rerun. The score’s cut now
 lands at `01:00:01:12`. The first Save creates a writable copy with
 the reel.
+
+![Cue Sheet shows the camera cut at bar 2, beat 3, with timecode 01:00:01:06.](figures/cue-sheet.webp)
+
+*The Opening cue. Camera cut and lighting change share a timecode, so both marks appear at the same score position.*
 
 On an approved and revised pair, choose **Analysis → Compare Cue Timing…** to see both picture clocks. The comparison matches the cue ID and exact mark label and reports positive or negative frame drift at a shared frame rate. **Export CSV…** attaches that timing comparison to a review.
 
