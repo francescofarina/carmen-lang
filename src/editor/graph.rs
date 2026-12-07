@@ -4,7 +4,8 @@ use crate::ast::{Expression, SpannedExpression, SpannedStatement, Statement};
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use crate::lexer::TokenType;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 
 fn problem(message: &str) -> crate::errors::CarmenError {
     ErrorSource::Argument(message.into()).with_span(Span::single(Position::start()))
@@ -145,6 +146,78 @@ pub fn source_graph(source: &str) -> Result<Value> {
         }
     }
     Ok(Value::Array(nodes))
+}
+
+/// Render the entry's dependency graph as Graphviz DOT.
+pub fn source_graph_dot(source: &str) -> Result<String> {
+    let graph = source_graph(source)?;
+    let nodes = graph.as_array().expect("source graph returns nodes");
+    let mut output =
+        String::from("digraph Carmen {\n  rankdir=LR;\n  node [shape=box, style=rounded];\n");
+    for node in nodes {
+        let kind = node["kind"].as_str().expect("node kind");
+        let title = node["name"].as_str().unwrap_or(kind);
+        let label = if title == kind {
+            kind.to_owned()
+        } else {
+            format!("{title}\n{kind}")
+        };
+        writeln!(output, "  n{} [label={}];", node["id"], json!(label))
+            .expect("writing to a String");
+    }
+    for node in nodes {
+        let inputs = node["inputs"].as_array().expect("node inputs");
+        let origins: BTreeSet<_> = inputs
+            .iter()
+            .map(|input| input["node"].as_u64().expect("node ID"))
+            .collect();
+        for origin in origins {
+            writeln!(output, "  n{origin} -> n{};", node["id"]).expect("writing to a String");
+        }
+    }
+    output.push_str("}\n");
+    Ok(output)
+}
+
+/// Replace the expression of one unambiguous top-level `let` binding.
+pub fn edit_graph_binding(source: &str, name: &str, expression: &str) -> Result<String> {
+    let statements = entry_statements(source)?;
+    let mut declarations = statements
+        .iter()
+        .filter(|statement| name_of(&statement.node) == Some(name));
+    let Some(Statement::VariableDeclaration { value, .. }) =
+        declarations.next().map(|statement| &statement.node)
+    else {
+        return Err(problem("Choose a top-level let binding from the graph"));
+    };
+    if declarations.next().is_some() {
+        return Err(problem(
+            "Choose a binding name declared only once in the entry",
+        ));
+    }
+    let expression = super::experiment_source("", expression)?;
+    let replacement = crate::parse(&expression)?;
+    let [SpannedStatement {
+        node: Statement::Expression(replacement),
+        ..
+    }] = replacement.statements.as_slice()
+    else {
+        return Err(problem("Enter one Carmen expression for the binding"));
+    };
+    let start = byte_offset(source, value.span.start.offset);
+    let end = byte_offset(source, value.span.end.offset);
+    let replacement = &expression[byte_offset(&expression, replacement.span.start.offset)
+        ..byte_offset(&expression, replacement.span.end.offset)];
+    let edited = format!("{}{replacement}{}", &source[..start], &source[end..]);
+    entry_statements(&edited)?;
+    Ok(edited)
+}
+
+fn byte_offset(source: &str, offset: usize) -> usize {
+    source
+        .char_indices()
+        .nth(offset)
+        .map_or(source.len(), |(byte, _)| byte)
 }
 
 fn statement_references<'a>(
@@ -314,14 +387,8 @@ pub fn passage_trial_source(
         .map(|index| format!("carmen_passage_trial_{index}"))
         .find(|name| !source.contains(name) && !expression.contains(name))
         .expect("finite source");
-    let at = |offset| {
-        source
-            .char_indices()
-            .nth(offset)
-            .map_or(source.len(), |(i, _)| i)
-    };
-    let start = at(output.span.start.offset);
-    let end = at(output.span.end.offset);
+    let start = byte_offset(source, output.span.start.offset);
+    let end = byte_offset(source, output.span.end.offset);
     let voice = crate::musicxml_import::quote(voice);
     Ok(format!("{}def {trial_name}(phrase) {{{expression}}};\ntransform_passage({}, {voice}, {first}, {last}, {trial_name}, movement_number={movement}){}",
         &source[..start], &source[start..end], &source[end..]))

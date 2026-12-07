@@ -985,7 +985,13 @@ rhythm_phrase([c4, e4], (for (row in states) { at(row, 0); }), 1/8);
 
 `rhythm_phrase(pitches, states, step)` consumes a pitch or chord at every
 attack, extends the previous note on a hold, and writes silence as a
-rest. The [Rhythm Constraints study](../examples/rhythm-constraints.carmen)
+rest.
+
+![Four eighth-note cells have the states attack, rest, attack, and hold. The written phrase is an eighth-note C4, an eighth rest, and a quarter-note E4.](figures/rhythm-grid.webp)
+
+*The last two cells make one quarter-note E4. Only the attack consumes a pitch.*
+
+The [Rhythm Constraints study](../examples/rhythm-constraints.carmen)
 locks the cello, requires three viola attacks, and fixes the last attack.
 Change `realization` to compare alternatives over the same pulse.
 
@@ -1352,6 +1358,20 @@ UTF-16 offsets with an exclusive end. Connections follow references to
 earlier bindings in the same file. [Composition Graph in Studio](studio_guide.md#composition-graph)
 lets you edit these expressions and audition a node from the same source.
 
+Append `dot` to get a diagram source for Graphviz. Use `--graph-edit` to
+replace the expression of one uniquely named `let` binding. The command
+prints the revised Carmen source, which you can save beside the original
+and compare before adopting the change. Keep the revision in the same
+folder so any relative includes resolve.
+
+```sh
+carmen --graph Countercurrent.carmen dot > Countercurrent.dot
+dot -Tsvg Countercurrent.dot -o Countercurrent.svg
+carmen --graph-edit Countercurrent.carmen answer \
+  'theme |> with_rhythm([3/8, 1/8, 3/8, 1/8])' > Revised.carmen
+carmen --compare-bars Countercurrent.carmen Revised.carmen
+```
+
 ### Analysing a recording
 
 Select a window in a mono or stereo PCM or floating-point WAV. Specify a
@@ -1409,6 +1429,10 @@ carmen --spectrum-sequence metal-strike.wav 0 0.1 0.1 16 3 data > Partials.carme
 carmen --export midi Trio.carmen Even.mid
 carmen --set staggered=1 --export midi Trio.carmen Staggered.mid
 ```
+
+![Measured peak levels at 16 window starts. The 236 Hz cello track falls from about −9 to −24 dBFS, the 583 Hz clarinet track from −14 to −39, and the 863 Hz flute track from −17 to −54.](figures/partial-decays.webp)
+
+*Each dot marks a measured window. The trio assigns the fastest-decaying partial to the flute, so its derived phrase falls in level fastest.*
 
 ### Fit a spectrum to an ensemble
 

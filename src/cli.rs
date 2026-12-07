@@ -79,14 +79,39 @@ fn run_cli_app() -> Result<(), ErrorSource> {
 
     if let [_, flag, rest @ ..] = args.as_slice() {
         if flag == "--graph" {
-            let [file] = rest else {
-                return Err(ErrorSource::Cli("Usage: --graph <entry.carmen>".into()));
+            let (file, dot) = match rest {
+                [file] => (file, false),
+                [file, format] if format == "dot" => (file, true),
+                _ => {
+                    return Err(ErrorSource::Cli(
+                        "Usage: --graph <entry.carmen> [dot]".into(),
+                    ))
+                }
             };
             let text = std::fs::read_to_string(file)
                 .map_err(|error| ErrorSource::Cli(error.to_string()))?;
-            let graph = crate::editor::source_graph(&text)
+            if dot {
+                let graph = crate::editor::source_graph_dot(&text)
+                    .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+                print!("{graph}");
+            } else {
+                let graph = crate::editor::source_graph(&text)
+                    .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+                println!("{graph}");
+            }
+            return Ok(());
+        }
+        if flag == "--graph-edit" {
+            let [file, binding, expression] = rest else {
+                return Err(ErrorSource::Cli(
+                    "Usage: --graph-edit <entry.carmen> <binding> <expression>".into(),
+                ));
+            };
+            let source = std::fs::read_to_string(file)
                 .map_err(|error| ErrorSource::Cli(error.to_string()))?;
-            println!("{graph}");
+            let revised = crate::editor::edit_graph_binding(&source, binding, expression)
+                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            print!("{revised}");
             return Ok(());
         }
         if flag == "--trial-source" {
@@ -351,7 +376,10 @@ fn print_usage(program_name: &str) {
     eprintln!("Options:");
     eprintln!("  -h, --help                  Show this help");
     eprintln!("  -V, --version               Show the Carmen version");
-    eprintln!("  --graph <file>              Print the editable source graph as JSON");
+    eprintln!("  --graph <file> [dot]        Print the source graph as JSON or Graphviz DOT");
+    eprintln!(
+        "  --graph-edit <file> <binding> <expression>  Print source with one graph binding revised"
+    );
     eprintln!("  --trial-source <entry> <player> <movement> <first> <last> <expression>  Preview an edited score source");
     eprintln!("  --lsp                       Run the Carmen language server on stdio");
     eprintln!("  --import-scala <scale.scl>  Convert a Scala scale to includable Carmen source");

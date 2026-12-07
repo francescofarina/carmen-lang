@@ -190,12 +190,13 @@ the attacks, holds and releases that the rules inspect.
 
 ### Composition Graph
 
-Choose **View → Composition Graph…** from the project entry. Open
+Choose **View → Composition Graph…** to work on the project entry. Studio
+switches the source editor to the entry if you were editing an included file. Open
 Countercurrent to see its theme, answer, pulse, and score. Select
 `answer`, change the list of durations in its expression, and choose
-**Apply Edit**. **Evaluate Node** shows just that result. **Run Score**
-auditions the complete graph. Switch between the roll and notation
-when the result is musical.
+**Apply Edit**. **Evaluate Node** previews the selected node in the graph.
+**Run Score** evaluates the complete graph and updates the workspace's
+score. Use **Play** or **Show Notation** in the graph to check the result.
 
 ![The theme node feeds the selected answer node. The inspector shows the answer's rhythm expression and its inputs.](figures/composition-graph.webp)
 
