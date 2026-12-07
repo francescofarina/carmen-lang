@@ -1,7 +1,7 @@
 //! Source assistance shared by Studio and the language server.
 
 mod graph;
-pub use graph::{passage_trial_source, source_graph};
+pub use graph::{edit_graph_binding, passage_trial_source, source_graph, source_graph_dot};
 
 use crate::interpreter::builtins::{function_help, search_functions, FunctionHelp};
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind, TokenType};

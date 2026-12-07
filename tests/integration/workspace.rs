@@ -2048,6 +2048,50 @@ fn graph_preserves_unicode_ranges_dependencies_and_local_names() {
 }
 
 #[test]
+fn graph_cli_can_render_and_revise_an_entry() {
+    use std::process::Command;
+
+    let entry = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/countercurrent.carmen"
+    );
+    let cli = env!("CARGO_BIN_EXE_carmen");
+    let dot = Command::new(cli)
+        .args(["--graph", entry, "dot"])
+        .output()
+        .unwrap();
+    assert!(dot.status.success());
+    let dot = String::from_utf8(dot.stdout).unwrap();
+    assert!(dot.starts_with("digraph Carmen {\n"));
+    for edge in ["n0 -> n1;", "n1 -> n3;", "n2 -> n3;"] {
+        assert_eq!(dot.matches(edge).count(), 1, "{dot}");
+    }
+    let revised = Command::new(cli)
+        .args([
+            "--graph-edit",
+            entry,
+            "answer",
+            "theme |> with_rhythm([3/8, 1/8, 3/8, 1/8]);",
+        ])
+        .output()
+        .unwrap();
+    assert!(revised.status.success());
+    let original = std::fs::read_to_string(entry).unwrap();
+    assert_eq!(
+        String::from_utf8(revised.stdout).unwrap(),
+        original.replacen("[1/8, 3/8, 1/8, 3/8]", "[3/8, 1/8, 3/8, 1/8]", 1)
+    );
+    let edit = carmen_lang::editor::edit_graph_binding;
+    let unicode = "include \"🎼.carmen\";\n// 🎹\nlet theme = 1/4 c4;\ntheme;\n";
+    assert_eq!(
+        edit(unicode, "theme", "1/8 e4").unwrap(),
+        unicode.replace("1/4 c4", "1/8 e4")
+    );
+    assert!(edit(unicode, "theme", "1/4 c4; 1/4 d4;").is_err());
+    assert!(edit("let theme = 1; let theme = 2;", "theme", "3").is_err());
+}
+
+#[test]
 fn source_trial_changes_only_the_selected_bars_and_voice() {
     let original = include_str!("../../examples/countercurrent.carmen");
     let source = carmen_lang::editor::passage_trial_source(

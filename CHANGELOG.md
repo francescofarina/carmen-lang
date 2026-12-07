@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.0](https://github.com/francescofarina/carmen-lang/compare/v0.13.1...v0.14.0) - 2026-12-07
+
+### Added
+
+- Export the composition graph as Graphviz DOT and revise the expression of a named graph binding from the CLI.
+- Illustrate held notes in a rhythm grid and the measured partials in the Resonant Trio.
+
 ## [0.13.1](https://github.com/francescofarina/carmen-lang/compare/v0.13.0...v0.13.1) - 2026-12-07
 
 ### Added
