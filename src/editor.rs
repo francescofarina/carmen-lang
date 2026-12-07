@@ -1,5 +1,8 @@
 //! Source assistance shared by Studio and the language server.
 
+mod graph;
+pub use graph::{passage_trial_source, source_graph};
+
 use crate::interpreter::builtins::{function_help, search_functions, FunctionHelp};
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind, TokenType};
 use std::ops::Range;

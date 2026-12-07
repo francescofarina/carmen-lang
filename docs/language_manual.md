@@ -819,7 +819,7 @@ let phrase = [1/8 c4 p slur_start, 1/8 ~, 1/4 (db4, f4) mf slur_end, 1/2 g4];
 let detached = phrase |> with_articulations(["staccato", ["accent", "tenuto"], []]);
 ```
 
-- `voice_lead(from, target, low, high)` finds a voicing inside the inclusive register that moves the least in total semitones. Both chords must have the same size, from two to eight pitches. Source voices are ordered by sounding pitch. The target contributes its pitch classes, including doublings and written accidentals. The result avoids crossings and unisons, and ties resolve deterministically. It reports an error if the register cannot fit every target pitch. This is a voicing operation. Rules such as avoiding parallel fifths belong in the composer's choice of progression.
+- `voice_lead(from, target, low, high)` finds a voicing inside the inclusive register that moves the least in total sounding cents. Both chords must have the same size, from two to eight pitches. Source voices are ordered by sounding pitch. The target contributes its pitch classes, including doublings, written accidentals, and cent offsets. The result avoids crossings and unisons, and ties resolve deterministically. It reports an error if the register cannot fit every target pitch. This is a voicing operation. Rules such as avoiding parallel fifths belong in the composer's choice of progression.
 
 ```carmen
 let opening = (c4, e4, g4);
@@ -968,6 +968,27 @@ let line = solve_grid([[[c4, e4]], [d4], [g4], [e4]], [], across=form);
 
 [Imitation and Return](../examples/imitation-and-return.carmen) uses an eighth-note grid shared by two voices. One voice answers the other a fifth higher after a bar, each voice can attack or rest on its own steps, and the opening pitch returns in the final bar. Use `carmen --try imitation` or open the study in Studio’s **Function Lab**. Change `realization` to hear four admissible combinations of opening pitch and flute upbeat.
 
+### Solve attacks, holds, and rests
+
+`solve_rhythm(grid, rules, beats_per_bar, steps_per_beat, first_bar=1)`
+uses numeric cells for silence (`0`), attack (`1`), and hold (`2`).
+Each column describes one player's choices. Keep a cell fixed to lock an
+entry or cadence, or give it a list of choices. The solver disallows
+holds after silence and reports the bar, beat, and rejected rule when
+it cannot continue. It accepts the same `prefer`, `alternative`, and
+scoped rules as `solve_grid`. Use a separate grid for each meter.
+
+```carmen
+let states = solve_rhythm([[1], [[0, 2]], [1], [2]], [], 2, 2);
+rhythm_phrase([c4, e4], (for (row in states) { at(row, 0); }), 1/8);
+```
+
+`rhythm_phrase(pitches, states, step)` consumes a pitch or chord at every
+attack, extends the previous note on a hold, and writes silence as a
+rest. The [Rhythm Constraints study](../examples/rhythm-constraints.carmen)
+locks the cello, requires three viola attacks, and fixes the last attack.
+Change `realization` to compare alternatives over the same pulse.
+
 ### Apply rules to written parts
 
 Use `score_pitch_grid(score, voices, first_bar, last_bar, movement_number=1)` to read the pitches of voices with shared written attacks. It produces one row per attack and one column per selected voice, in the order you supplied. Select a part by name or player ID. For a part with several voices, use `[player, staff_number, voice_number]`, with a one-based voice number. Bar numbers are inclusive and local to the chosen movement.
@@ -1070,6 +1091,31 @@ solve_passage(reading, voices, 2, 4, domains, [no_suspension]);
 ```
 
 [Listen to the four readings](https://www.carmen-lang.org/examples/suspension-study)
+
+### Transform a voice inside a score
+
+`transform_passage(score, voice, first_bar, last_bar, transform, movement_number=1)`
+passes one written voice's notes, chords, and rests to a function, then
+returns the revised full score. Bar numbers are inclusive and movement-local.
+Use a player name, its ID, or `[player, staff, voice]` to address a voice.
+Keep the result the same total length. Choose selection edges that do
+not cross a note or chord.
+
+From the language repository, preview a change in Countercurrent using
+`phrase` for the selected music. Write the trial beside the original
+when it uses relative includes.
+
+```sh
+carmen --trial-source examples/countercurrent.carmen Flute 1 5 6 \
+  'phrase |> transpose(7)' > examples/Countercurrent-trial.carmen
+carmen --export midi examples/Countercurrent-trial.carmen Trial.mid
+```
+
+The generated source keeps the draft and adds a function and a scoped
+transformation. Open it in Studio or compare it with the original
+using `--compare-bars`. [Try Function in Score](studio_guide.md#try-a-function-in-score)
+does the same in Studio. Editor clients audition both versions in the
+chosen bars and can apply the generated source as an undoable edit.
 
 ### Composition material and analysis
 
@@ -1290,6 +1336,14 @@ in the directory where you started it.
 | `\view name` | Draw a terminal piano roll for a supported musical binding |
 | `\help`, `\clear`, `\quit` | Get help, clear the screen or exit |
 
+### Inspect a composition graph
+
+Run `carmen --graph score.carmen` to print the entry's top-level nodes,
+connections, and editable source ranges as JSON. Ranges use zero-based
+UTF-16 offsets with an exclusive end. Connections follow references to
+earlier bindings in the same file. [Composition Graph in Studio](studio_guide.md#composition-graph)
+lets you edit these expressions and audition a node from the same source.
+
 ### Analysing a recording
 
 Select a window in a mono or stereo PCM or floating-point WAV. Specify a
@@ -1348,6 +1402,37 @@ carmen --export midi Trio.carmen Even.mid
 carmen --set staggered=1 --export midi Trio.carmen Staggered.mid
 ```
 
+### Fit a spectrum to an ensemble
+
+Use `spectral_voice(frames, track, duration, range=(low, high))` to fold
+a partial into a player's register by octaves. With `pitches=[...]`,
+Carmen selects the nearest supplied pitch within that range instead.
+Use an EDO or Scala-derived list for a tuned result. The optional
+`min_db` turns quieter frames into rests.
+
+`arrange_spectrum(score, frames, first_bar, last_bar, assignments,
+movement_number=1)` fits a group of tracks to existing voices over the
+same written bars. An assignment is `[player, track, (low, high)]` or
+`[player, track, (low, high), pitches]`. Give one assignment per player.
+The exact written duration is divided by the number of frames. Other
+players and bars keep their material.
+
+```carmen export
+let reading = score "An orchestration study" {
+    timeline {
+        part "Viola" { 1/1 g4; };
+        part "Cello" { 1/1 c3; };
+    };
+};
+let frames = [[0, [[1, 440, -10]]], [1, [[1, 480, -18]]]];
+arrange_spectrum(reading, frames, 1, 1,
+    [["Viola", 1, (g4, c5), [tune(a4, 17), b4]]]);
+```
+
+Use Function Lab's [Arrange in Project](studio_guide.md#arrange-spectral-tracks)
+to preview measured tracks against the existing ensemble. Keep the
+settings and measured frames in the project to regenerate the score.
+
 ### Grace notes, hairpins, and repeats
 
 `with_grace(note_or_chord, grace, slashed = false)` puts a written grace
@@ -1376,7 +1461,7 @@ bar three times. The grace precedes the C on each pass and the attacks
 grow louder. `@hairpin (start, end, kind)` takes whole-note offsets and
 `"crescendo"` or `"diminuendo"`. Put it in a part to shape every staff
 or in a staff to shape that staff alone. Both offsets are measured from
-the declaration. The ramp changes attack velocity inside the span.
+the declaration. The ramp changes attack velocity inside the span and shapes held notes in the built-in synthesizer.
 Mark the next dynamic explicitly to set the level beyond it.
 
 Put `@repeat (start, end, plays)` in a timeline or movement. Its offsets
@@ -1386,6 +1471,25 @@ Full-file Carmen MIDI and WAV exports play the repeats. Bar navigation,
 Studio auditions, cue sheets, range exports, and Studio movement
 deliveries use the written form.
 LilyPond and MusicXML show the repeat signs.
+
+Use `@volta (first_ending_start, second_ending_start, second_ending_end)`
+for adjacent first and second endings. Set a two-pass `@repeat` that ends
+where the second ending begins. On the last pass, Carmen plays the shared
+material, skips the first ending, and plays the second. Apply both
+declarations at the start of the timeline or movement.
+
+Mark a note or chord with `pizzicato` to switch the written voice to
+plucked strings and `arco` to return to the bowed sound. These marks
+persist until switched. LilyPond and MusicXML carry the indication.
+Studio's built-in renderer changes its instrument at the marked attack.
+Carmen's MIDI output switches to General MIDI pizzicato and restores the
+written program on return. Use separate parts for simultaneous
+independent techniques. SoundFont audition uses the chosen preset.
+
+Open [Two Endings](../examples/ensemble-expression.carmen) for a held
+cello crescendo, a first ending played pizzicato, and a bowed second
+ending. Export its PDF, MusicXML, MIDI and WAV to hear and see the
+difference between the two passes.
 
 ### Importing MusicXML
 
@@ -1402,8 +1506,9 @@ at a unique compatible event onset keep their scope. Unsupported composite or un
 import with the affected part and measure. It joins adjacent tied notes and chords when their written
 pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
 unsupported notation. The importer retains pitched grace notes before a
-note or chord, hairpins, and plain repeat sections. Repeat endings and
-complex jumps are reported for review in the written form. Compare the
+note or chord, hairpins, pizzicato and arco, plain repeats, and paired
+first and second endings. Other repeat patterns and complex jumps are
+reported for review in the written form. Compare the
 import messages and the engraved score against the source before delivery.
 
 ### Importing MIDI

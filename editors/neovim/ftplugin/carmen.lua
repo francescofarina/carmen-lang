@@ -70,3 +70,56 @@ vim.api.nvim_buf_create_user_command(buffer, 'CarmenAudition', function(opts) ev
 
 vim.b[buffer].undo_ftplugin = (vim.b[buffer].undo_ftplugin or '') ..
   ' | delcommand -buffer CarmenEvaluate | delcommand -buffer CarmenAudition'
+
+vim.api.nvim_buf_create_user_command(buffer, 'CarmenTryPassage', function()
+  local client = vim.lsp.get_clients({ bufnr = buffer, name = 'carmen' })[1]
+  if not client then
+    vim.notify('Start the Carmen language server first.', vim.log.levels.ERROR)
+    return
+  end
+  local original = vim.api.nvim_buf_get_changedtick(buffer)
+  vim.ui.input({ prompt = 'Player name or ID: ' }, function(voice)
+    if not voice or voice == '' then return end
+    vim.ui.input({ prompt = 'Movement:first-last: ', default = '1:5-6' }, function(bars)
+      if not bars then return end
+      local movement, first, last = bars:match('^(%d+):(%d+)%-(%d+)$')
+      if not movement then
+        vim.notify('Use movement:first-last, for example 1:5-6.', vim.log.levels.ERROR)
+        return
+      end
+      vim.ui.input({ prompt = 'Phrase expression: ', default = 'phrase |> transpose(7)' }, function(expression)
+        if not expression or expression == '' then return end
+        client:request('workspace/executeCommand', {
+          command = 'carmen.tryPassage',
+          arguments = { vim.uri_from_bufnr(buffer), {
+            voice = voice, movement = tonumber(movement), first = tonumber(first),
+            last = tonumber(last), expression = expression,
+          } },
+        }, function(err, trial)
+          if err then vim.notify(err.message, vim.log.levels.ERROR); return end
+          local choose
+          choose = function()
+            vim.ui.select({ 'Play Original', 'Play Trial', 'Keep Trial' }, {
+              prompt = trial.truncated and 'Passage Trial (first 12 seconds)' or 'Passage Trial',
+            }, function(action)
+              if action == 'Play Original' or action == 'Play Trial' then
+                audition({ wav = action == 'Play Original' and trial.before or trial.after })
+                vim.schedule(choose)
+              elseif action == 'Keep Trial' then
+                if not vim.api.nvim_buf_is_valid(buffer) or vim.api.nvim_buf_get_changedtick(buffer) ~= original then
+                  vim.notify('The entry changed. Preview the trial again.', vim.log.levels.ERROR)
+                  return
+                end
+                local lines = vim.split(trial.source:gsub('\n$', ''), '\n', { plain = true })
+                vim.api.nvim_buf_set_lines(buffer, 0, -1, false, lines)
+              end
+            end)
+          end
+          choose()
+        end, buffer)
+      end)
+    end)
+  end)
+end, { desc = 'Try a function over one player and a range of bars' })
+
+vim.b[buffer].undo_ftplugin = vim.b[buffer].undo_ftplugin .. ' | delcommand -buffer CarmenTryPassage'

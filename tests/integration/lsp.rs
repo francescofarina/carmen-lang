@@ -99,6 +99,15 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             "workspace/executeCommand",
             json!({"command":"carmen.audition","arguments":[uri,"1/4 shared_motif"]}),
         ),
+        notify(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":uri,"version":4},"contentChanges":[{"text":"include \"Motif.carmen\";\nscore { timeline { part \"Lead\" { 1/4 shared_motif; }; }; };"}]}),
+        ),
+        request(
+            10,
+            "workspace/executeCommand",
+            json!({"command":"carmen.tryPassage","arguments":[uri,{"voice":"Lead","movement":1,"first":1,"last":1,"expression":"phrase |> transpose(7)"}]}),
+        ),
         notify("textDocument/didClose", json!({"textDocument":{"uri":uri}})),
         request(5, "shutdown", Value::Null),
         notify("exit", Value::Null),
@@ -129,7 +138,15 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             _ => {}
         }
     }
-    assert_eq!(responses.len(), 9);
+    assert_eq!(responses.len(), 10);
+    let trial = &responses[8];
+    assert_eq!(trial["version"], 4);
+    assert_ne!(trial["before"], trial["after"]);
+    assert!(trial["source"]
+        .as_str()
+        .unwrap()
+        .contains(r#"transform_passage(score"#));
+
     let audition = &responses[7];
     assert_eq!(audition["truncated"], false);
     let wav = audition["wav"]

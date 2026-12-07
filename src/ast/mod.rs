@@ -96,6 +96,8 @@ impl Literal {
                 | "sforzando"
                 | "slur_start"
                 | "slur_end"
+                | "pizzicato"
+                | "arco"
         )
     }
 

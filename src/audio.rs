@@ -103,9 +103,26 @@ struct Tone {
     end: i64,
     step: f64,
     level: f64,
+    expression: Vec<(i64, f64)>,
     left: bool,
     envelope: Envelope,
     partials: Vec<(f64, f64)>,
+}
+
+impl Tone {
+    fn gain_at(&self, frame: i64) -> f64 {
+        let next = self.expression.partition_point(|(at, _)| *at <= frame);
+        match (
+            next.checked_sub(1).and_then(|i| self.expression.get(i)),
+            self.expression.get(next),
+        ) {
+            (Some(&(start, from)), Some(&(end, to))) => {
+                from + (to - from) * ((frame - start) as f64 / (end - start) as f64)
+            }
+            (Some(&(_, gain)), None) => gain,
+            _ => 1.0,
+        }
+    }
 }
 
 /// A prepared audition region. Buffers can be rendered independently and in any order.
@@ -197,12 +214,22 @@ impl AudioRender {
                 let pitch = f64::from(note.midi) + f64::from(note.pitch.cents()) / 100.0;
                 let hz = 440.0 * 2.0_f64.powf((pitch - 69.0) / 12.0);
                 let left = index % 2 == 0;
-                let (envelope, partials) = instrument(part, program, hz, left);
+                let (envelope, partials) = instrument(
+                    part,
+                    if note.pizzicato { Some(45) } else { program },
+                    hz,
+                    left,
+                );
                 tones.push(Tone {
                     start,
                     end,
                     step: std::f64::consts::TAU * hz / rate,
                     level: f64::from(note.velocity) / 127.0 * 0.18,
+                    expression: note
+                        .expression
+                        .iter()
+                        .map(|&(time, gain)| (frame(time), gain))
+                        .collect(),
                     left,
                     envelope,
                     partials,
@@ -275,7 +302,7 @@ impl AudioRender {
                         (from + (target - from) * fraction) * ((index + 1) as f64 * phase).sin()
                     })
                     .sum();
-                let sample = (tone.level * envelope * wave) as f32;
+                let sample = (tone.level * tone.gain_at(frame) * envelope * wave) as f32;
                 let index = (frame - first) as usize;
                 left[index] += sample * if tone.left { 1.0 } else { 0.64 };
                 right[index] += sample * if tone.left { 0.64 } else { 1.0 };

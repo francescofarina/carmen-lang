@@ -31,3 +31,8 @@ command from the entry buffer.
 The excerpt preview starts at the beginning of the score. Set the first
 value of `control realization` to `2`, then export the complete score
 with the CLI to hear the full cadence.
+
+Use `:CarmenTryPassage` to select a player, movement and bars. Enter an
+expression using `phrase` for the chosen voice, then play the original
+or trial from the menu. **Keep Trial** updates the entry buffer and can
+be undone with `u`.

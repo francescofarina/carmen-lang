@@ -608,6 +608,7 @@ impl TryFrom<Value> for MetadataKey {
                 "midi_event" => Ok(MetadataKey::MidiEvent),
                 "hairpin" => Ok(MetadataKey::Hairpin),
                 "repeat" => Ok(MetadataKey::Repeat),
+                "volta" => Ok(MetadataKey::Volta),
 
                 "harmonics" => Ok(MetadataKey::Harmonics),
                 "synth" => Ok(MetadataKey::Synth),
@@ -1086,10 +1087,10 @@ impl Interpreter {
                 )
                 .with_span(*span)),
             },
-            MetadataKey::Repeat | MetadataKey::Hairpin => {
+            MetadataKey::Repeat | MetadataKey::Hairpin | MetadataKey::Volta => {
                 let invalid = || {
                     ErrorSource::Music(
-        "Use @repeat (start, end, 2–8) or @hairpin (start, end, \"crescendo\" or \"diminuendo\") with increasing whole-note offsets.".into()
+        "Use @repeat (start, end, 2–8) or @hairpin (start, end, \"crescendo\" or \"diminuendo\") with increasing whole-note offsets. Use @volta (first ending start, second ending start, second ending end).".into()
     ).with_span(*span)
                 };
                 let Value::Tuple(items) = value else {
@@ -1110,6 +1111,13 @@ impl Interpreter {
                 let (start, end) = (time(start)?, time(end)?);
                 if start >= end {
                     return Err(invalid());
+                }
+                if matches!(key, MetadataKey::Volta) {
+                    let finish = time(setting)?;
+                    if finish <= end {
+                        return Err(invalid());
+                    }
+                    return Ok(MetadataValue::Volta(start, end, finish));
                 }
                 match (key, setting) {
                     (MetadataKey::Hairpin, Value::String(kind))
@@ -1556,9 +1564,9 @@ impl Interpreter {
                 if change.key != MetadataKey::Hairpin {
                     check_print_scope(&change, *span)?;
                 }
-                if change.key == MetadataKey::Repeat {
+                if matches!(change.key, MetadataKey::Repeat | MetadataKey::Volta) {
                     return Err(ErrorSource::Music(
-                        "Set @repeat in a timeline or movement.".into(),
+                        "Set @repeat and @volta in a timeline or movement.".into(),
                     )
                     .with_span(*span));
                 }
@@ -1959,9 +1967,9 @@ impl Interpreter {
                         Value::Staff(staff) => part.add_staff(staff),
                         Value::ContextChange(change) => {
                             match (&change.key, &change.value) {
-                                (MetadataKey::Repeat, _) => {
+                                (MetadataKey::Repeat | MetadataKey::Volta, _) => {
                                     return Err(ErrorSource::Music(
-                                        "Set @repeat in a timeline or movement.".into(),
+                                        "Set @repeat and @volta in a timeline or movement.".into(),
                                     )
                                     .with_span(span));
                                 }

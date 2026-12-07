@@ -408,13 +408,32 @@ fn write_piece(
             }
         }
     }
+    let technique = marking.and_then(|event| {
+        event
+            .attributes
+            .iter()
+            .rev()
+            .find_map(|attribute| match attribute {
+                Attribute::Pizzicato => Some(("pizz.", "yes")),
+                Attribute::Arco => Some(("arco", "no")),
+                _ => None,
+            })
+    });
+    if let Some((label, _)) = technique {
+        writeln!(out, "<direction placement=\"above\"><direction-type><words>{label}</words></direction-type><voice>{voice}</voice><staff>{staff}</staff></direction>").unwrap();
+    }
     let pitches = match piece.event.map(|event| &event.content) {
         Some(EventContent::Note(pitch)) => std::slice::from_ref(pitch),
         Some(EventContent::Chord(chord)) => &chord.pitches,
         _ => &[],
     };
     for index in 0..pitches.len().max(1) {
-        out.push_str("<note>");
+        if let Some((_, pizzicato)) = technique.filter(|_| index == 0) {
+            write!(out, "<note pizzicato=\"{pizzicato}\">").unwrap();
+        } else {
+            out.push_str("<note>");
+        }
+
         if index > 0 {
             out.push_str("<chord/>");
         }
@@ -471,7 +490,7 @@ fn write_piece(
                         Attribute::Fermata => out.push_str("<fermata/>"),
                         Attribute::SlurStart => out.push_str("<slur type=\"start\"/>"),
                         Attribute::SlurEnd => out.push_str("<slur type=\"stop\"/>"),
-                        Attribute::Grace { .. } => {}
+                        Attribute::Pizzicato | Attribute::Arco | Attribute::Grace { .. } => {}
                     }
                 }
                 if !articulations.is_empty() {
@@ -633,6 +652,15 @@ impl MusicXmlExporter {
             "MusicXML export is limited to 10,000 measures",
         )?;
         let repeats = crate::core::context::repeat_ranges(&global, length, &meter, pickup)?;
+        let voltas = crate::core::context::volta_ranges(&global, &repeats, length, &meter, pickup)?;
+        let mut starts = BTreeMap::new();
+        let mut ends = BTreeMap::new();
+        for (middle, (start, end)) in voltas {
+            starts.insert(start, 1);
+            starts.insert(middle, 2);
+            ends.insert(middle, 1);
+            ends.insert(end, 2);
+        }
         let openings: std::collections::BTreeSet<_> =
             repeats.iter().map(|(range, _)| range.start).collect();
         let closings: BTreeMap<_, _> = repeats
@@ -713,8 +741,19 @@ impl MusicXmlExporter {
                 let bar_number = bar_index + usize::from(pickup.is_none());
                 writeln!(out, "<measure number=\"{bar_number}\"{implicit}>").unwrap();
                 write_initial_context(&mut out, staves, bar, grid, *transposition);
-                if openings.contains(&bar.start) {
-                    out.push_str("<barline location=\"left\"><bar-style>heavy-light</bar-style><repeat direction=\"forward\"/></barline>\n");
+                let opens = openings.contains(&bar.start);
+                if opens || starts.contains_key(&bar.start) {
+                    out.push_str("<barline location=\"left\">");
+                    if opens {
+                        out.push_str("<bar-style>heavy-light</bar-style>");
+                    }
+                    if let Some(number) = starts.get(&bar.start) {
+                        write!(out, "<ending number=\"{number}\" type=\"start\"/>").unwrap();
+                    }
+                    if opens {
+                        out.push_str("<repeat direction=\"forward\"/>");
+                    }
+                    out.push_str("</barline>\n");
                 }
                 for (staff, data) in staves.iter().enumerate() {
                     let wedges = data.wedges.range(bar.start..bar.end).chain(
@@ -759,10 +798,19 @@ impl MusicXmlExporter {
                         )?;
                     }
                 }
-                if let Some(plays) = closings.get(&bar.end) {
-                    writeln!(out, "<barline location=\"right\"><bar-style>light-heavy</bar-style><repeat direction=\"backward\" times=\"{plays}\"/></barline>").unwrap();
-                } else if bar.end == length {
-                    out.push_str("<barline location=\"right\"><bar-style>light-heavy</bar-style></barline>\n");
+                let closes = closings.get(&bar.end);
+                if closes.is_some() || bar.end == length || ends.contains_key(&bar.end) {
+                    out.push_str("<barline location=\"right\">");
+                    if closes.is_some() || bar.end == length {
+                        out.push_str("<bar-style>light-heavy</bar-style>");
+                    }
+                    if let Some(number) = ends.get(&bar.end) {
+                        write!(out, "<ending number=\"{number}\" type=\"stop\"/>").unwrap();
+                    }
+                    if let Some(plays) = closes {
+                        write!(out, "<repeat direction=\"backward\" times=\"{plays}\"/>").unwrap();
+                    }
+                    out.push_str("</barline>\n");
                 }
                 out.push_str("</measure>\n");
             }

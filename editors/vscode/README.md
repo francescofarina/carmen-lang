@@ -34,3 +34,8 @@ to hear the second realization. Edit the default value of
 ```carmen
 solve_passage(reading, voices, 2, 4, domains, rules, prefer=[favor_written], alternative=2);
 ```
+
+Use **Carmen: Try Function in Score** to audition a player over a range
+such as `1:5-6` (movement 1, bars 5 through 6). Enter an expression using
+`phrase` for the chosen voice, then listen to **Original** and **Trial**.
+**Keep Trial** updates the entry in one undoable edit.

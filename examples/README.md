@@ -13,6 +13,8 @@ linked entry file with its folder intact.
 | [Pitch Study](pitch-study.carmen) | Change `colour` from `0` to `1`. Compare the answer's pitches at the same attack times. |
 | [Dynamics Study](dynamics-study.carmen) | Change the markings in `with_dynamics`. Compare the shape of the answer with the opening. |
 | [Voicing Study](voicing-study.carmen) | Toggle `close_voicing` and `detached` one at a time. Listen for chord spacing and articulation separately. |
+| [Rhythm Constraints](rhythm-constraints.carmen) | Compare ranked viola rhythms over a fixed cello. The viola has three attacks and a locked final entrance. |
+| [Two Endings](ensemble-expression.carmen) | Compare engraving, MusicXML and playback. Listen for a held-note crescendo, pizzicato on the first pass and arco on the second. |
 | [Gesture Study](gesture-study.carmen) | Export to MIDI and note the three plays of the first bar. In notation, find the slashed grace, crescendo, and repeat signs. |
 | [Harmony Study](harmony-study.carmen) | Compare the solved voicing with the written constraints. Inspect the bass and upper voices separately. |
 | [Counterpoint Study](counterpoint-study.carmen) | Follow the two lines to their cadence. Try changing the given melody and rerun the search. |

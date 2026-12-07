@@ -1,0 +1,31 @@
+control realization(1, 1, 3);
+
+// The viola chooses attacks and holds on an eighth-note grid.
+// The cello pulse and the last viola attack stay in place.
+def one_attack_at_a_time(step, previous, current) {
+    step == 8 or at(current, 0) + (if (at(current, 1) == 1) { 1; } else { 0; }) <= 1;
+};
+def exactly_three_attacks(rows) {
+    let attacks = for (row in rows) { if (at(row, 1) == 1) { 1; } else { 0; }; };
+    at(attacks, 0) + at(attacks, 1) + at(attacks, 2) + at(attacks, 3) +
+    at(attacks, 4) + at(attacks, 5) + at(attacks, 6) + at(attacks, 7) == 3;
+};
+def prefer_short_notes(step, previous, current) {
+    if (at(current, 1) == 2) { 1; } else { 0; };
+};
+let grid = solve_rhythm(
+
+    [[1, 0], [0, 1], [1, [0, 2]], [0, [0, 1]], [1, [0, 2]], [0, [0, 1]], [1, [0, 2]], [0, 1]],
+    [one_attack_at_a_time], 4, 2,
+    prefer=[prefer_short_notes],
+    across=[[[1, 2, 3, 4, 5, 6, 7, 8], exactly_three_attacks]],
+    alternative=realization
+);
+let viola_rhythm = for (row in grid) { at(row, 1); };
+score "Rhythm Constraints" {
+    @time_signature 4/4;
+    timeline {
+        part "Cello" { 1/4 [c3, g3, e3, c3]; };
+        part "Viola" { rhythm_phrase([e4, g4, c5], viola_rhythm, 1/8); };
+    };
+};

@@ -65,7 +65,8 @@ struct Part {
     transposition: Option<(i32, i32)>,
     staves: BTreeMap<u32, Staff>,
     changes: BTreeMap<u32, Changes>,
-    has_endings: bool,
+    complex_repeats: bool,
+    endings: BTreeSet<(Time, u8, bool)>,
     repeats: Vec<(Time, Time, u8)>,
 }
 
@@ -163,7 +164,8 @@ fn read_part(
         transposition: None,
         staves: BTreeMap::new(),
         changes: BTreeMap::new(),
-        has_endings: false,
+        complex_repeats: false,
+        endings: BTreeSet::new(),
         repeats: Vec::new(),
     };
     let mut divisions = 0;
@@ -488,17 +490,34 @@ fn read_part(
         }
         let bar_end = limited(part.length + furthest)?;
         for barline in measure.children().filter(|n| n.has_tag_name("barline")) {
-            part.has_endings |= child(barline, "ending").is_some();
-            let Some(repeat) = child(barline, "repeat") else {
-                continue;
-            };
             let at = match barline.attribute("location").unwrap_or("right") {
                 "left" => part.length,
                 "right" => bar_end,
                 _ => {
                     warn(warnings, "Mid-measure repeat omitted", &location);
+                    part.complex_repeats |= child(barline, "ending").is_some();
                     continue;
                 }
+            };
+            if let Some(ending) = child(barline, "ending") {
+                match (ending.attribute("number"), ending.attribute("type")) {
+                    (Some("1" | "2"), Some("start" | "stop" | "discontinue")) => {
+                        let number = if ending.attribute("number") == Some("1") {
+                            1
+                        } else {
+                            2
+                        };
+                        part.endings.insert((
+                            at,
+                            number,
+                            ending.attribute("type") == Some("start"),
+                        ));
+                    }
+                    _ => part.complex_repeats = true,
+                }
+            }
+            let Some(repeat) = child(barline, "repeat") else {
+                continue;
             };
             match repeat.attribute("direction") {
                 Some("forward") => {
@@ -511,7 +530,7 @@ fn read_part(
                             "Nested repeat starts omitted from playback",
                             &location,
                         );
-                        part.has_endings = true;
+                        part.complex_repeats = true;
                     }
                 }
                 Some("backward") => {
@@ -616,6 +635,7 @@ fn read_part(
         }
     }
     for dynamic in dynamics {
+        let technique = matches!(dynamic.name, "pizzicato" | "arco");
         let mut matching = part
             .staves
             .iter_mut()
@@ -635,10 +655,14 @@ fn read_part(
         let first = matching.next();
         if let (Some(event), None) = (first, matching.next()) {
             if !event.ties.iter().any(|tie| tie.stop)
-                && event
-                    .markings
-                    .iter()
-                    .all(|mark| Dynamic::from_str(mark).is_err() || mark == dynamic.name)
+                && event.markings.iter().all(|mark| {
+                    mark == dynamic.name
+                        || if technique {
+                            !matches!(mark.as_str(), "pizzicato" | "arco")
+                        } else {
+                            Dynamic::from_str(mark).is_err()
+                        }
+                })
             {
                 if !event.markings.iter().any(|mark| mark == dynamic.name) {
                     event.markings.push(dynamic.name.to_owned());
@@ -648,7 +672,11 @@ fn read_part(
         }
         warn(
             warnings,
-            "Dynamic direction has no unique compatible event at its onset",
+            if technique {
+                "Playing technique has no unique compatible event at its onset"
+            } else {
+                "Dynamic direction has no unique compatible event at its onset"
+            },
             &dynamic.location,
         );
     }
@@ -739,6 +767,11 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                 ),
             }
         }
+    }
+    match note.attribute("pizzicato") {
+        Some("yes") => markings.push("pizzicato".into()),
+        Some("no") => markings.push("arco".into()),
+        _ => {}
     }
     for (field, message) in [
         ("cue", "Cue notes imported as regular notes"),
@@ -899,7 +932,27 @@ fn read_direction<'a>(
                     warn(warnings, "Unsupported metronome mark", location);
                 }
             }
+            "words"
+                if matches!(
+                    direction.text().map(str::trim),
+                    Some("pizz." | "pizzicato" | "arco")
+                ) =>
+            {
+                let name = if direction.text().map(str::trim) == Some("arco") {
+                    "arco"
+                } else {
+                    "pizzicato"
+                };
+                dynamics.push(DirectionDynamic {
+                    at,
+                    staff: value(node, "staff"),
+                    voice: value(node, "voice"),
+                    name,
+                    location: location.to_owned(),
+                });
+            }
             "wedge" => {}
+
             "dynamics" => {
                 let mut marks = direction.children().filter(Node::is_element);
                 let name = marks.next().map(|mark| mark.tag_name().name());
@@ -1256,17 +1309,44 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             &format!("{}, measure at position {}", first.name, matching + 1),
         );
     }
-    if parts.iter().any(|part| part.has_endings) {
+    let repeats: BTreeSet<_> = parts
+        .iter()
+        .flat_map(|part| part.repeats.iter().copied())
+        .collect();
+    let endings: BTreeSet<_> = parts
+        .iter()
+        .flat_map(|part| part.endings.iter().copied())
+        .collect();
+    let endings: Vec<_> = endings.into_iter().collect();
+    let mut voltas = Vec::new();
+    let mut complex = parts.iter().any(|part| part.complex_repeats);
+    for group in endings.chunks(4) {
+        match group {
+            [(start, 1, true), (middle, 1, false), (again, 2, true), (end, 2, false)]
+                if start < middle
+                    && middle == again
+                    && middle < end
+                    && repeats.iter().any(|(head, tail, plays)| {
+                        head < start && tail == middle && *plays == 2
+                    })
+                    && !repeats
+                        .iter()
+                        .any(|(head, _, _)| middle <= head && head < end)
+                    && imported.iter().any(|bar| bar.start == *start)
+                    && imported.iter().any(|bar| bar.end == *end) =>
+            {
+                voltas.push((*start, *middle, *end));
+            }
+            _ => complex = true,
+        }
+    }
+    if complex {
         warn(
             &mut warnings,
             "Complex repeat navigation kept in written order",
             &first.name,
         );
     } else {
-        let repeats: BTreeSet<_> = parts
-            .iter()
-            .flat_map(|part| part.repeats.iter().copied())
-            .collect();
         let mut previous = ZERO;
         for (start, stop, plays) in repeats {
             if start >= previous
@@ -1280,6 +1360,18 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
                     source_time(stop)
                 )
                 .unwrap();
+                for &(first_ending, middle, end) in &voltas {
+                    if middle == stop {
+                        writeln!(
+                            source,
+                            "    @volta ({}, {}, {});",
+                            source_time(first_ending),
+                            source_time(middle),
+                            source_time(end)
+                        )
+                        .unwrap();
+                    }
+                }
                 previous = stop;
             } else {
                 warn(

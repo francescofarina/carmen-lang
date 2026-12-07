@@ -18,6 +18,7 @@
   "capabilities": { "untrustedWorkspaces": { "supported": false } },
   "contributes": {
     "commands": [
+      { "command": "carmen.tryPassage", "title": "Carmen: Try Function in Score" },
       { "command": "carmen.evaluate", "title": "Carmen: Try Expression in Project" },
       { "command": "carmen.audition", "title": "Carmen: Audition Expression in Project" }
     ],
