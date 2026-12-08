@@ -182,13 +182,7 @@ pub fn run_cancellable(source: &str, cancellation: &EvaluationCancellation) -> R
 /// - The source code contains syntax errors (invalid grammar)
 /// - The program encounters runtime errors during execution
 pub fn run_with_interpreter(interpreter: &mut Interpreter, source: &str) -> Result<Value> {
-    let mut lexer = Lexer::new(source);
-    let tokens = lexer.tokenize()?;
-
-    let parser = Parser::new(tokens);
-    let program = parser.parse()?;
-
-    interpreter.interpret(&program)
+    interpreter.interpret(&parse(source)?)
 }
 
 /// Parses Carmen source code into an Abstract Syntax Tree (AST).
@@ -213,11 +207,7 @@ pub fn run_with_interpreter(interpreter: &mut Interpreter, source: &str) -> Resu
 /// - The source code contains invalid tokens
 /// - The source code contains syntax errors
 pub fn parse(source: &str) -> Result<ast::Program> {
-    let mut lexer = Lexer::new(source);
-    let tokens = lexer.tokenize()?;
-
-    let parser = Parser::new(tokens);
-    parser.parse()
+    Parser::new(tokenize(source)?).parse()
 }
 
 /// Tokenizes Carmen source code into a vector of tokens.

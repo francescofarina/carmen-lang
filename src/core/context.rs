@@ -1,5 +1,5 @@
 use super::{
-    Clef, ContextChange, EventContent, KeySignature, MetadataKey, MetadataValue, MusicalEvent,
+    Clef, ContextChange, Cue, EventContent, KeySignature, MetadataKey, MetadataValue, MusicalEvent,
     PitchOverride, PitchTarget, Timeline,
 };
 use crate::common::fraction::Fraction;
@@ -181,6 +181,17 @@ impl PitchMatches {
         }
         Ok(())
     }
+}
+
+pub(crate) fn cue<'a>(
+    context: impl DoubleEndedIterator<Item = &'a ContextChange>,
+) -> Option<&'a Cue> {
+    context
+        .rev()
+        .find_map(|change| match (&change.key, &change.value) {
+            (MetadataKey::Cue, MetadataValue::Cue(cue)) => Some(cue),
+            _ => None,
+        })
 }
 
 pub(crate) fn rehearsal_marks(

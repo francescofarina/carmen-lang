@@ -901,7 +901,7 @@ fn flatten_phrase(
     Ok(())
 }
 
-fn append_transformed(
+pub(super) fn append_transformed(
     value: Value,
     cursor: &mut Fraction,
     result: &mut Vec<MusicalEvent>,

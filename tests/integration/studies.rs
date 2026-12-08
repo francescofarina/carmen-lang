@@ -238,6 +238,359 @@ fn reusable_tunings_and_composition_material_have_stable_values() {
 }
 
 #[test]
+fn texture_and_form_study_preserves_attacks_and_realizes_the_return() {
+    use carmen_lang::{common::fraction::Fraction, run_with_source_trace};
+
+    let source = include_str!("../../examples/texture-and-form.carmen");
+    let Value::Score(score) = run_with_source_trace(source).unwrap() else {
+        panic!("Expected score");
+    };
+    let (performance, movements) = Performance::from_score_with_movements(&score).unwrap();
+    assert_eq!(
+        movements
+            .iter()
+            .map(|movement| movement.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Exchange", "Overlap", "Exchange"]
+    );
+    let f = Fraction::new;
+    let notes = |movement: usize, part: usize| {
+        let track = &performance.tracks[movements[movement].tracks.start + part];
+        track
+            .notes
+            .iter()
+            .map(|note| (note.start, note.end, note.midi))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        notes(0, 0),
+        [(f(0, 1), f(1, 4), 72), (f(1, 2), f(1, 1), 74)]
+    );
+    assert_eq!(
+        notes(0, 1),
+        [(f(3, 8), f(1, 2), 76), (f(3, 8), f(1, 2), 79)]
+    );
+    assert_eq!(
+        notes(2, 1),
+        [(f(19, 8), f(5, 2), 76), (f(19, 8), f(5, 2), 79)]
+    );
+    let marimba = &performance.tracks[movements[0].tracks.start + 1].notes[0];
+    let vibraphone = &performance.tracks[movements[0].tracks.start].notes;
+    assert_eq!(marimba.velocity, vibraphone[0].velocity);
+    assert!(vibraphone[1].velocity < marimba.velocity);
+    assert!(marimba.source.is_some());
+
+    let source = source.strip_suffix("arranged;\n").unwrap();
+    for (binding, expected) in [
+        ("returns", "[[1, 3, 0]];"),
+        (
+            "sections",
+            r#"[[1, "Exchange", "Interlock", "0/1", "1/1"], [2, "Overlap", "Sustain", "1/1", "2/1"], [3, "Exchange", "Interlock", "2/1", "3/1"]];"#,
+        ),
+        (
+            "density",
+            r#"[["0/1", "1/4", 1], ["1/4", "3/8", 0], ["3/8", "3/2", 1], ["3/2", "2/1", 2], ["2/1", "9/4", 1], ["9/4", "19/8", 0], ["19/8", "3/1", 1]];"#,
+        ),
+        (
+            "at(texture, 1)",
+            r#"[2, "Overlap", "Sustain", "1/1", "2/1", 2, [[1, "Vibraphone", 72, 76, 1], [2, "Marimba", 67, 67, 1]]];"#,
+        ),
+    ] {
+        assert_eq!(
+            run(&format!("{source}{binding};")).unwrap(),
+            run(expected).unwrap(),
+            "{binding}"
+        );
+    }
+    for invalid in [
+        "hocket(gesture, [1, 2], 2);",
+        "hocket(gesture, [1, 3, 1], 2);",
+        "hocket(gesture, [1, 2, 1, 2], 2);",
+        "arrange_movements(movements, [0]);",
+        "arrange_movements(movements, []);",
+    ] {
+        assert!(run(&format!("{source}{invalid}")).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn written_analysis_keeps_tuning_rhythm_and_pitch_distinct() {
+    let source = r#"
+        let piece = score "Three phrases" {
+            timeline {
+                part "Clarinet" {
+                    @transpose_instrument (-1, -2);
+                    @rehearsal "Theme";
+                    1/8 (tune(c4, 25), g4); 1/8 ~; 1/4 e4;
+                    @rehearsal "Transposed";
+                    1/8 (tune(c4, 50), tune(g4, 25)); 1/8 ~; 1/4 tune(e4, 25);
+                    @rehearsal "Altered rhythm";
+                    1/4 (tune(c4, 50), tune(g4, 25)); 1/8 ~; 1/8 tune(e4, 25);
+                };
+            };
+        };
+    "#;
+    for (expression, expected) in [
+        ("section_recurrence(piece);", "[];"),
+        (
+            "section_recurrence(piece, transposed=true);",
+            "[[1, 2, 25]];",
+        ),
+        (
+            "pitch_histogram(piece);",
+            "[[58.25, 1], [58.5, 2], [62, 1], [62.25, 2], [65, 1], [65.25, 2]];",
+        ),
+        (
+            "rhythm_histogram(piece);",
+            r#"[["1/8", 3, 3], ["1/4", 3, 0]];"#,
+        ),
+    ] {
+        assert_eq!(
+            run(&format!("{source}{expression}")).unwrap(),
+            run(expected).unwrap(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn texture_routes_can_double_and_drop_attacks() {
+    let source = r#"
+        let phrase = 1/4 [c4, d4, ~, e4] mf;
+        let layers = distribute_texture(phrase, [[1, 2], [], [2]], 2);
+        let piece = score { timeline {
+            part "First" { at(layers, 0); };
+            part "Second" { at(layers, 1); };
+        }; };
+    "#;
+    let expected = r#"[["0/1", "1/4", 2], ["1/4", "3/4", 0], ["3/4", "1/1", 1]];"#;
+    assert_eq!(
+        run(&format!("{source}voice_density(piece);")).unwrap(),
+        run(expected).unwrap()
+    );
+    for routes in ["[[1, 1], [], [2]]", "[[1, 3], [], [2]]", "[1, [], [2]]"] {
+        assert!(run(&format!("{source}distribute_texture(phrase, {routes}, 2);")).is_err());
+    }
+}
+
+#[test]
+fn form_can_reorder_cues_but_cannot_duplicate_a_picture_anchor() {
+    let source = include_str!("../fixtures/workspace/cue-sheet.carmen");
+    let source = format!("let original = {source}");
+    let Value::Score(score) =
+        run(&format!("{source}arrange_movements(original, [2, 1, 1]);")).unwrap()
+    else {
+        panic!("Expected score");
+    };
+    let (_, movements) = Performance::from_score_with_movements(&score).unwrap();
+    assert_eq!(movements[0].cue.as_ref().unwrap().id, "M01");
+    assert_eq!(movements[1].name, "Prelude");
+    assert_eq!(movements.len(), 3);
+    assert!(run(&format!("{source}arrange_movements(original, [2, 1, 2]);")).is_err());
+}
+
+#[test]
+fn phrase_and_cadence_study_detects_boundaries_and_resolutions() {
+    let source = include_str!("../../examples/phrases-and-cadences.carmen")
+        .strip_suffix("piece;\n")
+        .unwrap();
+    let expected = r#"[[1, "0/1", "1/4", "1/2", "perfect authentic"],
+        [1, "1/2", "3/4", "1/1", "plagal"], [1, "1/1", "5/4", "3/2", "deceptive"],
+        [1, "2/1", "5/2", "3/1", "half"]];"#;
+    assert_eq!(
+        run(&format!("{source}cadences;")).unwrap(),
+        run(expected).unwrap()
+    );
+    let expected = r#"[[1, 1, 0, 1, "0/1", "1/2", "fermata"],
+        [1, 1, 0, 1, "1/2", "3/2", "rest"], [1, 1, 0, 1, "2/1", "3/1", "end"]];"#;
+    let Value::List(phrases) = run(&format!("{source}phrases;")).unwrap() else {
+        panic!("Expected phrases");
+    };
+    assert_eq!(Value::List(phrases[..3].to_vec()), run(expected).unwrap());
+    assert_eq!(
+        run(&format!(
+            "{}cadences;",
+            source.replace(r#"@key_signature "C";"#, "")
+        ))
+        .unwrap(),
+        Value::List(vec![])
+    );
+}
+
+#[test]
+fn analysis_uses_exact_gaps_and_declared_concert_keys() {
+    let source = r#"let piece = score { timeline { part {
+        1/8 e4; 1/4 g4; 1/8 c5; 1/16 ~; 1/8 d5; 1/8 ~; 1/4 e5;
+    }; }; };"#;
+    for (argument, expected) in [
+        (
+            "",
+            r#"[[1, 1, 0, 1, "0/1", "3/8", "lengthening"], [1, 1, 0, 1, "3/8", "11/16", "rest"], [1, 1, 0, 1, "13/16", "17/16", "end"]];"#,
+        ),
+        (
+            ", minimum_gap=1/4",
+            r#"[[1, 1, 0, 1, "0/1", "3/8", "lengthening"], [1, 1, 0, 1, "3/8", "17/16", "end"]];"#,
+        ),
+    ] {
+        assert_eq!(
+            run(&format!("{source}phrase_spans(piece{argument});")).unwrap(),
+            run(expected).unwrap()
+        );
+    }
+    let cadences = r#"cadence_candidates(score { @key_signature "D minor";
+        movement "First" { timeline { part { 1/4 a3; 1/4 d3; };
+            part { @transpose_instrument (-1, -2); 1/4 (b3, ds4, fs4); 1/4 (e4, g4, b4, e5); }; }; };
+        movement "Second" { timeline { part {
+            1/4 (a3, cs4, e4); 1/8 ~; 1/4 (d3, f4, a4, d5);
+            1/16 (a3, cs4, e4); 1/4 (d3, f4, a4, d5);
+            1/4 (a3, tune(cs4, 20), e4); 1/4 (d3, f4, a4, d5);
+        }; }; };
+    });"#;
+    assert_eq!(
+        run(cadences).unwrap(),
+        run(r#"[[1, "0/1", "1/4", "1/2", "perfect authentic"]];"#).unwrap()
+    );
+}
+
+#[test]
+fn orchestration_balances_eligible_players_and_reports_an_unplayable_attack() {
+    let source = r#"
+        let phrase = 1/4 [c4, g4, ~, (d4, f4), tune(g4, 25)] mp;
+        let registers = [[c4, g4], [d4, c5]];
+        let lanes = orchestrate(phrase, registers, [1, 1, 2, 1]);
+        let piece = score { timeline {
+            part "First" { at(lanes, 0); };
+            part "Second" { at(lanes, 1); };
+        }; };
+    "#;
+    let Value::Score(score) = run(&format!("{source}piece;")).unwrap() else {
+        panic!("Expected score");
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    let pitches = |part: usize| {
+        performance.tracks[part]
+            .notes
+            .iter()
+            .map(|note| note.pitch.sounding_cents())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pitches(0), [6000, 6200, 6500]);
+    assert_eq!(pitches(1), [6700, 6200, 6500, 6725]);
+    let error = run(&format!(
+        "{source}orchestrate(phrase, registers, [1, 1, 2, 2]);"
+    ))
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Attack 4 needs 2 voices, and only 1 registers fit"));
+}
+
+#[test]
+fn independent_orchestration_reassigns_held_notes_and_preserves_all_timing() {
+    use carmen_lang::common::fraction::Fraction;
+    let source = include_str!("../../examples/overlapping-lines.carmen");
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score");
+    };
+    let (performance, movements) = Performance::from_score_with_movements(&score).unwrap();
+    let f = Fraction::new;
+    assert_eq!(movements[1].range, f(3, 1)..f(15, 4));
+    let events = |part: usize| {
+        let track = &performance.tracks[movements[1].tracks.start + part];
+        track
+            .notes
+            .iter()
+            .map(|note| (note.start, note.end, note.midi))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        events(0),
+        [(f(13, 4), f(7, 2), 57), (f(29, 8), f(15, 4), 59)]
+    );
+    assert_eq!(events(1), [(f(3, 1), f(7, 2), 60), (f(7, 2), f(15, 4), 64)]);
+    let prefix = source.strip_suffix("piece;\n").unwrap();
+    let peak = run(&format!(
+        "{prefix}orchestrate_layers([[held, [1, 1]], [lower, [1, 1]]], [[g3, d4], [b3, g4]], 1);"
+    ))
+    .unwrap_err();
+    assert!(peak.to_string().contains("At 1/4, 2 simultaneous players"));
+    let blocked = run(&format!(
+        "{prefix}orchestrate_layers([[held, [1, 1]], [lower, [1, 1]]], [[g3, d4], [d4, g4]], 2);"
+    ))
+    .unwrap_err();
+    assert!(blocked
+        .to_string()
+        .contains("No assignment fits the holds and registers at 1/4"));
+}
+
+#[test]
+fn tonal_analysis_distinguishes_declared_keys_local_evidence_and_key_changes() {
+    let source = include_str!("../../examples/overlapping-lines.carmen")
+        .strip_suffix("piece;\n")
+        .unwrap();
+    let expected = r#"[[1, "0/1", "1/4", "1/2", "perfect authentic", "C major", "declared"],
+        [1, "3/4", "1/1", "3/2", "perfect authentic", "G major", "local"],
+        [1, "7/4", "2/1", "5/2", "perfect authentic", "D major", "key change"]];"#;
+    assert_eq!(
+        run(&format!("{source}tonality;")).unwrap(),
+        run(expected).unwrap()
+    );
+    let without_approach = source.replace("(a3, c4, e4)", "(eb3, f4, c5)");
+    let Value::List(candidates) = run(&format!("{without_approach}tonality;")).unwrap() else {
+        panic!("Expected candidates");
+    };
+    assert_eq!(candidates.len(), 2);
+}
+
+#[test]
+fn tonal_cadence_waits_for_a_held_dissonance_to_resolve() {
+    let input = r#"let piece = score { @key_signature "C"; timeline {
+        part "Keyboard" { 1/4 (g3, b3, d4); 1/2 (c3, e4, g4); };
+        part "Upper" { 5/16 f4; 7/16 c5; };
+    }; };"#;
+    let expected = r#"[[1, "0/1", "5/16", "3/4", "perfect authentic", "C major", "declared"]];"#;
+    assert_eq!(
+        run(&format!("{input}tonal_cadences(piece);")).unwrap(),
+        run(expected).unwrap()
+    );
+    assert_eq!(
+        run(&format!("{input}cadence_candidates(piece);")).unwrap(),
+        Value::List(vec![])
+    );
+}
+
+#[test]
+fn ensemble_boundaries_count_nearby_voice_endings_against_voices_still_holding() {
+    let source = r#"let score_value = score { timeline {
+        part "Upper" { 1/4 c4; 1/8 ~; 1/8 e4; 1/2 ~; };
+        part "Lower" { 1/8 ~; 1/4 f4; 1/4 ~; 1/8 c4; };
+        part "Held" { 1/1 g3; };
+    }; };"#;
+    let rows = |suffix| run(&format!("{source}{suffix}")).unwrap();
+    assert_eq!(
+        rows("ensemble_boundaries(score_value);"),
+        run(r#"[[1, "0/1", "1/4", "3/8", 2, 3]];"#).unwrap()
+    );
+    assert_eq!(
+        rows("ensemble_boundaries(score_value, tolerance=1/16);"),
+        Value::List(vec![])
+    );
+    let four_voices = source.replace(
+        "part \"Held\" { 1/1 g3; };",
+        "part \"Held\" { 1/1 g3; }; part \"Also held\" { 7/8 d3; };",
+    );
+    let Value::List(boundaries) =
+        run(&format!("{four_voices}ensemble_boundaries(score_value);")).unwrap()
+    else {
+        panic!("Expected boundaries");
+    };
+    assert!(boundaries.iter().all(|row| match row {
+        Value::List(fields) => fields[2] != Value::String("1/4".into()),
+        _ => false,
+    }));
+}
+
+#[test]
 fn compressed_musicxml_uses_the_declared_partwise_score() {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
@@ -1213,6 +1566,19 @@ fn audition_uses_instrument_names_and_programs_at_each_attack() {
     let changing = render("score { timeline { part \"Flute\" { @midi_event (1/2, \"program\", 43); 1/2 a4; 1/2 a4; }; }; };");
     assert_eq!(window(&changing, late), window(&flute, late));
     assert_eq!(window(&changing, rate + late), window(&cello, late));
+    let assigned = r#"
+        score { timeline { part "Lead" { @player "Solo"; @midi_program 1;
+            @midi_event (0/1, "program", 5);
+            @midi_event (1/2, "program", 43); 1/2 a4; 1/2 a4;
+        }; }; };
+        @soundfont (1, "Solo", "audition-test.sf2", 0, 2);
+        @midi_program (1, "Solo", 74);
+    "#;
+    let selected = render(assigned);
+    assert_eq!(window(&selected, late), window(&flute, late));
+    assert_eq!(window(&selected, rate + late), window(&cello, late));
+    assert!(run(&assigned.replace("\"Solo\", 74", "\"Unmatched\", 74")).is_err());
+    assert!(run(&assigned.replace("\"Solo\", 74", "\"Solo\", 129")).is_err());
     assert_eq!(
         render(include_str!("../../examples/instrument-study.carmen")).frame_count(),
         rate * 5

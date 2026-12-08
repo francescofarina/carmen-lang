@@ -30,6 +30,9 @@ score "Countercurrent" {
 Run and play. You should hear four even attacks in one bar. The pitches
 spell G–A–C–B in rising then falling order.
 
+To change the opening sound, use the piano-keys menu beside the player in
+**Parts**. [Choosing an audition instrument](studio_guide.md#choosing-an-audition-instrument)
+
 ## Give the flute an answer
 
 Below the theme, type `let answer = theme |> with_rh` and press **Tab**

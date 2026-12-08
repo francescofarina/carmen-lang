@@ -12,10 +12,12 @@ use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
+mod composition;
 mod generators;
 mod grid;
 mod harmonize;
 mod materials;
+mod orchestration;
 mod ranked_paths;
 mod score_grid;
 mod sequence;
@@ -1162,6 +1164,8 @@ impl BuiltinRegistry {
         );
         materials::register(&mut registry);
         generators::register(&mut registry);
+        composition::register(&mut registry);
+        orchestration::register(&mut registry);
 
         registry
     }

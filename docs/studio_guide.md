@@ -18,6 +18,14 @@ Solo a voice in **Parts** or use **Notation** to read the four lines with the
 opening repeat written out. **Return (150 bars)** is a longer project for
 twelve parts with shared source files.
 
+## Settings
+
+Choose **Carmen Studio → Settings…** (⌘,). Under **Appearance**, set the
+**Color theme** to **System**, **Light**, or **Dark**, and choose the **Source
+text size** used by the score editor and Function Lab. Studio remembers both.
+Under **Notation**, set the default heading font or choose a LilyPond
+executable. Use **Use Automatic** to return to automatic LilyPond detection.
+
 ## Editing and playback
 
 Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
@@ -31,6 +39,10 @@ Rest the pointer on a built-in name such as `range` or `with_rhythm` to read its
 **Return** keeps the current line’s indentation and adds a level after an opening brace, bracket or parenthesis. Between matching delimiters it creates an indented line for you to type on. Typing a closing delimiter on its own line aligns it with the opener.
 
 Use **Run Score** (⌘↵) to evaluate your edits and **Play** (⇧⌘P) to listen. In the entry file, select a complete top-level expression and use **Run Selection** (⌥↵) to evaluate it with preceding definitions in scope. A musical result plays as a temporary excerpt. **Return to Score** restores the earlier range, mix and zoom. Non-musical values appear beside the last playable result.
+
+With **Loop** off, **Play** normally starts at the playhead. If it is past
+the range's last audible note, playback starts at the beginning of that range
+when it contains audible music.
 
 Place the source cursor at a musical statement and choose **Insert Notes** (⌥⌘N). Type pitches, select notes on the treble staff, or choose a connected MIDI input. Set the duration and choose notes or a chord, then **Insert**. Studio writes an undoable Carmen edit. **File → Open Example → Multi-movement Rehearsal** demonstrates recurring players and labeled form.
 
@@ -55,17 +67,22 @@ Use MIDI output when you want a DAW or external instrument to receive
 the score’s program and controller data.
 
 Run the draft, then open **Parts** in the piano-roll inspector and click the
-piano-keys button for the player you want to hear. Choose a `.sf2` SoundFont,
-pick a preset by name, and click **Apply**. If the score is untitled, Studio
-first asks where to save it. Studio uses an existing bank inside the score
-folder or copies an external bank into `SoundFonts` beside the entry file.
+piano-keys button for a player. Pick a built-in instrument such as Cello or
+Flute directly from the menu, even before the first Save. The choice updates
+the part's opening General MIDI program and preserves its notes, transposition,
+and later program changes.
 
-Save the score to keep the choice in its Carmen source. To reset a part, open
-its picker and choose **Use Built-in Sound**. The preset applies to
-Studio Audio, WAV exports and delivery stems. It stays with that player in the
-selected movement even when you reorder the parts. Keep the SoundFonts in the
-project folder when moving the score. Save comparisons alongside the score
-to share the same banks. [SoundFont declarations](language_manual.md#auditioning-with-soundfonts)
+For a sampled sound, choose **SoundFont Preset…**, open a `.sf2` SoundFont,
+pick a preset by name, and click **Apply**. If the score is untitled, Studio
+first asks where to save it. It uses an existing bank inside the score folder
+or copies an external bank into `SoundFonts` beside the entry file.
+
+Save the score to keep either choice in its Carmen source. To remove a
+SoundFont preset, open **SoundFont Preset…** and choose **Use Built-in Sound**.
+The SoundFont preset applies to Studio Audio, WAV exports and delivery stems.
+It stays with that player in the selected movement when you reorder the
+parts. Keep SoundFonts in the project folder when moving the score. Save
+comparisons alongside the score to share the same banks. [SoundFont declarations](language_manual.md#auditioning-with-soundfonts)
 
 ## Passage navigation
 
@@ -105,6 +122,8 @@ Use **Takes → Name and Save Comparison** to write a `.carmencomparison` file w
 Save a source entry before adding `include "Sources/theme.carmen";` on its own line. Studio reloads shared source on each Run, and a comparison embeds the exact source used by each evaluated take. Move the folder with relative paths intact to continue drafting there. An approved comparison can still be played and exported with its included files missing.
 
 The **Project Files** sidebar has two views. **Includes** follows the order and nesting of each `include` statement and marks broken links. **Folders** shows Carmen source files where they live on disk. Click a file to edit it in the source pane. **Run Score** evaluates the entry with all current edits, and **Save** writes the edited project files.
+
+If one file fails during a project save, Studio restores earlier writes from that save and keeps your edits open for retry. Studio names any file it could not restore. Check that path and **File → Show Saved Versions** before retrying.
 
 In the multi-file *Return* example, `Return.carmen` includes `Material/Sections.carmen`, which includes `Phrases.carmen` from its own folder. Edit a phrase and run the score to update every part that uses it. The first **Save**, or **File → Copy Return Project…**, creates a writable project folder with your edits.
 
@@ -150,6 +169,10 @@ Open **Analysis → Texture by Section** to see each part’s sounding register 
 
 Use **Analysis → Harmonic Changes** to see where the sounding pitch-class set changes. Select a point to read its classes and show the passage up to the next change. Octave doublings count once, and cent deviations remain visible.
 
+Use **Analysis → Phrases and Cadences** to inspect the current movement. **Voices** plots individual phrase spans, **Ensemble** shows coordinated endings, and **Cadences** shows tonal arrivals with their key and evidence. Choose a result on the chart or from the picker. **Show Passage** selects its span, **Audition** plays it, and **Open Movement Notation** opens the engraved movement with the passage still selected. Try the **Overlapping Lines** study in Function Lab. [Phrase and cadence reference](language_manual.md#independent-layers-and-local-keys)
+
+With two takes available, choose **Analysis → Compare Phrase Analysis…** for side-by-side charts on the same movement-local time scale. A score with several movements pairs unique movement names, including reordered movements. Each column has its own result selection and can open or audition the selected passage in that take.
+
 Mark a passage with at least two attacks and choose **Analysis → Find Transposed Motif**. Studio uses the soloed or analysed part, or the first visible part, as the source. It searches the directed sounding intervals in monophonic parts. Choose an occurrence to jump to it and audition its rhythm and register.
 
 ## Auditioning variations
@@ -169,6 +192,8 @@ Select **harmonize** in Function Lab to try the eight-bar Harmony Study. Edit th
 Choose **Current project** in Function Lab to try expressions with the score’s functions and unsaved includes. Use **Run in Project** to see a returned value or audition a musical result. **Pin as A**, edit the expression, and run again to compare the two results on the same passage. **Append to Score** makes one undoable edit after a successful full experiment. Open the entry file before applying. Try the **solve_grid** study for a 16-bar quartet revision using [composer-defined rules](language_manual.md#composer-defined-rules).
 
 Choose **Imitation and Return** to hear how a rule can connect non-adjacent steps. Pin realization `1` as A, change the first value in `control realization(1, 1, 4)` to `2`, and run again. The flute’s upbeat shifts while the delayed answer and the return still satisfy their rules. For an impossible trial, change `+ 7` in `answer_at_the_fifth` to `+ 12`. The diagnostic names the rule and the two steps it connects. [Rules across a passage](language_manual.md#rules-across-a-passage)
+
+Choose **Texture and Form** to hear a phrase split between two players, an overlapping middle, and a return. Change the routes or movement order and run again. To inspect the form numerically, replace the last line with `returns;` or `density;`. [Texture and form reference](language_manual.md#building-and-inspecting-texture-and-form)
 
 Open **File → Open Example → A Quartet Revision** and choose bar 2. In **Controls**, audition realization `0` for the written quartet and `1` through `4` for different replacements. The tenor opening and alto answer can change while the other notes keep their pitches and timing. In **Function Lab → Current project**, run `original_issues;` to see the named rule each original attack failed. [Apply rules to written parts](language_manual.md#apply-rules-to-written-parts)
 
@@ -352,6 +377,7 @@ partway through a bar. Some sequencers round the imported loop to a full bar.
 | What you see | What to check |
 | --- | --- |
 | The editor plays an older draft | Run the score. Fix the first reported error, choose **Draft** if a comparison is open and check the displayed take. |
+| Studio Audio reports that playback stopped or there is no output device | Check the output in macOS **System Settings → Sound**, then try **Play** again. To hear the app through your Mac, choose **Studio Audio** from the transport's **Audition output** menu. |
 | The excerpt or WAV ends early | Clear the audition range and turn off solo or mute as needed. Use **Return to Score** if the transport is playing a selection. |
 | Save asks for a folder | Give an untitled score a `.carmen` filename, or choose a writable folder for a bundled project copy. With a comparison open, the save target is its `.carmencomparison` file. |
 | An included file cannot be opened | In **Project Files → Includes**, check the path relative to the source that declares it. Copy the full project folder when moving a score. |
@@ -365,6 +391,7 @@ partway through a bar. Some sequencers round the imported loop to a full bar.
 | New Score | ⌘N |
 | Open | ⌘O |
 | Save | ⌘S |
+| Settings | ⌘, |
 | Command Palette | ⌘K |
 | Find in Source | ⌘F |
 | Complete Name | ⌃⇧Space |

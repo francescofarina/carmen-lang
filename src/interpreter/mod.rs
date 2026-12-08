@@ -893,21 +893,27 @@ impl Interpreter {
     /// expression statement, or the returned value if a return statement is encountered.
     pub fn interpret(&mut self, program: &Program) -> Result<Value> {
         self.remaining_work = WORK_LIMIT;
-        fn soundfont(statement: &SpannedStatement) -> Option<&SpannedExpression> {
+        fn instrument_override(statement: &SpannedStatement) -> Option<(&str, &SpannedExpression)> {
             match &statement.node {
-                Statement::Metadata { key, value, .. } if key == "soundfont" => Some(value),
+                Statement::Metadata { key, value, .. }
+                    if key == "soundfont"
+                        || (key == "midi_program"
+                            && matches!(value.node, Expression::Tuple { .. })) =>
+                {
+                    Some((key, value))
+                }
                 _ => None,
             }
         }
         let choices = program
             .statements
             .iter()
-            .filter_map(soundfont)
-            .map(crate::soundfont::assignment)
+            .filter_map(instrument_override)
+            .map(|(key, value)| crate::soundfont::assignment(key, value))
             .collect::<Result<Vec<_>>>()?;
         let mut value = Value::Nil;
         for statement in &program.statements {
-            if soundfont(statement).is_some() {
+            if instrument_override(statement).is_some() {
                 continue;
             }
             match self.execute_statement(statement) {

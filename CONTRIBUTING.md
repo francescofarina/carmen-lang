@@ -25,7 +25,8 @@ This project and everyone participating in it is governed by our [Code of Conduc
 
 ### Prerequisites
 
-- [Rust](https://www.rust-lang.org/tools/install) (stable, beta, or nightly)
+- A current stable [Rust toolchain](https://www.rust-lang.org/tools/install). The locked dependencies require Rust 1.88 or later.
+- LilyPond 2.24.3 or later for the rendered-score tests.
 - Basic understanding of music theory is helpful but not required
 
 ### First Time Setup
@@ -33,8 +34,8 @@ This project and everyone participating in it is governed by our [Code of Conduc
 1. **Fork the repository** on GitHub
 2. **Clone your fork** locally:
    ```bash
-   git clone https://github.com/YOUR_USERNAME/carmen.git
-   cd carmen
+   git clone https://github.com/YOUR_USERNAME/carmen-lang.git
+   cd carmen-lang
    ```
 3. **Add the upstream remote**:
    ```bash
@@ -42,11 +43,11 @@ This project and everyone participating in it is governed by our [Code of Conduc
    ```
 4. **Build the project**:
    ```bash
-   cargo build
+   cargo build --locked
    ```
 5. **Run the tests**:
    ```bash
-   cargo test
+   cargo test --locked --all-features --all-targets
    ```
 
 ## Development Setup
@@ -55,10 +56,10 @@ This project and everyone participating in it is governed by our [Code of Conduc
 
 ```bash
 # Debug build (faster compilation, slower execution)
-cargo build
+cargo build --locked
 
 # Release build (slower compilation, faster execution)
-cargo build --release
+cargo build --release --locked
 ```
 
 ### Running Carmen
@@ -79,10 +80,11 @@ cargo run -- --parse input.carmen
 
 ### Development Tools
 
-- **Format code**: `cargo fmt`
-- **Lint code**: `cargo clippy`
-- **Run tests**: `cargo test`
-- **Generate documentation**: `cargo doc --open`
+- Format with `cargo fmt --all` and verify with `cargo fmt --all -- --check`.
+- Lint with `cargo clippy --locked --all-features --all-targets -- -D warnings`.
+- Run doc examples with `cargo test --locked --all-features --doc`.
+- With LilyPond installed, run `cargo test --locked --test mod rendered_score_fidelity -- --ignored` to check engraved PDFs and MIDI.
+- Generate the API reference with `cargo doc --locked --all-features --open`.
 
 ## Contributing Process
 
@@ -275,10 +277,10 @@ Always include tests for error conditions:
 
 The language manual, [Studio guide](docs/studio_guide.md), and
 [first-piece walkthrough](docs/studio_first_piece.md) live here. Studio bundles
-them from this checkout. After updating them, run `bun run docs:sync` in the
-sibling `carmen-website` checkout to refresh its preview copies. Run
-`bun run docs:sync --check` to compare the copies. Release manuals on the
-website follow their Cargo release tags.
+them from this checkout. The website publishes copies from the release tag
+selected in its `lib/release.ts`. When publishing a release's manuals, use
+that tag in this checkout, then run `bun run docs:sync` and
+`bun run docs:sync --check` in the sibling `carmen-website` checkout.
 
 ## Reporting Issues
 

@@ -1,5 +1,8 @@
 //! Exact written-score analysis for passage inspection and revision comparison.
 
+mod phrases;
+pub use phrases::{CadenceCandidate, EnsembleBoundary, PhraseSpan};
+
 use crate::common::fraction::Fraction;
 use crate::common::utils::gcd;
 use crate::core::{
@@ -56,7 +59,7 @@ pub struct VoiceAnalysis {
 #[derive(PartialEq)]
 struct WrittenEvent {
     time: Range<Fraction>,
-    pitches: Vec<(i32, String)>,
+    pitches: Vec<(i32, String, i32)>,
     dynamic: Option<Dynamic>,
     attributes: Vec<Attribute>,
 }
@@ -82,11 +85,11 @@ pub enum RhythmScope {
     },
 }
 
-struct FormSection {
-    movement: usize,
-    name: String,
-    label: Option<String>,
-    span: Range<Fraction>,
+pub(crate) struct FormSection {
+    pub(crate) movement: usize,
+    pub(crate) name: String,
+    pub(crate) label: Option<String>,
+    pub(crate) span: Range<Fraction>,
 }
 
 /// Register and simultaneous written voices over a rehearsal section or movement.
@@ -166,7 +169,7 @@ struct SectionEvent<'a> {
     voice: (&'a str, Option<u32>, usize),
     at: Fraction,
     duration: Fraction,
-    pitches: &'a [(i32, String)],
+    pitches: &'a [(i32, String, i32)],
     dynamic: Option<Dynamic>,
     attributes: &'a [Attribute],
 }
@@ -628,6 +631,133 @@ impl ScoreAnalysis {
             .collect()
     }
 
+    pub(crate) fn form_sections(&self) -> &[FormSection] {
+        &self.form
+    }
+
+    pub(crate) fn voice_density(&self) -> Vec<(Fraction, Fraction, i32)> {
+        let mut totals = TextureTotals::default();
+        for voice in &self.voices {
+            let mut active: Option<Range<Fraction>> = None;
+            for event in &voice.events {
+                if event.pitches.is_empty() || event.time.is_empty() {
+                    continue;
+                }
+                if let Some(span) = active.as_mut().filter(|span| span.end >= event.time.start) {
+                    span.end = span.end.max(event.time.end);
+                } else if let Some(span) = active.replace(event.time.clone()) {
+                    totals.add_voice(&span);
+                }
+            }
+            if let Some(span) = active {
+                totals.add_voice(&span);
+            }
+        }
+        totals.boundaries.entry(self.length).or_default();
+        let mut previous = ZERO;
+        let mut density = 0;
+        let mut profile = Vec::new();
+        for (at, delta) in totals.boundaries {
+            if delta == 0 && at != self.length {
+                continue;
+            }
+            if at > previous {
+                profile.push((previous, at, density));
+            }
+            previous = at;
+            density += delta;
+        }
+        profile
+    }
+
+    pub(crate) fn pitch_counts(&self) -> BTreeMap<i32, usize> {
+        let mut counts = BTreeMap::new();
+        for voice in &self.voices {
+            for event in &voice.events {
+                for (_, _, cents) in &event.pitches {
+                    *counts
+                        .entry(*cents + voice.sounding_shift * 100)
+                        .or_default() += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub(crate) fn duration_counts(&self) -> Result<BTreeMap<Fraction, (usize, usize)>> {
+        let mut counts = BTreeMap::<_, (usize, usize)>::new();
+        for event in self.voices.iter().flat_map(|voice| &voice.events) {
+            let duration = (event.time.end - event.time.start).checked(SPAN)?;
+            let (attacks, rests) = counts.entry(duration).or_default();
+            if event.pitches.is_empty() {
+                *rests += 1;
+            } else {
+                *attacks += 1;
+            }
+        }
+        Ok(counts)
+    }
+
+    pub(crate) fn section_recurrences(
+        &self,
+        transposed: bool,
+        mut budget: usize,
+    ) -> Result<Vec<(usize, usize, i32)>> {
+        let limit = || invalid("Section recurrence exceeds the analysis work limit");
+        budget = budget
+            .checked_sub(self.form.len().saturating_mul(self.voices.len()))
+            .ok_or_else(limit)?;
+        let mut players = BTreeMap::new();
+        for voice in &self.voices {
+            let address = &voice.address;
+            let part = players
+                .entry((address.movement, &address.name))
+                .or_insert(address.part);
+            if *part != address.part {
+                return Err(invalid(
+                    "Section recurrence needs distinct part names in each movement",
+                ));
+            }
+        }
+        let mut first = BTreeMap::new();
+        let mut matches = Vec::new();
+        for (index, section) in self.form.iter().enumerate() {
+            let events = self.section_events(section);
+            for event in &events {
+                budget = budget
+                    .checked_sub(1 + event.pitches.len())
+                    .ok_or_else(limit)?;
+            }
+            let Some(anchor) = events
+                .iter()
+                .find_map(|event| event.pitches.iter().map(|pitch| pitch.2).min())
+            else {
+                continue;
+            };
+            let base = if transposed { anchor } else { 0 };
+            let key = events
+                .iter()
+                .map(|event| {
+                    let mut pitches: Vec<_> =
+                        event.pitches.iter().map(|pitch| pitch.2 - base).collect();
+                    pitches.sort_unstable();
+                    Ok((
+                        event.voice,
+                        event.at.checked(SPAN)?,
+                        event.duration.checked(SPAN)?,
+                        pitches,
+                    ))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let length = (section.span.end - section.span.start).checked(SPAN)?;
+            let (original, pitch) = *first.entry((length, key)).or_insert((index, base));
+            if original != index {
+                matches.push((original + 1, index + 1, base - pitch));
+            }
+        }
+        Ok(matches)
+    }
+
     /// Export distinct written attacks at exact, score-global offsets.
     ///
     /// Passage exports include lane, shared-attack status and display bounds. A chord
@@ -954,7 +1084,13 @@ fn collect(
         let end = (start + event.duration.fraction).checked(SPAN)?;
         let mut pitches: Vec<_> = pitches
             .iter()
-            .map(|pitch| (pitch.sounding_semitone(), pitch.source()))
+            .map(|pitch| {
+                (
+                    pitch.sounding_semitone(),
+                    pitch.source(),
+                    pitch.sounding_cents(),
+                )
+            })
             .collect();
         pitches.sort_unstable();
         let mut attributes = event.attributes.clone();
