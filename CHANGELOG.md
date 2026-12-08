@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Route attacks across players, orchestrate independently timed lines with register and density rules, and assemble forms by reordering or repeating movements.
+- Inspect written register, voice density, pitch and rhythm distributions, and exact or transposed section returns.
+- Find phrase spans, coordinated ensemble endings, and cadence candidates with evidence for declared and local keys.
+- Assign a built-in General MIDI program to a named player from the top level of a score. Studio uses the same declaration for its instrument picker.
+- Add the Texture and Form, Phrases and Cadences, and Overlapping Lines studies and update the language and Studio manuals.
+
 ## [0.14.0](https://github.com/francescofarina/carmen-lang/compare/v0.13.1...v0.14.0) - 2026-12-07
 
 ### Added

@@ -1,0 +1,33 @@
+let gesture = 1/8 [g4, a4, g4, ~, d5, e5, f4, g4] mp;
+let players = orchestrate(gesture, [[g4, f5], [f4, c5]], [1, 2, 1, 1, 1, 1, 2]);
+
+let piece = score "Phrases and Cadences" {
+    @tempo 84;
+    @time_signature 4/4;
+    movement "Cadences" {
+        @key_signature "C";
+        timeline {
+            part "Piano" {
+                1/4 (g3, b3, d4, f4) mf;
+                1/4 (c3, e4, g4, c5) fermata;
+                1/4 (f3, a3, c4, f4) mp;
+                1/4 (c3, e4, g4, c5);
+                1/4 (g3, b3, d4, f4) mf;
+                1/4 (a3, c4, e4);
+                1/2 ~;
+                1/2 (f3, a3, c4) mp;
+                1/2 (g3, b3, d4);
+            };
+        };
+    };
+    movement "Changing Density" {
+        timeline {
+            part "Flute" { at(players, 0); };
+            part "Clarinet" { at(players, 1); };
+        };
+    };
+};
+
+let phrases = phrase_spans(piece);
+let cadences = cadence_candidates(piece);
+piece;

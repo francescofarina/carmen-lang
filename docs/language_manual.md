@@ -287,6 +287,12 @@ Set a 1-based General MIDI program with `@midi_program 74;` at the start of
 a part. Whole-score MIDI can change programs when that player returns in a
 new movement.
 
+Studio's built-in instrument picker writes `@midi_program (1, "Flute", 74);`
+at the top level. The number identifies the movement in score order, and
+the player uses its `@player` ID when one is declared. An assignment targets
+one player, sets its opening program, and selects its built-in sound. Later
+timed program changes and the part's written material remain in place.
+
 Studio’s built-in audition and CLI WAV export use synthesized timbres for
 General MIDI programs. A program change affects notes starting at or after that
 offset. With no program yet in effect, playback looks for a common name such
@@ -1758,6 +1764,150 @@ is one section. A chord counts as one active voice, a note held across a
 boundary contributes to both sections, and a release on the same beat as an
 attack adds no overlap. Instrument transposition is applied to the reported
 pitches. An entirely silent section has a row with empty part fields.
+
+### Building and inspecting texture and form
+
+Open **Texture and Form** in Studio’s **Function Lab** or run the
+[example score](../examples/texture-and-form.carmen). `hocket(phrase, routes, voices)`
+splits a timed phrase into one list of events per voice. Supply one one-based
+voice number per pitched attack. A chord stays together and a rest uses no
+route. Every lane keeps the phrase’s duration, and each routed attack keeps its
+pitch, local articulation and effective written dynamic. Use `at(lanes, 0)`
+for the first lane. The input must be contiguous and free of spanning slurs and
+pizzicato/arco switches. The voice count is limited to 32.
+
+Use `distribute_texture(phrase, routes, voices)` on the same kind of phrase to
+double or drop individual attacks. Give each pitched attack a list of distinct
+voice numbers. Use `[]` to leave that attack silent in every lane.
+
+```carmen export
+let phrase = 1/4 [c4, d4, ~, e4] mp;
+let layers = distribute_texture(phrase, [[1, 2], [], [2]], 2);
+score { timeline {
+    part "First" { at(layers, 0); };
+    part "Second" { at(layers, 1); };
+}; };
+```
+
+`arrange_movements(score, order)` takes a score built with explicit movement
+blocks and a nonempty list of one-based movement numbers. Duplicate numbers
+write out returns with the original movement’s parts and settings. For example,
+`[1, 2, 1]` builds an ABA form. A repeated movement keeps its name. Refer to it
+by number when selecting one occurrence. Picture cue IDs must stay unique.
+
+In Function Lab, change the last line to `returns;` or `density;` and run.
+On the CLI use
+`carmen --eval examples/texture-and-form.carmen 'returns;'`. These functions
+return ordinary lists that you can use in further composition:
+
+| Function | Each row |
+| --- | --- |
+| `form_sections(score)` | `[movement, name, rehearsal, start, end]` |
+| `texture_profile(score)` | `[movement, name, rehearsal, start, end, peak_voices, parts]`, with parts shaped as `[part, name, low_midi, high_midi, peak_voices]` |
+| `voice_density(score)` | `[start, end, active_voices]` for each span of constant density, including silence |
+| `section_recurrence(score, transposed=false)` | `[first_section, later_section, shift_cents]`, with section numbers referring to rows from `form_sections` |
+| `pitch_histogram(score)` | `[sounding_midi, noteheads]`, including instrumental transposition and cent offsets |
+| `rhythm_histogram(score)` | `[duration, attacks, rests]`, with each chord counting as one attack |
+
+Movement, part and section numbers start at one. Rehearsal labels are empty
+strings for unmarked sections. Bounds and durations are exact whole-note
+fractions such as `"1/8"`. Density counts simultaneous written voices, so a
+chord counts as one voice. Texture registers use integer MIDI numbers. The
+histograms count written events without expanding playback repeats.
+
+Recurrence matches each later section to the first matching section. It compares
+section lengths and written onsets, durations, rests and pitch cents in matching
+parts, staves and voices. Use distinct part names within each movement. The
+comparison ignores expression and notes that began before the section. With
+`transposed=true`, all pitches in a match may shift by the same number of cents.
+
+### Orchestrating phrases and finding cadences
+
+`orchestrate(phrase, registers, densities)` distributes a contiguous timed
+phrase across voices. Give each voice an inclusive `[low_pitch, high_pitch]`
+register and each pitched attack a density from zero to the number of voices.
+A density of zero omits that attack. Rests take no entry. The chosen voices
+must fit every pitch in the attack, including cent offsets. Carmen favors the
+eligible voices with the fewest prior assignments, breaking ties by register
+list order. When an attack cannot meet the requested density, Carmen identifies
+the attack and how many registers fit. Every lane keeps the original timing.
+The same phrase and voice-count limits as `distribute_texture` apply.
+
+```carmen export
+let phrase = 1/4 [c4, g4, ~, (e4, g4)] mp;
+let lanes = orchestrate(phrase, [[c4, g4], [d4, c5]], [1, 1, 2]);
+score { timeline {
+    part "First" { at(lanes, 0); };
+    part "Second" { at(lanes, 1); };
+}; };
+```
+
+`phrase_spans(score, minimum_gap=1/8)` returns
+`[movement, part, staff, voice, start, end, boundary]` rows. IDs start at one,
+with staff `0` for a direct part. The pass works independently by written voice.
+It marks a fermata, a gap at least as long as `minimum_gap`, a lengthened note
+before a leap of at least five semitones, or the end of the voice. A lengthened
+note must last at least twice as long as both neighboring notes. Bounds exclude
+the silence after the final attack.
+
+`cadence_candidates(score)` returns `[movement, start, arrival, end, kind]`
+rows for adjacent stable harmonies. Declare the **concert** key with
+`@key_signature` at score, movement, or timeline level. The analysis accounts
+for instrumental transposition and requires each harmony to last at least an
+eighth note. It looks for perfect and imperfect authentic, plagal, deceptive,
+and half cadences. Half-cadence candidates end at silence or the movement’s
+end. These are harmonic candidates for review, based on chord classes and
+outer pitches. Undeclared keys and sonorities with cent offsets yield no
+candidate for that transition. Both functions use written score time and
+exact whole-note fractions.
+
+In Studio, open the [Phrases and Cadences study](../examples/phrases-and-cadences.carmen)
+or choose **Analysis → Phrases and Cadences** on an evaluated score. On the CLI,
+run `carmen --eval examples/phrases-and-cadences.carmen 'cadences;'`.
+
+### Independent layers and local keys
+
+`orchestrate_layers(layers, registers, maximum_voices)` accepts a list of
+`[phrase, densities]` pairs. Each phrase has its own durations and rests,
+starting at zero. Supply a leading rest to delay a layer. Each density gives
+the number of players for one pitched attack. A player stays occupied through
+the written end, including when another layer enters. The maximum applies to
+all simultaneous assignments. Carmen preserves the pitches, durations and
+local expression, and can reconsider earlier assignments when a later attack
+requires a particular register. It reports whether the density exceeds the
+maximum, no assignment fits, or the bounded search runs out of work.
+
+```carmen export
+let held = 1/2 c4 p;
+let answer = [1/4 ~, 1/4 a3 mf];
+let players = orchestrate_layers([[held, [1]], [answer, [1]]],
+    [[g3, d4], [b3, g4]], 2);
+score { timeline {
+    part "Cello" { at(players, 0); };
+    part "Viola" { at(players, 1); };
+}; };
+```
+
+`tonal_cadences(score)` adds `key` and `evidence` to each `cadence_candidates`
+row. It follows agreed key changes declared in concert-pitch parts as well
+as the score, movement, and timeline. Evidence is `"declared"`, `"key change"`
+when harmony resolves into a newly declared key, or `"local"` when a
+predominant–dominant–tonic pattern supports a different key. It can bridge
+a sounding transition shorter than an eighth note, such as a suspension that
+resolves after the other voices. It does not bridge silence. These are local
+harmonic readings. Inferring a local key does not change the score’s key
+signature or distinguish a brief tonicization from a longer modulation.
+
+`ensemble_boundaries(score, tolerance=1/8)` returns
+`[movement, start, earliest_ending, latest_ending, closing_voices, active_voices]`.
+It groups written phrase endings within `tolerance` of the earliest one and
+reports clusters where at least two voices and a majority of active voices
+close. A voice that keeps sounding across the boundary counts as active even
+when it does not close. The start marks the earliest beginning of the closing
+phrases and can be used with the latest ending for audition.
+
+The [Overlapping Lines study](../examples/overlapping-lines.carmen) combines
+all three operations. Evaluate `tonality;` or `endings;` to inspect its results.
 
 ### Trialling named controls and preparing a revised handoff
 

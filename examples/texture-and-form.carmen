@@ -1,0 +1,28 @@
+let gesture = [1/4 c5 mp, 1/8 ~, 1/8 (e5, g5), 1/2 d5 p];
+let exchange = hocket(gesture, [1, 2, 1], 2);
+
+let movements = score "Texture and Form" {
+    @tempo 88;
+    @time_signature 4/4;
+    movement "Exchange" {
+        timeline {
+            part "Vibraphone" { @rehearsal "Interlock"; at(exchange, 0); };
+            part "Marimba" { at(exchange, 1); };
+        };
+    };
+    movement "Overlap" {
+        timeline {
+            part "Vibraphone" { @rehearsal "Sustain"; 1/1 (c5, e5) p; };
+            part "Marimba" { 1/2 ~; 1/2 g4 mp; };
+        };
+    };
+};
+
+let arranged = arrange_movements(movements, [1, 2, 1]);
+let sections = form_sections(arranged);
+let returns = section_recurrence(arranged);
+let texture = texture_profile(arranged);
+let density = voice_density(arranged);
+let pitches = pitch_histogram(arranged);
+let rhythms = rhythm_histogram(arranged);
+arranged;

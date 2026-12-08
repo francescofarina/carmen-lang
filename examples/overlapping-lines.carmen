@@ -1,0 +1,31 @@
+let held = [1/2 c4 p, 1/4 e4];
+let lower = [1/4 ~, 1/4 a3 mf, 1/8 ~, 1/8 b3];
+let players = orchestrate_layers([[held, [1, 1]], [lower, [1, 1]]],
+    [[g3, d4], [b3, g4]], 2);
+
+let piece = score "Overlapping Lines" {
+    @tempo 84;
+    movement "Local Keys" {
+        @key_signature "C";
+        timeline {
+            part "Piano" {
+                1/4 (g3, b3, d4, f4); 1/4 (c3, e4, g4, c5);
+                1/4 (a3, c4, e4); 1/4 (d3, fs3, a3, c4);
+                1/2 (g3, b3, d4, g4); 1/4 ~;
+                1/4 (a3, cs4, e4, g4);
+                @key_signature "D";
+                1/2 (d3, fs3, a3, d5); 1/2 ~;
+            };
+        };
+    };
+    movement "Held Notes" {
+        timeline {
+            part "Cello" { at(players, 0); };
+            part "Viola" { at(players, 1); };
+        };
+    };
+};
+
+let tonality = tonal_cadences(piece);
+let endings = ensemble_boundaries(piece);
+piece;

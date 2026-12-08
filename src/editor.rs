@@ -62,6 +62,24 @@ const STUDIES: &[Study] = &[
         title: Some("Recurrence Study"),
         source: include_str!("../examples/recurrence-study.carmen"),
     },
+    Study {
+        name: "texture-and-form",
+        function: "hocket",
+        title: Some("Texture and Form"),
+        source: include_str!("../examples/texture-and-form.carmen"),
+    },
+    Study {
+        name: "phrases-and-cadences",
+        function: "cadence_candidates",
+        title: Some("Phrases and Cadences"),
+        source: include_str!("../examples/phrases-and-cadences.carmen"),
+    },
+    Study {
+        name: "overlapping-lines",
+        function: "orchestrate_layers",
+        title: Some("Overlapping Lines"),
+        source: include_str!("../examples/overlapping-lines.carmen"),
+    },
 ];
 
 pub fn function_study(name: &str) -> Option<&'static str> {

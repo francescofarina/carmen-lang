@@ -3,7 +3,7 @@
 use crate::ast::{Expression, Literal, SpannedExpression};
 use crate::audio::SAMPLE_RATE;
 use crate::common::fraction::Fraction;
-use crate::core::{ContextChange, MetadataKey, MetadataValue, Part, Score};
+use crate::core::{ContextChange, MetadataKey, MetadataValue, MidiEvent, Part, Score};
 use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::performance::invalid;
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
@@ -29,15 +29,23 @@ pub struct SoundFontChoice {
 pub(crate) struct Assignment {
     movement: usize,
     player: String,
-    choice: Option<SoundFontChoice>,
+    choice: InstrumentChoice,
     span: Span,
 }
 
-pub(crate) fn assignment(value: &SpannedExpression) -> Result<Assignment> {
+enum InstrumentChoice {
+    SoundFont(Option<SoundFontChoice>),
+    Program(u8),
+}
+
+pub(crate) fn assignment(key: &str, value: &SpannedExpression) -> Result<Assignment> {
     let usage = || {
-        ErrorSource::Music(
-        "Use @soundfont (movement, \"player\", \"relative file.sf2\", bank, program) or @soundfont (movement, \"player\", \"\") for built-in sound. Movement and program start at 1. Banks range from 0 to 255.".into(),
-    ).with_span(value.span)
+        let message = if key == "midi_program" {
+            "Use @midi_program (movement, \"player\", program). Movement starts at 1 and program ranges from 1 to 128."
+        } else {
+            "Use @soundfont (movement, \"player\", \"relative file.sf2\", bank, program) or @soundfont (movement, \"player\", \"\") for built-in sound. Movement and program start at 1. Banks range from 0 to 255."
+        };
+        ErrorSource::Music(message.into()).with_span(value.span)
     };
     let Expression::Tuple { elements } = &value.node else {
         return Err(usage());
@@ -51,16 +59,20 @@ pub(crate) fn assignment(value: &SpannedExpression) -> Result<Assignment> {
     let Expression::Literal(Literal::String(player)) = &player.node else {
         return Err(usage());
     };
-    let Expression::Literal(Literal::String(path)) = &path.node else {
-        return Err(usage());
-    };
     if player.is_empty() || movement.fract() != 0.0 || !(1.0..=u32::MAX.into()).contains(&movement)
     {
         return Err(usage());
     }
-    let choice = match numbers {
-        [] if path.is_empty() => None,
-        [bank, program] => {
+    let choice = match (key, &path.node, numbers) {
+        ("midi_program", Expression::Literal(Literal::Number(program)), [])
+            if program.fract() == 0.0 && (1.0..=128.0).contains(program) =>
+        {
+            InstrumentChoice::Program(*program as u8)
+        }
+        ("soundfont", Expression::Literal(Literal::String(path)), []) if path.is_empty() => {
+            InstrumentChoice::SoundFont(None)
+        }
+        ("soundfont", Expression::Literal(Literal::String(path)), [bank, program]) => {
             let Expression::Literal(Literal::Number(bank)) = bank.node else {
                 return Err(usage());
             };
@@ -77,11 +89,11 @@ pub(crate) fn assignment(value: &SpannedExpression) -> Result<Assignment> {
             {
                 return Err(usage());
             }
-            Some(SoundFontChoice {
+            InstrumentChoice::SoundFont(Some(SoundFontChoice {
                 file,
                 bank: bank as u8,
                 program: program as u8,
-            })
+            }))
         }
         _ => return Err(usage()),
     };
@@ -105,7 +117,7 @@ pub(crate) fn assign(score: &mut Score, assignments: Vec<Assignment>) -> Result<
     for assignment in assignments {
         let bad_target = || {
             ErrorSource::Music(format!(
-            "SoundFont needs one player named '{}' in movement {}. Use @player to distinguish duplicate names.",
+            "Instrument assignment needs one player named '{}' in movement {}. Use @player to distinguish duplicate names.",
             assignment.player, assignment.movement,
         )).with_span(assignment.span)
         };
@@ -131,13 +143,28 @@ pub(crate) fn assign(score: &mut Score, assignments: Vec<Assignment>) -> Result<
         }
         part.context_changes
             .retain(|change| change.key != MetadataKey::SoundFont);
-        if let Some(choice) = assignment.choice {
-            part.add_context_change(ContextChange {
-                key: MetadataKey::SoundFont,
-                value: MetadataValue::SoundFont(Box::new(choice)),
-                time_offset: Fraction::new(0, 1),
-            });
-        }
+        let (key, value) = match assignment.choice {
+            InstrumentChoice::SoundFont(Some(choice)) => (
+                MetadataKey::SoundFont,
+                MetadataValue::SoundFont(Box::new(choice)),
+            ),
+            InstrumentChoice::SoundFont(None) => continue,
+            InstrumentChoice::Program(program) => {
+                part.context_changes.retain(|change| {
+                    change.key != MetadataKey::MidiProgram
+                        && !matches!(change.value, MetadataValue::MidiEvent(at, MidiEvent::Program(_)) if at.numerator == 0)
+                });
+                (
+                    MetadataKey::MidiProgram,
+                    MetadataValue::Number(f64::from(program)),
+                )
+            }
+        };
+        part.add_context_change(ContextChange {
+            key,
+            value,
+            time_offset: Fraction::new(0, 1),
+        });
     }
     Ok(())
 }

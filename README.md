@@ -36,8 +36,8 @@
 
 ## Prerequisites
 
-- **Rust toolchain** (for installation via cargo or building from source)
-- **LilyPond** (optional, for generating beautiful sheet music from exported `.ly` files)
+- A current stable Rust toolchain. The locked dependencies require Rust 1.88 or later.
+- LilyPond 2.24.3 or later for engraving and the rendered-score checks.
 
 ## Installation
 
@@ -46,10 +46,11 @@
 The easiest way to install Carmen is through Cargo, Rust's package manager:
 
 ```bash
-cargo install carmen-lang
+cargo install carmen-lang --locked
+carmen --version
 ```
 
-This will download, compile, and install the `carmen` executable from [crates.io](https://crates.io/).
+This will download, compile, and install the `carmen` executable from [crates.io](https://crates.io/). Use the manual for the version reported by the executable. If an older installation is on `PATH`, run the binary from your checkout as `./target/release/carmen` after building it.
 
 ### Building from Source
 
@@ -91,12 +92,12 @@ Run `carmen` without arguments to experiment in the interactive Read-Eval-Print 
 carmen
 ```
 ```
-carmen Language REPL
-Type 'exit' or press Ctrl+C to quit
-carmen> 1/4 c4;
-carmen> let theme = [1/8 [c4, d, e, f, g, a, b, c5]];
-carmen> theme |> transpose(2);
+let theme = 1/8 [c4, d, e, f, g, a, b, c5];
+theme |> transpose(2)
+\quit
 ```
+
+The first line defines a binding. The second prints its transposition. Press **Ctrl+D** or use `\quit` to exit.
 
 ### Exporting a Score
 
@@ -125,7 +126,9 @@ Carmen provides flags to inspect the compilation process, which is useful for de
 - `--tokenize`: Shows the stream of tokens from the lexer.
 - `--parse`: Displays the Abstract Syntax Tree (AST).
 - `--inspect`: Provides a more detailed, human-readable view of the AST.
+- `--graph`: Lists the top-level composition bindings and their connections. Use `--graph-edit` to print a revised binding for review. [Composition graph commands](docs/language_manual.md#inspect-a-composition-graph)
 - `--lsp`: Provides completion, hover help, and syntax diagnostics to editors through the [language server](docs/language_manual.md#editor-integration).
+- `--mcp`: Exposes function search and score checks to a compatible local AI client. [MCP setup](docs/language_manual.md#llm-integration)
 
 Open your project in [VS Code](editors/vscode/README.md) or [Neovim](editors/neovim/README.md) for in-editor highlighting, completion, help and diagnostics.
 
@@ -172,9 +175,15 @@ lilypond example.ly
 
 For a complete guide to the language syntax and features, please see the [**Language Manual**](docs/language_manual.md).
 
-See the [Studio User Guide](docs/studio_guide.md) and the [Countercurrent Walkthrough](docs/studio_first_piece.md) for the native composition workflow.
+For the native composition workflow, see the [Studio build README](https://github.com/francescofarina/carmen-mac), the [Studio User Guide](docs/studio_guide.md), and the [Countercurrent walkthrough](docs/studio_first_piece.md).
 
 ## Examples
+
+[Texture and Form](examples/texture-and-form.carmen) distributes a phrase between two players, assembles an ABA form, and measures section recurrence, voice density, register, pitch and rhythm. Try it in Studio’s Function Lab or follow the [language reference](docs/language_manual.md#building-and-inspecting-texture-and-form).
+
+[Phrases and Cadences](examples/phrases-and-cadences.carmen) demonstrates register and density rules for orchestration alongside automatic phrase and cadence candidates. Studio’s analysis charts let you select and audition each passage. [Language reference](docs/language_manual.md#orchestrating-phrases-and-finding-cadences)
+
+[Overlapping Lines](examples/overlapping-lines.carmen) adds independently timed material, local-key analysis, and coordinated ensemble endings. Compare revisions under **Analysis → Compare Phrase Analysis…**. [Language reference](docs/language_manual.md#independent-layers-and-local-keys)
 
 ### Basic Melody
 ```carmen
@@ -248,24 +257,27 @@ If you want to contribute to Carmen or work on the project for development purpo
 1.  **Clone the repository:**
     ```bash
     git clone https://github.com/francescofarina/carmen-lang.git
-    cd carmen
+    cd carmen-lang
     ```
 2.  **Build in debug mode:**
     ```bash
-    cargo build
+    cargo build --locked
     ```
 3.  **Run tests:**
     ```bash
-    cargo test
+    cargo test --locked --all-features --all-targets
     ```
 4.  **Run with your changes:**
     ```bash
     cargo run -- your_script.carmen
     ```
 
-With LilyPond 2.24.3 or later installed, run the same PDF and MIDI regression check as CI.
+Run the formatting, lint, and documentation checks. With LilyPond installed, also run the PDF and MIDI regression check.
 
 ```bash
+cargo fmt --all -- --check
+cargo clippy --locked --all-features --all-targets -- -D warnings
+cargo test --locked --all-features --doc
 cargo test --locked --test mod rendered_score_fidelity -- --ignored
 ```
 

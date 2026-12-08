@@ -417,13 +417,7 @@ impl Performance {
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| "Score".into())
             };
-            let cue = ctx
-                .iter()
-                .rev()
-                .find_map(|change| match (&change.key, &change.value) {
-                    (MetadataKey::Cue, MetadataValue::Cue(cue)) => Some(cue.clone()),
-                    _ => None,
-                });
+            let cue = crate::core::context::cue(ctx.iter()).cloned();
             if let Some(cue) = &cue {
                 if !cue_ids.insert(cue.id.clone()) {
                     return Err(invalid(format!(
