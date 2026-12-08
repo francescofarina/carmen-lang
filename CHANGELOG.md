@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1](https://github.com/francescofarina/carmen-lang/compare/v0.14.0...v0.14.1) - 2026-12-08
+
+### Added
+
+- add orchestration, form and score analysis ([#70](https://github.com/francescofarina/carmen-lang/pull/70))
+
 ### Added
 
 - Route attacks across players, orchestrate independently timed lines with register and density rules, and assemble forms by reordering or repeating movements.
