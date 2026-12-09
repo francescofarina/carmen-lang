@@ -28,7 +28,7 @@ executable. Use **Use Automatic** to return to automatic LilyPond detection.
 
 ## Editing and playback
 
-Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
+Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). You can keep multiple scores open at once: **File → New Score** (⌘N) and **File → Open…** open separate windows (or bring an already-open score forward), and the **Window** menu switches between them. The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
 
 Press **⌘K** to open the Command Palette. Type a command or an example name, use **↑** and **↓** to select a result, then press **Return**. Try `function lab` or `instrument study`. Press **Escape** to return to your previous focus. The same commands remain available in the menus.
 
@@ -159,7 +159,7 @@ Use **Analysis → Changed Bars** on an A/B pair to jump to a written pitch, spe
 
 Use **Analysis → Compare Form** after moving a movement, inserting a section or changing the players. Studio matches movement and rehearsal labels and reports which sections moved, changed, appeared or disappeared. It flags ambiguous labels. A saved comparison can retain different part layouts. Use `anchor` on a timed note or chord and `@replace_pitch` in the enclosing timeline to tie a correction to the specific occurrence, player and rehearsal section.
 
-Open **File → Open Example → Generated Motif** and click a note in the piano roll or browse with **Note Source → Next Visible Note**. The note inspector can show the written note or chord, the transformation such as `transpose` or `shuffle_pitches`, and the statement that uses the transformed material. An older take or expanded project source opens in a read-only source view.
+Open **File → Open Example → Generated Motif** and click a note in the piano roll or browse with **Note Source → Next Visible Note**. The note inspector can show the written note or chord, the transformation such as `transpose` or `shuffle_pitches`, and the statement that uses the transformed material. In a multi-file project, clicking a note or choosing **Show Source** switches directly to the defining included `.carmen` file in the editor. An older take opens in a read-only source view.
 
 Select the notes in a phrase definition and choose **Analysis → Find Selected Phrase Uses**, or choose **Find Note Uses** on a traced note. Studio outlines the matching notes in the evaluated take and lists their written use sites. Click a result to select its passage. A use site inside a loop can produce multiple sounded occurrences.
 
