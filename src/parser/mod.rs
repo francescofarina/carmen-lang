@@ -68,6 +68,8 @@ enum CommentContext {
     Standalone,
 }
 
+const MAX_PARSE_DEPTH: usize = 64;
+
 /// Recursive descent parser for the Carmen language.
 ///
 /// The parser consumes a stream of tokens and produces an Abstract Syntax Tree (AST).
@@ -79,6 +81,8 @@ pub struct Parser {
     current: usize,
     /// Collected comments with positioning information
     comments: Vec<CommentInfo>,
+    /// Current expression/block recursion depth
+    depth: usize,
 }
 
 impl Parser {
@@ -88,7 +92,18 @@ impl Parser {
             tokens,
             current: 0,
             comments: Vec::new(),
+            depth: 0,
         }
+    }
+
+    fn with_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(self.error("Maximum nesting depth exceeded"));
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
     }
 
     /// Collects comments from the current position based on the given context.
@@ -539,6 +554,10 @@ impl Parser {
     /// or expressions (set). If all expressions are pitch class numbers (0-11),
     /// creates a specialized pitch class set.
     fn set_or_block(&mut self) -> Result<SpannedExpression> {
+        self.with_depth(|this| this.set_or_block_inner())
+    }
+
+    fn set_or_block_inner(&mut self) -> Result<SpannedExpression> {
         let start = self.current_token().span.start;
         self.consume(TokenType::LeftBrace, "Expected '{'")?;
 
@@ -1148,7 +1167,7 @@ impl Parser {
     fn unary(&mut self) -> Result<SpannedExpression> {
         if let Some(op) = self.match_unary_op() {
             let start = self.previous_token().span.start;
-            let operand = self.unary()?;
+            let operand = self.with_depth(Self::unary)?;
             let span = Span::new(start, operand.span.end);
             return Ok(Spanned {
                 node: Expression::Unary {
@@ -1268,7 +1287,7 @@ impl Parser {
     }
 
     fn expression(&mut self) -> Result<SpannedExpression> {
-        self.pipe()
+        self.with_depth(Self::pipe)
     }
 
     fn variable_declaration(&mut self) -> Result<SpannedStatement> {

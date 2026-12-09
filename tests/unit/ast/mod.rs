@@ -121,12 +121,15 @@ mod literal_tests {
     #[test]
     fn test_is_attribute() {
         assert!(Literal::is_attribute("staccato"));
-        assert!(Literal::is_attribute("legato"));
         assert!(Literal::is_attribute("accent"));
         assert!(Literal::is_attribute("tenuto"));
-        assert!(Literal::is_attribute("marcato"));
-        assert!(Literal::is_attribute("sforzando"));
+        assert!(Literal::is_attribute("fermata"));
+        assert!(Literal::is_attribute("pizzicato"));
+        assert!(Literal::is_attribute("arco"));
 
+        assert!(!Literal::is_attribute("legato"));
+        assert!(!Literal::is_attribute("marcato"));
+        assert!(!Literal::is_attribute("sforzando"));
         assert!(!Literal::is_attribute("loud"));
         assert!(!Literal::is_attribute("fast"));
         assert!(!Literal::is_attribute(""));

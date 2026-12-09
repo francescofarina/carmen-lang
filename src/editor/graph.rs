@@ -361,10 +361,20 @@ pub fn passage_trial_source(
     expression: &str,
 ) -> Result<String> {
     let statements = entry_statements(source)?;
+    let is_instrument_override = |statement: &SpannedStatement| match &statement.node {
+        Statement::Metadata { key, value, .. } => {
+            key == "soundfont"
+                || (key == "midi_program" && matches!(value.node, Expression::Tuple { .. }))
+        }
+        _ => false,
+    };
     let Some(SpannedStatement {
         node: Statement::Expression(output),
         ..
-    }) = statements.last()
+    }) = statements
+        .iter()
+        .rev()
+        .find(|statement| !is_instrument_override(statement))
     else {
         return Err(problem(
             "End the project entry with a score expression before trying a passage",

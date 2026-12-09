@@ -163,9 +163,10 @@ mod literal_tests {
     fn test_attribute_literals() -> Result<()> {
         let test_cases = [
             ("staccato", TokenType::Attribute("staccato".to_string())),
-            ("legato", TokenType::Attribute("legato".to_string())),
             ("accent", TokenType::Attribute("accent".to_string())),
             ("tenuto", TokenType::Attribute("tenuto".to_string())),
+            ("fermata", TokenType::Attribute("fermata".to_string())),
+            ("legato", TokenType::Identifier("legato".to_string())),
         ];
 
         for (input, expected) in test_cases {

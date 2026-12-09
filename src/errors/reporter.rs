@@ -43,7 +43,10 @@ pub fn report<W: Write>(
     let end_pos = span.end;
 
     // Extract the line containing the error
-    let line = source.lines().nth(start_pos.line - 1).unwrap_or("");
+    let line = source
+        .lines()
+        .nth(start_pos.line.saturating_sub(1))
+        .unwrap_or("");
 
     // Calculate formatting widths for consistent alignment
     let line_num_str = start_pos.line.to_string();
@@ -64,8 +67,13 @@ pub fn report<W: Write>(
     writeln!(writer, " {line_num_str} | {line}")?;
 
     // Create visual indicators pointing to the error location
-    let padding = " ".repeat(start_pos.column.saturating_sub(1));
-    let span_width = std::cmp::max(1, end_pos.offset - start_pos.offset);
+    let col = start_pos.column.saturating_sub(1);
+    let padding = " ".repeat(col);
+    let remaining = line.chars().count().saturating_sub(col).max(1);
+    let span_width = end_pos
+        .offset
+        .saturating_sub(start_pos.offset)
+        .clamp(1, remaining);
     let carets = if span_width == 1 {
         "^".to_string() // Single character error
     } else {

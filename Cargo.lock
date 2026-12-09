@@ -21,7 +21,6 @@ dependencies = [
  "hound",
  "lsp-server",
  "midly",
- "percent-encoding",
  "pulldown-cmark",
  "roxmltree",
  "rustfft",
@@ -251,12 +250,6 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
 ]
-
-[[package]]
-name = "percent-encoding"
-version = "2.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "primal-check"

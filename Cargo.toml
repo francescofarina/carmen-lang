@@ -21,7 +21,6 @@ path = "src/lib.rs"
 hound = "3.5.1"
 lsp-server = "0.7"
 midly = { version = "0.5.3", default-features = false, features = ["std", "strict"] }
-percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"], optional = true }
 roxmltree = "0.21.1"
 rustfft = "6.4.1"

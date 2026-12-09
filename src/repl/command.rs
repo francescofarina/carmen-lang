@@ -51,7 +51,7 @@ pub fn read_command<H: Helper, I: History>(editor: &mut Editor<H, I>) -> ReplCom
                         ReplCommand::Functions(s["\\functions".len()..].trim().to_owned())
                     }
                     "\\clear" => ReplCommand::Clear,
-                    "\\quit" => ReplCommand::Quit,
+                    "\\quit" | "quit" | "exit" => ReplCommand::Quit,
                     // Parse \view command with variable name argument
                     s if s.starts_with("\\view") => {
                         let var_name = s.trim_start_matches("\\view").trim();

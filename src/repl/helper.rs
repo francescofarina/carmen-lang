@@ -207,13 +207,62 @@ impl Highlighter for ReplHelper {
     }
 }
 
+fn delimiters_balanced(input: &str) -> bool {
+    let mut stack = Vec::new();
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+
+    while let Some(ch) = chars.next() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                in_comment = true;
+            }
+            '{' | '[' | '(' => stack.push(ch),
+            '}' | ']' | ')' => {
+                let expected = match ch {
+                    '}' => '{',
+                    ']' => '[',
+                    ')' => '(',
+                    _ => unreachable!(),
+                };
+                if stack.pop() != Some(expected) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    stack.is_empty()
+}
+
 impl Validator for ReplHelper {
-    /// Validates input (currently accepts all input as valid).
-    ///
-    /// This could be extended to provide real-time syntax validation
-    /// for Carmen language constructs in the future.
-    fn validate(&self, _ctx: &mut ValidationContext) -> rustyline::Result<ValidationResult> {
-        Ok(ValidationResult::Valid(None))
+    /// Checks delimiter balance so multi-line blocks continue onto the next line.
+    fn validate(&self, ctx: &mut ValidationContext) -> rustyline::Result<ValidationResult> {
+        if delimiters_balanced(ctx.input()) {
+            Ok(ValidationResult::Valid(None))
+        } else {
+            Ok(ValidationResult::Incomplete)
+        }
     }
 }
 
@@ -245,5 +294,17 @@ mod tests {
             helper.get_completions("\\fun")[0].replacement,
             "\\functions"
         );
+    }
+
+    #[test]
+    fn delimiter_balance_ignores_strings_and_comments() {
+        assert!(delimiters_balanced("let x = 1;"));
+        assert!(!delimiters_balanced("score {"));
+        assert!(!delimiters_balanced("let x = [1, 2"));
+        assert!(delimiters_balanced("let s = \"{\";"));
+        assert!(delimiters_balanced("let x = 1; // { unclosed"));
+        assert!(delimiters_balanced(
+            "score {\n  timeline { part \"A\" { 1/4 c4; }; };\n};"
+        ));
     }
 }

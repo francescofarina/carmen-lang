@@ -168,6 +168,7 @@ fn call(name: &str, args: &Value) -> Option<Result<Value, String>> {
             &score(argument("before")?).map_err(|error| format!("Before: {error}"))?,
             &score(argument("after")?).map_err(|error| format!("After: {error}"))?,
             args.get("movement")
+                .filter(|value| !value.is_null())
                 .map(|_| argument("movement"))
                 .transpose()?,
         ))(),

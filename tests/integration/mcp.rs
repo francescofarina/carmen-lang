@@ -95,6 +95,17 @@ fn local_mcp_validates_and_compares_the_first_piece_revision() {
             assert_eq!(change["part"], "Flute");
             assert_eq!(change["kinds"], json!(["rhythm"]));
         }
+        let comparison_null_movement = send(
+            8,
+            "tools/call",
+            json!({
+                "name":"compare_scores", "arguments":{"before":original, "after":revised, "movement":null}
+            }),
+        );
+        assert_eq!(
+            comparison_null_movement["result"]["structuredContent"]["status"],
+            "comparable"
+        );
         let invalid = send(
             6,
             "tools/call",

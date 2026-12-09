@@ -19,7 +19,7 @@ jobs:
         toolchain: [stable, beta, nightly]
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust toolchain
         run: rustup update ${{ matrix.toolchain }} && rustup default ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
@@ -34,7 +34,7 @@ jobs:
         toolchain: [stable, beta, nightly]
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust toolchain
         run: rustup update ${{ matrix.toolchain }} && rustup default ${{ matrix.toolchain }}
       - uses: Swatinem/rust-cache@v2
@@ -44,7 +44,7 @@ jobs:
   format:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust toolchain
         run: rustup update nightly && rustup default nightly && rustup component add rustfmt
       - uses: Swatinem/rust-cache@v2
@@ -55,7 +55,7 @@ jobs:
     name: Render score fidelity fixtures
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust toolchain
         run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
@@ -70,7 +70,7 @@ jobs:
     name: Clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set up Rust toolchain
         run: rustup update stable && rustup default stable && rustup component add clippy
       - uses: Swatinem/rust-cache@v2
