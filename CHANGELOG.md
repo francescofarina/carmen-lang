@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.3](https://github.com/francescofarina/carmen-lang/compare/v0.14.2...v0.14.3) - 2026-12-09
+
+### Added
+
+- add wasm32 target support and public audition::render_source API ([#74](https://github.com/francescofarina/carmen-lang/pull/74))
+
 ## [0.14.2](https://github.com/francescofarina/carmen-lang/compare/v0.14.1...v0.14.2) - 2026-12-09
 
 ### Fixed
