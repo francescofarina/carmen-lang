@@ -1,6 +1,7 @@
 //! Convert an editable partwise MusicXML score to Carmen source.
 
 use crate::common::fraction::Fraction;
+use crate::common::utils::quote;
 use crate::core::context::measures;
 use crate::core::{Attribute, Dynamic, Pitch};
 use crate::errors::{Position, Span};
@@ -78,15 +79,6 @@ fn value<'a>(node: Xml<'a>, name: &str) -> Option<&'a str> {
     child(node, name)
         .and_then(|node| node.text())
         .map(str::trim)
-}
-
-pub(crate) fn quote(text: &str) -> String {
-    format!(
-        "\"{}\"",
-        text.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace(['\n', '\r'], " ")
-    )
 }
 
 fn limited(time: Time) -> Result<Time> {

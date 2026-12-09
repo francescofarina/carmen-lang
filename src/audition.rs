@@ -13,6 +13,64 @@ pub(crate) struct Preview {
     pub truncated: bool,
 }
 
+/// Output from [`render_source`] for browser and lightweight embedded previews.
+pub enum SourceRender {
+    /// Playable score/phrase rendered to a bounded WAV plus note summary JSON.
+    Audio {
+        wav: Vec<u8>,
+        truncated: bool,
+        notes_json: String,
+    },
+    /// Non-musical Carmen expression result formatted as text.
+    Value(String),
+}
+
+/// Evaluate standalone Carmen source and render playable output or a formatted value.
+pub fn render_source(source: &str) -> Result<SourceRender, String> {
+    let value = crate::run(source).map_err(|error| error.to_string())?;
+    let Some(score) = audition_score(&value) else {
+        return Ok(SourceRender::Value(value.to_string()));
+    };
+    let preview = render(&value)?;
+    let (performance, _) =
+        Performance::from_score_with_movements(&score).map_err(|error| error.to_string())?;
+    let clock = Clock::new(&performance);
+    let total_seconds = clock.seconds(performance.length.to_f64());
+    let shown_seconds = total_seconds.min(PREVIEW_SECONDS);
+    let mut notes = Vec::new();
+    for (track_index, track) in performance.tracks.iter().enumerate() {
+        for note in &track.notes {
+            let start = clock.seconds(note.start.to_f64());
+            if start >= shown_seconds {
+                break;
+            }
+            let end = clock.seconds(note.sounding_end.to_f64()).min(shown_seconds);
+            if end <= start {
+                continue;
+            }
+            notes.push(serde_json::json!({
+                "start": start,
+                "end": end,
+                "midi": note.midi,
+                "cents": note.pitch.cents(),
+                "track": track_index,
+            }));
+        }
+    }
+    let notes_json = serde_json::json!({
+        "duration": shown_seconds,
+        "totalDuration": total_seconds,
+        "truncated": preview.truncated,
+        "notes": notes,
+    })
+    .to_string();
+    Ok(SourceRender::Audio {
+        wav: preview.wav,
+        truncated: preview.truncated,
+        notes_json,
+    })
+}
+
 pub(crate) fn render(value: &Value) -> Result<Preview, String> {
     render_bars(value, None)
 }
@@ -103,4 +161,29 @@ pub(crate) fn render_bars(
     }
     writer.finalize().map_err(|error| error.to_string())?;
     Ok(Preview { wav, truncated })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{render_source, SourceRender};
+
+    #[test]
+    fn render_source_handles_playable_scores_and_values() {
+        let audio = render_source("1/4 c4 |> transpose(7);").expect("playable phrase");
+        match audio {
+            SourceRender::Audio {
+                wav,
+                truncated,
+                notes_json,
+            } => {
+                assert!(wav.starts_with(b"RIFF"));
+                assert!(!truncated);
+                let parsed: serde_json::Value = serde_json::from_str(&notes_json).unwrap();
+                assert_eq!(parsed["notes"].as_array().unwrap()[0]["midi"], 67);
+            }
+            SourceRender::Value(_) => panic!("expected audio preview"),
+        }
+        let value = render_source("1 + 2;").expect("scalar value");
+        assert!(matches!(value, SourceRender::Value(text) if text == "3"));
+    }
 }
