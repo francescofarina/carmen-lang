@@ -75,30 +75,14 @@ impl Literal {
     ///
     /// Recognizes standard dynamic markings from `pppp` to `ffff`.
     pub fn is_dynamic(text: &str) -> bool {
-        matches!(
-            text,
-            "pppp" | "ppp" | "pp" | "p" | "mp" | "mf" | "f" | "ff" | "fff" | "ffff"
-        )
+        text.parse::<crate::core::Dynamic>().is_ok()
     }
 
     /// Check if the given text represents a valid performance attribute.
     ///
     /// Recognizes common articulation and expression markings.
     pub fn is_attribute(text: &str) -> bool {
-        matches!(
-            text,
-            "staccato"
-                | "legato"
-                | "accent"
-                | "tenuto"
-                | "fermata"
-                | "marcato"
-                | "sforzando"
-                | "slur_start"
-                | "slur_end"
-                | "pizzicato"
-                | "arco"
-        )
+        text.parse::<crate::core::Attribute>().is_ok()
     }
 
     /// Parse a duration literal from text.

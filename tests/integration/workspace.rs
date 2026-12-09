@@ -362,7 +362,7 @@ fn cli_distinguishes_help_from_invalid_usage() {
     for flag in ["--help", "-h"] {
         let output = Command::new(cli).arg(flag).output().unwrap();
         assert!(output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage:"));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("Usage:"));
     }
     for flag in ["--version", "-V"] {
         let output = Command::new(cli).arg(flag).output().unwrap();
@@ -2246,4 +2246,125 @@ fn rhythm_constraints_rank_different_playable_phrases() {
     assert_eq!(attacks(&one).len(), 3);
     assert_ne!(attacks(&one), attacks(&two));
     assert!(run("rhythm_phrase([c4], [2, 1], 1/8);").is_err());
+}
+
+#[test]
+fn passage_trial_source_preserves_trailing_instrument_overrides() {
+    let source = r#"
+score {
+    timeline {
+        part "Lead" { 1/4 c4; 1/4 d4; 1/4 e4; 1/4 f4; };
+    };
+};
+@midi_program (1, "Lead", 40);
+"#;
+    let trial = carmen_lang::editor::passage_trial_source(
+        source,
+        "Lead",
+        1,
+        1,
+        1,
+        "phrase |> transpose(7)",
+    )
+    .unwrap();
+    assert!(trial.contains("transform_passage("));
+    assert!(trial
+        .trim_end()
+        .ends_with(r#"@midi_program (1, "Lead", 40);"#));
+    let Value::Score(score) = run(&trial).unwrap() else {
+        panic!("Expected score from passage trial");
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    assert_eq!(performance.tracks[0].notes[0].midi, 67);
+    assert_eq!(
+        performance.tracks[0].programs.get(&Fraction::new(0, 1)),
+        Some(&39)
+    );
+}
+
+#[test]
+fn parser_depth_limit_and_interpreter_clone_work_limits_fail_cleanly() {
+    let deeply_nested = format!("{}1{};", "(".repeat(200), ")".repeat(200));
+    let parse_err = carmen_lang::parse(&deeply_nested).unwrap_err();
+    assert!(matches!(
+        parse_err.source,
+        carmen_lang::errors::ErrorSource::Parsing(_)
+    ));
+
+    let mut blowup = String::from("let x0 = [1];\n");
+    for i in 1..=25 {
+        blowup.push_str(&format!("let x{i} = [x{}, x{}];\n", i - 1, i - 1));
+    }
+    blowup.push_str("x25;");
+    let run_err = run(&blowup).unwrap_err();
+    assert!(
+        run_err.to_string().contains("work limit"),
+        "unexpected error: {run_err}"
+    );
+}
+
+#[test]
+fn microtonal_diff_reports_pitch_change_not_spelling() {
+    let before = run(r#"score { timeline { part "Lead" { 1/4 c4; }; }; };"#).unwrap();
+    let after = run(r#"score { timeline { part "Lead" { 1/4 tune(c4, 50); }; }; };"#).unwrap();
+    let (Value::Score(before), Value::Score(after)) = (before, after) else {
+        panic!("Expected scores");
+    };
+    let changes = ScoreAnalysis::from_score(&before)
+        .unwrap()
+        .changed_bars(&ScoreAnalysis::from_score(&after).unwrap())
+        .unwrap();
+    let ScoreChanges::Bars(bars) = changes else {
+        panic!("Expected comparable bars");
+    };
+    assert_eq!(bars.len(), 1);
+    assert_eq!(
+        bars[0].kinds,
+        vec![carmen_lang::analysis::ChangeKind::Pitch]
+    );
+}
+
+#[test]
+fn part_merge_shifts_midi_event_delay_by_base_offset() {
+    let source = r#"
+let first_part = part "Lead" { 1/2 c4; };
+let second_part = part "Lead" { @midi_event (1/4, "cc", 64, 127); 1/2 d4; };
+score { timeline { first_part + second_part; }; };
+"#;
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score");
+    };
+    let performance = Performance::from_score(&score).unwrap();
+    assert_eq!(
+        performance.tracks[0].midi_events,
+        vec![(
+            Fraction::new(3, 4),
+            carmen_lang::core::MidiEvent::Control(64, 127)
+        )]
+    );
+}
+
+#[test]
+fn unsupported_attribute_names_are_valid_identifiers_and_staff_and_number_validate() {
+    assert_eq!(
+        run("let legato = 1; let marcato = 2; let sforzando = 3; legato + marcato + sforzando;")
+            .unwrap(),
+        Value::Number(6.0)
+    );
+    assert!(run("part \"Piano\" { staff 0 { 1/4 c4; }; };").is_ok());
+    assert!(run("part \"Piano\" { staff -1 { 1/4 c4; }; };").is_err());
+    assert!(run("part \"Piano\" { staff 1.5 { 1/4 c4; }; };").is_err());
+    let overflow = format!("1{};", "0".repeat(400));
+    assert!(carmen_lang::tokenize(&overflow).is_err());
+}
+
+#[test]
+fn project_utf16_line_origin_works_for_single_file_fast_path() {
+    let entry = std::path::Path::new("single.carmen");
+    let source = "let title = \"🎹\";\nlet note = c4;\n".to_string();
+    let project = carmen_lang::project::ProjectSource::expand(entry, source).unwrap();
+    assert_eq!(project.utf16_line_origin(1), Some((entry, 0, true)));
+    // Line 1: `let title = "🎹";\n` -> 13 ASCII + 2 UTF-16 units for 🎹 + 3 ASCII (`";\n`) = 18
+    assert_eq!(project.utf16_line_origin(2), Some((entry, 18, true)));
+    assert_eq!(project.utf16_line_origin(3), None);
 }

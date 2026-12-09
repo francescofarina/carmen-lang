@@ -23,7 +23,7 @@ use crate::{
     ExportOutput, Value,
 };
 use std::collections::BTreeMap;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 
 /// Main CLI entry point that handles all command-line operations.
@@ -32,7 +32,10 @@ use std::path::Path;
 /// If any operation fails, it prints an error message and exits with code 1.
 pub fn run_cli() {
     if let Err(e) = run_cli_app() {
-        eprintln!("Error: {e}");
+        let message = e.to_string();
+        if !message.is_empty() {
+            eprintln!("Error: {message}");
+        }
         std::process::exit(1);
     }
 }
@@ -235,7 +238,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             Ok(())
         }
         [program, flag] if matches!(flag.as_str(), "--help" | "-h") => {
-            print_usage(program);
+            let _ = write_usage(&mut io::stdout(), program);
             Ok(())
         }
         [_, flag] if flag == "--version" || flag == "-V" => {
@@ -342,7 +345,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             inspect_file(input, output.first().map(String::as_str))
         }
         _ => {
-            print_usage(&args[0]);
+            let _ = write_usage(&mut io::stderr(), &args[0]);
             Err(ErrorSource::Cli("Invalid command arguments".into()))
         }
     }
@@ -370,64 +373,156 @@ fn spectral_grid(options: &[String]) -> Result<PitchGrid, ErrorSource> {
 }
 
 /// Prints comprehensive usage information for the CLI.
-fn print_usage(program_name: &str) {
-    eprintln!("Usage: {program_name} [options] [file]");
-    eprintln!();
-    eprintln!("Options:");
-    eprintln!("  -h, --help                  Show this help");
-    eprintln!("  -V, --version               Show the Carmen version");
-    eprintln!("  --graph <file> [dot]        Print the source graph as JSON or Graphviz DOT");
-    eprintln!(
+fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
+    writeln!(out, "Usage: {program_name} [options] [file]")?;
+    writeln!(out)?;
+    writeln!(out, "Options:")?;
+    writeln!(out, "  -h, --help                  Show this help")?;
+    writeln!(out, "  -V, --version               Show the Carmen version")?;
+    writeln!(
+        out,
+        "  --graph <file> [dot]        Print the source graph as JSON or Graphviz DOT"
+    )?;
+    writeln!(
+        out,
         "  --graph-edit <file> <binding> <expression>  Print source with one graph binding revised"
-    );
-    eprintln!("  --trial-source <entry> <player> <movement> <first> <last> <expression>  Preview an edited score source");
-    eprintln!("  --lsp                       Run the Carmen language server on stdio");
-    eprintln!("  --import-scala <scale.scl>  Convert a Scala scale to includable Carmen source");
-    eprintln!("  --mcp                       Run the Carmen MCP server on stdio");
-    eprintln!(
+    )?;
+    writeln!(
+        out,
+        "  --trial-source <entry> <player> <movement> <first> <last> <expression>  Preview an edited score source"
+    )?;
+    writeln!(
+        out,
+        "  --lsp                       Run the Carmen language server on stdio"
+    )?;
+    writeln!(
+        out,
+        "  --import-scala <scale.scl>  Convert a Scala scale to includable Carmen source"
+    )?;
+    writeln!(
+        out,
+        "  --mcp                       Run the Carmen MCP server on stdio"
+    )?;
+    writeln!(
+        out,
         "  --functions [query]          Search built-in function signatures and descriptions"
-    );
-    eprintln!("  --parse <file>              Parse file and show AST");
-    eprintln!("  --tokenize <file>           Tokenize file and show tokens");
-    eprintln!("  --inspect <file>            Inspect AST (output to stdout)");
-    eprintln!("  --inspect <file> <output>   Inspect AST (output to file)");
-    eprintln!("  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)");
-    eprintln!("  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)");
-    eprintln!("  --try <function>            Print an executable example");
-    eprintln!("  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source");
-    eprintln!(
+    )?;
+    writeln!(out, "  --parse <file>              Parse file and show AST")?;
+    writeln!(
+        out,
+        "  --tokenize <file>           Tokenize file and show tokens"
+    )?;
+    writeln!(
+        out,
+        "  --inspect <file>            Inspect AST (output to stdout)"
+    )?;
+    writeln!(
+        out,
+        "  --inspect <file> <output>   Inspect AST (output to file)"
+    )?;
+    writeln!(
+        out,
+        "  --import-musicxml <file>    Convert MusicXML to Carmen source (stdout)"
+    )?;
+    writeln!(
+        out,
+        "  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)"
+    )?;
+    writeln!(
+        out,
+        "  --try <function>            Print an executable example"
+    )?;
+    writeln!(
+        out,
+        "  --eval <entry.carmen> <expression>  Evaluate within a project without changing its source"
+    )?;
+    writeln!(
+        out,
         "  --audition <entry.carmen> <expression> <preview.wav>  Render an expression preview"
-    );
-    eprintln!("  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone|eighth-tone]");
-    eprintln!(
+    )?;
+    writeln!(
+        out,
+        "  --spectrum <wav> <start> <seconds> <peaks> [quarter-tone|eighth-tone]"
+    )?;
+    writeln!(
+        out,
         "  --spectrum-sequence <wav> <start> <window> <step> <frames> <peaks> [quarter-tone|eighth-tone|data]"
-    );
-    eprintln!("  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV");
-    eprintln!("  --compare-cues <before> <after>  Compare picture cue timing as CSV");
-    eprintln!("  --midi-clip [--player <name>] <start> <end> <file> [output]  Export a passage in whole-note coordinates");
-    eprintln!("  --set <control>=<integer>   Place before a file or export command to trial a score control");
-    eprintln!("  --export <format> <file>    Export to stdout");
-    eprintln!("  --export <format> <file> <output>  Export to file");
-    eprintln!("  --export <format> --movement <number> <file> [output]  Export one movement");
-    eprintln!("  --export <format> [--movement <number>] --part <number> <file> [output]  Export one player part");
-    eprintln!();
-    eprintln!("Export formats:");
-    eprintln!("  text                        Plain text format");
-    eprintln!("  lilypond, ly                LilyPond notation format");
-    eprintln!("  midi, mid                   Standard MIDI with named part tracks");
-    eprintln!("  musicxml, xml               Editable MusicXML notation");
-    eprintln!("  wav                         Stereo audio from the built-in renderer");
-    eprintln!("  cue-sheet                   Cue and rehearsal points as CSV");
-    eprintln!("  rhythm-analysis             Exact written voice attacks as CSV");
-    eprintln!(
+    )?;
+    writeln!(
+        out,
+        "  --compare-bars [--movement <name>] <before> <after>  Compare written bars as CSV"
+    )?;
+    writeln!(
+        out,
+        "  --compare-cues <before> <after>  Compare picture cue timing as CSV"
+    )?;
+    writeln!(
+        out,
+        "  --midi-clip [--player <name>] <start> <end> <file> [output]  Export a passage in whole-note coordinates"
+    )?;
+    writeln!(
+        out,
+        "  --set <control>=<integer>   Place before a file or export command to trial a score control"
+    )?;
+    writeln!(out, "  --export <format> <file>    Export to stdout")?;
+    writeln!(out, "  --export <format> <file> <output>  Export to file")?;
+    writeln!(
+        out,
+        "  --export <format> --movement <number> <file> [output]  Export one movement"
+    )?;
+    writeln!(
+        out,
+        "  --export <format> [--movement <number>] --part <number> <file> [output]  Export one player part"
+    )?;
+    writeln!(out)?;
+    writeln!(out, "Export formats:")?;
+    writeln!(out, "  text                        Plain text format")?;
+    writeln!(
+        out,
+        "  lilypond, ly                LilyPond notation format"
+    )?;
+    writeln!(
+        out,
+        "  midi, mid                   Standard MIDI with named part tracks"
+    )?;
+    writeln!(
+        out,
+        "  musicxml, xml               Editable MusicXML notation"
+    )?;
+    writeln!(
+        out,
+        "  wav                         Stereo audio from the built-in renderer"
+    )?;
+    writeln!(
+        out,
+        "  cue-sheet                   Cue and rehearsal points as CSV"
+    )?;
+    writeln!(
+        out,
+        "  rhythm-analysis             Exact written voice attacks as CSV"
+    )?;
+    writeln!(
+        out,
         "  texture-analysis            Sounding register and voice density by section as CSV"
-    );
-    eprintln!();
-    eprintln!("Examples:");
-    eprintln!("  {program_name} script.carmen             Run carmen script");
-    eprintln!("  {program_name} --export text score.carmen Export score as text");
-    eprintln!("  {program_name} --export text score.carmen output.txt  Export to file");
-    eprintln!("  {program_name} --export lilypond score.carmen Export score as LilyPond");
+    )?;
+    writeln!(out)?;
+    writeln!(out, "Examples:")?;
+    writeln!(
+        out,
+        "  {program_name} script.carmen             Run carmen script"
+    )?;
+    writeln!(
+        out,
+        "  {program_name} --export text score.carmen Export score as text"
+    )?;
+    writeln!(
+        out,
+        "  {program_name} --export text score.carmen output.txt  Export to file"
+    )?;
+    writeln!(
+        out,
+        "  {program_name} --export lilypond score.carmen Export score as LilyPond"
+    )
 }
 
 /// Reads the contents of a file and returns it as a string.
@@ -619,6 +714,15 @@ fn export_file(
         }
     };
 
+    if output_file.is_none()
+        && matches!(format, Some(ExportFormat::Midi | ExportFormat::Wav))
+        && io::stdout().is_terminal()
+    {
+        return Err(ErrorSource::Cli(format!(
+            "Refusing to write binary {format_name} data to a terminal; pass an output file path (e.g. -o <file> or --export {format_name} {input_file} <output>)"
+        )));
+    }
+
     let score = read_score(input_file, controls)?;
     let Some(format) = format else {
         if part.is_some() {
@@ -787,6 +891,11 @@ fn export_clip(
             })
     };
     let (start, end) = (offset(start)?, offset(end)?);
+    if output.is_none() && io::stdout().is_terminal() {
+        return Err(ErrorSource::Cli(
+            "Refusing to write binary MIDI data to a terminal; pass an output file path".into(),
+        ));
+    }
     let score = read_score(file, controls)?;
     let bytes = if let Some(player) = player {
         MidiExporter::clip_player(&score, start, end, player)

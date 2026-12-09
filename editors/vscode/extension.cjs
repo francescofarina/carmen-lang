@@ -40,7 +40,7 @@ async function activate(context) {
         } else {
           panel.reveal();
         }
-        const audio = Buffer.from(value.wav).toString("base64");
+        const audio = value.wav;
         panel.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
           <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:">
           <title>Carmen Audition</title></head><body>
@@ -85,7 +85,7 @@ async function activate(context) {
       });
       const audition = vscode.window.createWebviewPanel("carmenTrial", "Carmen Passage Trial", vscode.ViewColumn.Beside);
       context.subscriptions.push(audition);
-      const audio = (label, bytes) => `<p>${label}</p><audio controls aria-label="${label}" src="data:audio/wav;base64,${Buffer.from(bytes).toString("base64")}"></audio>`;
+      const audio = (label, wav) => `<p>${label}</p><audio controls aria-label="${label}" src="data:audio/wav;base64,${wav}"></audio>`;
       audition.webview.html = `<!doctype html><html lang="en"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src data:">
         <title>Carmen Passage Trial</title></head><body>

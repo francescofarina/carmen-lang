@@ -15,14 +15,12 @@ local function audition(result)
     vim.notify(err, vim.log.levels.ERROR)
     return
   end
-  for start = 1, #result.wav, 256 do
-    local written, failure = file:write(string.char(unpack(result.wav, start, math.min(start + 255, #result.wav))))
-    if not written then
-      file:close()
-      os.remove(path)
-      vim.notify(failure, vim.log.levels.ERROR)
-      return
-    end
+  local written, failure = file:write(vim.base64.decode(result.wav))
+  if not written then
+    file:close()
+    os.remove(path)
+    vim.notify(failure, vim.log.levels.ERROR)
+    return
   end
   file:close()
   if player and not player:is_closing() then player:kill(15) end

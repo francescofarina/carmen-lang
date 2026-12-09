@@ -325,8 +325,8 @@ impl Lexer {
         }
 
         match number.parse::<f64>() {
-            Ok(value) => Ok(self.make_token(TokenType::Number(value), start)),
-            Err(_) => Err(ErrorSource::Lexical(format!("Invalid number: {number}"))
+            Ok(value) if value.is_finite() => Ok(self.make_token(TokenType::Number(value), start)),
+            _ => Err(ErrorSource::Lexical(format!("Invalid number: {number}"))
                 .with_span(Span::new(start, self.current_position))),
         }
     }
@@ -378,8 +378,6 @@ impl Lexer {
                 // Check if it's a musical construct
                 if is_pitch {
                     TokenType::Pitch(text)
-                } else if self.is_duration(&text) {
-                    TokenType::Duration(text)
                 } else if self.is_dynamic(&text) {
                     TokenType::Dynamic(text)
                 } else if self.is_attribute(&text) {
@@ -393,43 +391,14 @@ impl Lexer {
         Ok(self.make_token(token_type, start))
     }
 
-    /// Determines if a string represents a valid duration notation.
-    ///
-    /// Currently supports fractional durations and durations starting with "1/".
-    fn is_duration(&self, text: &str) -> bool {
-        if text.contains('/') {
-            return self.is_valid_fractional_duration(text);
-        }
-
-        text.starts_with("1/")
-    }
-
     /// Determines if a string represents a valid dynamic marking.
-    ///
-    /// Supports standard musical dynamics from pianissimo to fortissimo:
-    /// `pppp`, `ppp`, `pp`, `p`, `mp`, `mf`, `f`, `ff`, `fff`, `ffff`
     fn is_dynamic(&self, text: &str) -> bool {
-        matches!(
-            text,
-            "pppp" | "ppp" | "pp" | "p" | "mp" | "mf" | "f" | "ff" | "fff" | "ffff"
-        )
+        text.parse::<crate::core::Dynamic>().is_ok()
     }
 
     /// Determines if a string represents a valid musical attribute/articulation.
-    ///
     fn is_attribute(&self, text: &str) -> bool {
-        matches!(
-            text,
-            "staccato"
-                | "legato"
-                | "accent"
-                | "tenuto"
-                | "fermata"
-                | "slur_start"
-                | "slur_end"
-                | "pizzicato"
-                | "arco"
-        )
+        text.parse::<crate::core::Attribute>().is_ok()
     }
 
     fn next_token(&mut self) -> Result<Token> {

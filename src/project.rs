@@ -183,7 +183,19 @@ impl ProjectSource {
     /// Find the original file and UTF-16 line start for one line of expanded source.
     /// Returns whether the line belongs to the entry file.
     pub fn utf16_line_origin(&self, expanded_line: usize) -> Option<(&Path, usize, bool)> {
-        let origin = self.lines.get(expanded_line.checked_sub(1)?)?;
+        let target = expanded_line.checked_sub(1)?;
+        if self.lines.is_empty() {
+            let entry = self.files.first()?;
+            let mut utf16_start = 0;
+            for (index, line) in entry.text.split_inclusive('\n').enumerate() {
+                if index == target {
+                    return Some((&entry.path, utf16_start, true));
+                }
+                utf16_start += line.encode_utf16().count();
+            }
+            return None;
+        }
+        let origin = self.lines.get(target)?;
         Some((
             &self.files[origin.file].path,
             origin.utf16_start,

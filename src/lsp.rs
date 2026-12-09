@@ -2,10 +2,10 @@
 
 use crate::editor::{source_completions, source_hover};
 use crate::errors::{CarmenError, Position};
+use crate::interpreter::builtins::function_help;
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
 use crate::project::ProjectSource;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
-use percent_encoding::percent_decode_str;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::error::Error;
@@ -29,7 +29,8 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
     connection.initialize(json!({
         "positionEncoding": "utf-16",
         "textDocumentSync": {"openClose": true, "change": 1},
-        "completionProvider": {},
+        "completionProvider": {"triggerCharacters": ["@", "|", "("]},
+        "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
         "hoverProvider": true,
         "executeCommandProvider": {"commands": ["carmen.evaluate", "carmen.audition", "carmen.tryPassage"]},
         "semanticTokensProvider": {
@@ -51,14 +52,23 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
                     return Err("Language server received exit before shutdown".into());
                 }
                 if let Some(uri) = update_document(notification, &mut documents) {
-                    let drafts = project_drafts(&documents);
-                    for (key, doc) in &documents {
-                        if *key == uri || doc.text.contains("include") {
-                            publish_diagnostics(&connection, key, Some(doc), &drafts)?;
-                        }
-                    }
-                    if !documents.contains_key(&uri) {
+                    let has_includes = documents.values().any(|doc| doc.text.contains("include"));
+                    let drafts = if has_includes {
+                        project_drafts(&documents)
+                    } else {
+                        Drafts::new()
+                    };
+                    if let Some(doc) = documents.get(&uri) {
+                        publish_diagnostics(&connection, &uri, Some(doc), &drafts)?;
+                    } else {
                         publish_diagnostics(&connection, &uri, None, &drafts)?;
+                    }
+                    if has_includes {
+                        for (key, doc) in &documents {
+                            if *key != uri && doc.text.contains("include") {
+                                publish_diagnostics(&connection, key, Some(doc), &drafts)?;
+                            }
+                        }
                     }
                 }
             }
@@ -133,8 +143,9 @@ fn answer(request: Request, docs: &Documents) -> Response {
         } else {
             experiment(arguments, docs).and_then(|value| {
                 if command == "carmen.audition" {
-                    crate::audition::render(&value)
-                        .map(|preview| json!({"wav": preview.wav, "truncated": preview.truncated}))
+                    crate::audition::render(&value).map(|preview| {
+                        json!({"wav": base64_encode(&preview.wav), "truncated": preview.truncated})
+                    })
                 } else {
                     Ok(json!(value.to_string()))
                 }
@@ -147,7 +158,10 @@ fn answer(request: Request, docs: &Documents) -> Response {
     }
     if !matches!(
         method,
-        "textDocument/completion" | "textDocument/hover" | "textDocument/semanticTokens/full"
+        "textDocument/completion"
+            | "textDocument/hover"
+            | "textDocument/signatureHelp"
+            | "textDocument/semanticTokens/full"
     ) {
         return Response::new_err(
             request.id,
@@ -184,6 +198,8 @@ fn answer(request: Request, docs: &Documents) -> Response {
                 json!({"label": label, "textEdit": {"range": range, "newText": label}})
             }).collect::<Vec<_>>();
             Some(json!(items))
+        } else if method == "textDocument/signatureHelp" {
+            signature_help(&doc.text, cursor)
         } else {
             let (range, help) = source_hover(&doc.text, cursor, names())?;
             Some(json!({
@@ -237,10 +253,13 @@ fn passage_trial(arguments: &Value, docs: &Documents) -> Result<Value, String> {
     };
     let before = audition(&document.text)?;
     let after = audition(&source)?;
-    Ok(
-        json!({"source": source, "before": before.wav, "after": after.wav,
-        "truncated": before.truncated || after.truncated, "version": document.version}),
-    )
+    Ok(json!({
+        "source": source,
+        "before": base64_encode(&before.wav),
+        "after": base64_encode(&after.wav),
+        "truncated": before.truncated || after.truncated,
+        "version": document.version,
+    }))
 }
 
 fn experiment(arguments: &Value, docs: &Documents) -> Result<crate::Value, String> {
@@ -326,12 +345,156 @@ fn file_path(uri: &str) -> Option<PathBuf> {
     if !path.starts_with('/') || path.contains(['?', '#']) {
         return None;
     }
-    let decoded = percent_decode_str(path).decode_utf8().ok()?;
+    let decoded = percent_decode(path)?;
     #[cfg(windows)]
     let decoded = decoded.strip_prefix('/').unwrap_or(&decoded);
-    let path = PathBuf::from(decoded.as_ref());
+    let path = PathBuf::from(decoded);
     path.is_absolute()
         .then(|| path.canonicalize().unwrap_or(path))
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).and_then(|&b| (b as char).to_digit(16)),
+                bytes.get(i + 2).and_then(|&b| (b as char).to_digit(16)),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn signature_help(source: &str, cursor: usize) -> Option<Value> {
+    let prefix = source.get(..cursor)?;
+    let mut stack: Vec<(char, Option<&str>, usize)> = Vec::new();
+    let mut chars = prefix.char_indices().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut in_comment = false;
+
+    while let Some((index, ch)) = chars.next() {
+        if in_comment {
+            if ch == '\n' {
+                in_comment = false;
+            }
+            continue;
+        }
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '/' if chars.peek().is_some_and(|&(_, next)| next == '/') => {
+                chars.next();
+                in_comment = true;
+            }
+            '(' => {
+                let before = prefix[..index].trim_end();
+                let start = before
+                    .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    .len();
+                let ident = &before[start..];
+                let callee = (!ident.is_empty()
+                    && !ident.starts_with(|c: char| c.is_ascii_digit()))
+                .then_some(ident);
+                stack.push(('(', callee, 0));
+            }
+            '[' | '{' => stack.push((ch, None, 0)),
+            ',' => {
+                if let Some(('(', _, param)) = stack.last_mut() {
+                    *param += 1;
+                }
+            }
+            ')' => {
+                if matches!(stack.last(), Some(('(', _, _))) {
+                    stack.pop();
+                }
+            }
+            ']' => {
+                if matches!(stack.last(), Some(('[', _, _))) {
+                    stack.pop();
+                }
+            }
+            '}' => {
+                if matches!(stack.last(), Some(('{', _, _))) {
+                    stack.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (_, Some(name), active_param) = stack
+        .iter()
+        .rev()
+        .find(|(delim, callee, _)| *delim == '(' && callee.is_some())?
+    else {
+        return None;
+    };
+    let help = function_help(name)?;
+    let parameters: Vec<Value> = if help.parameters.trim().is_empty() {
+        Vec::new()
+    } else {
+        help.parameters
+            .split(',')
+            .map(|param| json!({"label": param.trim()}))
+            .collect()
+    };
+    let active = if parameters.is_empty() {
+        0
+    } else {
+        (*active_param).min(parameters.len() - 1)
+    };
+    Some(json!({
+        "signatures": [{
+            "label": help.signature(),
+            "documentation": help.summary,
+            "parameters": parameters,
+        }],
+        "activeSignature": 0,
+        "activeParameter": active,
+    }))
 }
 
 fn project_drafts(docs: &Documents) -> Drafts {

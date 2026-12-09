@@ -1621,10 +1621,16 @@ impl Interpreter {
                 .try_into()?)
             }
             Expression::Identifier(name) => {
-                Ok(self.environment.get(name).cloned().ok_or_else(|| {
-                    ErrorSource::Runtime(format!("Undefined variable '{name}'"))
-                        .with_span(expression.span)
-                })?)
+                let work = self
+                    .environment
+                    .get(name)
+                    .ok_or_else(|| {
+                        ErrorSource::Runtime(format!("Undefined variable '{name}'"))
+                            .with_span(expression.span)
+                    })?
+                    .clone_work();
+                self.charge(work, expression.span)?;
+                Ok(self.environment.get(name).cloned().unwrap())
             }
             Expression::Binary {
                 left,
@@ -2030,7 +2036,21 @@ impl Interpreter {
             Expression::Staff { number, body, .. } => {
                 let number_val = self.evaluate_expression(number)?;
                 let number = match number_val {
-                    Value::Number(n) => n as u32,
+                    Value::Number(n)
+                        if n.is_finite()
+                            && n >= 0.0
+                            && n <= f64::from(u32::MAX)
+                            && n.fract() == 0.0 =>
+                    {
+                        n as u32
+                    }
+                    Value::Number(_) => {
+                        return Err(ErrorSource::Runtime(
+                            "Staff number must be a non-negative integer".to_string(),
+                        )
+                        .with_span(expression.span)
+                        .into())
+                    }
                     _ => {
                         return Err(
                             ErrorSource::Runtime("Expected number for staff".to_string())
@@ -2250,6 +2270,7 @@ impl Interpreter {
             // Pitch class set transposition
             // Part concatenation
             (Value::Part(a), BinaryOp::Add, Value::Part(b)) => {
+                self.charge(a.total_event_count() + b.total_event_count(), *span)?;
                 let part = a.merge(b);
                 part.total_duration().checked(*span)?;
                 Ok(Value::Part(part))
@@ -2370,6 +2391,7 @@ impl Interpreter {
                 self.call_depth += 1;
                 let result = self.scoped(|this| {
                     for (param, arg) in params.iter().zip(args) {
+                        this.charge(arg.clone_work(), *span)?;
                         this.environment.define(param, arg.clone());
                     }
                     this.execute_block(body)

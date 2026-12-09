@@ -981,44 +981,48 @@ enum Implementation {
     Contextual(ContextualBuiltin),
 }
 
+fn builtin_catalog() -> &'static [FunctionHelp] {
+    static CATALOG: std::sync::OnceLock<Vec<FunctionHelp>> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let registry = BuiltinRegistry::new();
+        let mut entries: Vec<_> = registry
+            .functions
+            .values()
+            .map(|entry| entry.help)
+            .chain(
+                ALIASES
+                    .into_iter()
+                    .filter_map(|(alias, name)| registry.help(alias, name)),
+            )
+            .collect();
+        entries.sort_unstable_by_key(|help| help.name);
+        entries
+    })
+}
+
 /// Search the built-in functions and aliases by name, parameters, or purpose.
 pub fn search_functions(query: &str) -> Vec<FunctionHelp> {
-    let registry = BuiltinRegistry::new();
     let query = query.trim().to_lowercase();
-    let mut matches: Vec<_> = registry
-        .functions
-        .values()
-        .map(|entry| entry.help)
-        .chain(
-            ALIASES
-                .into_iter()
-                .filter_map(|(alias, name)| registry.help(alias, name)),
-        )
+    builtin_catalog()
+        .iter()
+        .copied()
         .filter(|help| {
             query.is_empty()
                 || help.name.to_lowercase().contains(&query)
                 || help.parameters.to_lowercase().contains(&query)
                 || help.summary.to_lowercase().contains(&query)
         })
-        .collect();
-    matches.sort_unstable_by_key(|help| help.name);
-    matches
+        .collect()
 }
 
 pub use crate::editor::source_completions;
 
 pub(crate) fn function_help(name: &str) -> Option<FunctionHelp> {
-    let registry = BuiltinRegistry::new();
-    registry
-        .functions
-        .get(name)
-        .map(|entry| entry.help)
-        .or_else(|| {
-            ALIASES
-                .iter()
-                .find(|(alias, _)| *alias == name)
-                .and_then(|(alias, canonical)| registry.help(alias, canonical))
-        })
+    let catalog = builtin_catalog();
+    catalog
+        .binary_search_by_key(&name, |help| help.name)
+        .ok()
+        .map(|index| catalog[index])
 }
 
 /// Find names in the current source without any project bindings.

@@ -1,6 +1,7 @@
 use rustyline::history::DefaultHistory;
 use rustyline::{CompletionType, Config, Editor};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::core::{Part, Score, Timeline};
@@ -30,7 +31,24 @@ pub struct Repl {
     /// Shared interpreter instance that maintains variable state across commands
     interpreter: Rc<RefCell<Interpreter>>,
     /// Path to the file where command history is persisted
-    history_file: String,
+    history_file: PathBuf,
+}
+
+fn history_path() -> PathBuf {
+    if let Some(state_dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(state_dir).join("carmen").join("history.txt");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let base = if cfg!(target_os = "macos") {
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+        } else {
+            PathBuf::from(home).join(".local").join("state")
+        };
+        return base.join("carmen").join("history.txt");
+    }
+    PathBuf::from("carmen_history.txt")
 }
 
 impl Repl {
@@ -50,8 +68,8 @@ impl Repl {
             .build();
         let mut editor: Editor<ReplHelper, DefaultHistory> =
             Editor::with_config(config).map_err(|e| format!("Failed to initialize editor: {e}"))?;
-        let history_file = "carmen_history.txt";
-        if editor.load_history(history_file).is_err() {
+        let history_file = history_path();
+        if editor.load_history(&history_file).is_err() {
             // History file probably doesn't exist yet, which is fine for first run.
         }
 
@@ -62,7 +80,7 @@ impl Repl {
         Ok(Self {
             editor,
             interpreter,
-            history_file: history_file.to_string(),
+            history_file,
         })
     }
 
@@ -197,6 +215,11 @@ impl Repl {
     /// This ensures that command history is available when the REPL is restarted.
     /// Failures to save are reported as warnings but don't prevent REPL exit.
     fn save_history(&mut self) {
+        if let Some(parent) = self.history_file.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
         if let Err(err) = self.editor.save_history(&self.history_file) {
             ui::print_error(&format!("Warning: Could not save history: {err}"));
         }

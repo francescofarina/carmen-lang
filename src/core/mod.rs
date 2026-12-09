@@ -1319,9 +1319,16 @@ impl Part {
             new_event
         }));
 
-        let shift_context = |c: &ContextChange| ContextChange {
-            time_offset: c.time_offset + base_offset,
-            ..c.clone()
+        let shift_context = |c: &ContextChange| match &c.value {
+            MetadataValue::MidiEvent(delay, event) => ContextChange {
+                time_offset: Fraction::new(0, 1),
+                value: MetadataValue::MidiEvent(*delay + base_offset, *event),
+                ..c.clone()
+            },
+            _ => ContextChange {
+                time_offset: c.time_offset + base_offset,
+                ..c.clone()
+            },
         };
 
         // Merge context changes, adjusting their time offsets.

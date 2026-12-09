@@ -1153,8 +1153,8 @@ fn change_kinds(first: &[&WrittenEvent], second: &[&WrittenEvent]) -> Vec<Change
             let kind = if a
                 .pitches
                 .iter()
-                .map(|p| p.0)
-                .eq(b.pitches.iter().map(|p| p.0))
+                .map(|p| p.2)
+                .eq(b.pitches.iter().map(|p| p.2))
             {
                 ChangeKind::Spelling
             } else {

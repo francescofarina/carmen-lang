@@ -35,6 +35,32 @@ fn draft_completion_resolves_loop_scopes_and_hover_respects_shadowing() {
     assert!(source_hover("length(0);", 0, ["length".into()]).is_none());
 }
 
+fn base64_decode(input: &str) -> Vec<u8> {
+    let val = |b: u8| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    for chunk in input.as_bytes().chunks(4) {
+        let a = val(chunk[0]).unwrap();
+        let b = val(chunk[1]).unwrap();
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = val(chunk[2]).unwrap();
+            out.push((b << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = val(chunk[3]).unwrap();
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     let temp = std::env::temp_dir().join(format!("carmen-lsp-{}", std::process::id()));
@@ -73,6 +99,7 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             json!({"textDocument": {"uri":uri, "languageId":"carmen", "version":1, "text":source}}),
         ),
         request(2, "textDocument/hover", at(1, 31)),
+        request(11, "textDocument/signatureHelp", at(1, 39)),
         request(3, "textDocument/completion", at(2, 34)),
         request(4, "textDocument/completion", at(3, 9)),
         request(
@@ -138,8 +165,8 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             _ => {}
         }
     }
-    assert_eq!(responses.len(), 10);
-    let trial = &responses[8];
+    assert_eq!(responses.len(), 11);
+    let trial = &responses[9];
     assert_eq!(trial["version"], 4);
     assert_ne!(trial["before"], trial["after"]);
     assert!(trial["source"]
@@ -147,14 +174,9 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
         .unwrap()
         .contains(r#"transform_passage(score"#));
 
-    let audition = &responses[7];
+    let audition = &responses[8];
     assert_eq!(audition["truncated"], false);
-    let wav = audition["wav"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|byte| byte.as_u64().unwrap() as u8)
-        .collect::<Vec<_>>();
+    let wav = base64_decode(audition["wav"].as_str().unwrap());
     let mut wav = hound::WavReader::new(Cursor::new(wav)).unwrap();
     assert_eq!(wav.duration(), wav.spec().sample_rate / 2);
     let samples = wav
@@ -170,20 +192,30 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
         "Expected unsaved C4, measured {crossings} cycles"
     );
     assert_eq!(responses[0]["capabilities"]["positionEncoding"], "utf-16");
+    assert_eq!(
+        responses[0]["capabilities"]["completionProvider"]["triggerCharacters"],
+        json!(["@", "|", "("])
+    );
+    assert_eq!(
+        responses[0]["capabilities"]["signatureHelpProvider"]["triggerCharacters"],
+        json!(["(", ","])
+    );
     assert!(responses[1]["contents"]["value"]
         .as_str()
         .unwrap()
         .starts_with("range(start, end)"));
     assert_eq!(responses[1]["range"]["start"]["character"], 30);
-    assert_eq!(responses[2][0]["label"], "loop_pitch");
-    assert_eq!(responses[3][0]["label"], "shared_motif");
+    assert_eq!(responses[2]["signatures"][0]["label"], "range(start, end)");
+    assert_eq!(responses[2]["activeParameter"], 1);
+    assert_eq!(responses[3][0]["label"], "loop_pitch");
+    assert_eq!(responses[4][0]["label"], "shared_motif");
     assert_eq!(
-        responses[3][0]["textEdit"]["range"]["start"]["character"],
+        responses[4][0]["textEdit"]["range"]["start"]["character"],
         0
     );
     let semantic = &responses[0]["capabilities"]["semanticTokensProvider"]["legend"]["tokenTypes"];
     let mut tokens = Vec::new();
-    let (data, remainder) = responses[4]["data"].as_array().unwrap().as_chunks::<5>();
+    let (data, remainder) = responses[5]["data"].as_array().unwrap().as_chunks::<5>();
     assert!(remainder.is_empty());
     let (mut line, mut column) = (0, 0);
     for chunk in data {
@@ -199,8 +231,8 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     assert!(tokens.contains(&(1, 12, 4, "string")));
     assert!(tokens.contains(&(1, 30, 5, "function")));
     assert!(tokens.iter().any(|token| token.3 == "enumMember"));
-    assert!(responses[5].is_null());
-    assert_eq!(responses[6], "d4");
+    assert!(responses[6].is_null());
+    assert_eq!(responses[7], "d4");
     let invalid = diagnostics
         .iter()
         .find(|params| params["version"] == 2)
