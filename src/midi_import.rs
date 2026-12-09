@@ -1,9 +1,9 @@
 //! Convert score material in a Standard MIDI File to editable Carmen source.
 
 use crate::common::fraction::Fraction;
+use crate::common::utils::quote;
 use crate::core::{context::measures, MidiEvent, Pitch};
 use crate::interpreter::Value;
-use crate::musicxml_import::quote;
 use crate::performance::Performance;
 use midly::{Format, MetaMessage, MidiMessage, Timing, TrackEventKind};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

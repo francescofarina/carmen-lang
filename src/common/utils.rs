@@ -42,3 +42,12 @@ pub fn gcd(a: u32, b: u32) -> u32 {
 pub fn lcm(a: u32, b: u32) -> u32 {
     a * b / gcd(a, b)
 }
+
+pub(crate) fn quote(text: &str) -> String {
+    format!(
+        "\"{}\"",
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(['\n', '\r'], " ")
+    )
+}

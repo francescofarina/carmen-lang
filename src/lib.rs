@@ -14,7 +14,8 @@
 pub mod analysis;
 pub mod ast;
 pub mod audio;
-mod audition;
+pub mod audition;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
 pub mod common;
 pub mod core;
@@ -26,20 +27,26 @@ pub mod errors;
 pub mod exporter;
 pub mod interpreter;
 pub mod lexer;
+#[cfg(not(target_arch = "wasm32"))]
 mod lsp;
+#[cfg(not(target_arch = "wasm32"))]
 mod mcp;
 pub mod midi_import;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod musicxml_import;
 pub mod parser;
 pub mod performance;
 pub mod project;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod repl;
 mod scala;
 pub mod soundfont;
 pub mod spectrum;
 
+#[cfg(not(target_arch = "wasm32"))]
 use ast::inspector::{inspect_ast, inspect_ast_to_file};
 use errors::{AddSpan, ErrorSource, Position, Result, Span};
+#[cfg(not(target_arch = "wasm32"))]
 use exporter::{ExportConfig, ExportFormat, ExportManager, ExportOutput};
 use interpreter::{Interpreter, Value};
 use lexer::{Lexer, Token};

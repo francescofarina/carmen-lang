@@ -399,7 +399,7 @@ pub fn passage_trial_source(
         .expect("finite source");
     let start = byte_offset(source, output.span.start.offset);
     let end = byte_offset(source, output.span.end.offset);
-    let voice = crate::musicxml_import::quote(voice);
+    let voice = crate::common::utils::quote(voice);
     Ok(format!("{}def {trial_name}(phrase) {{{expression}}};\ntransform_passage({}, {voice}, {first}, {last}, {trial_name}, movement_number={movement}){}",
         &source[..start], &source[start..end], &source[end..]))
 }
