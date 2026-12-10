@@ -28,7 +28,7 @@ executable. Use **Use Automatic** to return to automatic LilyPond detection.
 
 ## Editing and playback
 
-Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). You can keep multiple scores open at once: **File → New Score** (⌘N) and **File → Open…** open separate windows (or bring an already-open score forward), and the **Window** menu switches between them. The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the **View** menu to toggle the navigator or inspector, focus the source editor, or switch between Piano Roll and Notation.
+Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). You can keep multiple scores open at once: **File → New Score** (⌘N) and **File → Open…** open separate windows (or bring an already-open score forward), and the **Window** menu switches between them. The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the window toolbar to switch between **Piano Roll** and **Notation**, toggle the **Inspector**, or run and open scores; the **View** menu also toggles panels and focuses the source editor.
 
 Press **⌘K** to open the Command Palette. Type a command or an example name, use **↑** and **↓** to select a result, then press **Return**. Try `function lab` or `instrument study`. Press **Escape** to return to your previous focus. The same commands remain available in the menus.
 
@@ -131,7 +131,7 @@ Studio saves a local copy of the current draft as you edit and recovers it when 
 
 ## Analysis and note source
 
-Open **File → Open Example → Pitch-Class Analysis**, then run the final
+The score inspector offers quick-tabs (**Parts**, **Rhythm**, **Tuning**, and **3D Space**) alongside a categorized **More** menu grouped into **Score**, **Listening**, and **Structure**. Open **File → Open Example → Pitch-Class Analysis**, then run the final
 line, `reflection |> ic_vector()`, with **Score → Run Selection**. The
 result `[1, 1, 1, 1, 1, 1]` means each interval class occurs once.
 
@@ -174,6 +174,12 @@ Use **Analysis → Phrases and Cadences** to inspect the current movement. **Voi
 With two takes available, choose **Analysis → Compare Phrase Analysis…** for side-by-side charts on the same movement-local time scale. A score with several movements pairs unique movement names, including reordered movements. Each column has its own result selection and can open or audition the selected passage in that take.
 
 Mark a passage with at least two attacks and choose **Analysis → Find Transposed Motif**. Studio uses the soloed or analysed part, or the first visible part, as the source. It searches the directed sounding intervals in monophonic parts. Choose an occurrence to jump to it and audition its rhythm and register.
+
+### 3D Harmonic Space
+
+Open **Analysis → 3D Harmonic Space** (or the **3D Space** quick-tab) to inspect the score’s 3D voice beams in the inspector, or choose **Analysis → 3D Harmonic Stage…** (or click **Expand 3D…**) to open a dedicated 3D stage with built-in playback. Switch projections between **Arch**, **Helix**, and **Cathedral**, adjust **Spread** and **Relief**, and toggle **Full score** or contrapuntal **Links**.
+
+Drag anywhere on the stage to orbit, use the zoom buttons to inspect close intervals, or choose a preset from **Camera** (**Isometric**, **Front**, **Top**). During playback, a live 3D playhead plane and floor resonance rings track active attacks. Click any note beam to inspect its pitch and jump to its notation or Carmen source, or click **Export PNG…** to save a high-resolution image.
 
 ## Auditioning variations
 
