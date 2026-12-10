@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.4](https://github.com/francescofarina/carmen-lang/compare/v0.14.3...v0.14.4) - 2026-12-10
+
+### Other
+
+- document 3D Harmonic Space and updated Studio toolbar/inspector ([#76](https://github.com/francescofarina/carmen-lang/pull/76))
+
 ## [0.14.3](https://github.com/francescofarina/carmen-lang/compare/v0.14.2...v0.14.3) - 2026-12-09
 
 ### Added
