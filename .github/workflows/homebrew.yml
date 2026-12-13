@@ -1,0 +1,64 @@
+name: Update Homebrew Tap
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.14.5)
+        required: true
+        type: string
+
+jobs:
+  update-homebrew:
+    name: Bump carmen formula
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify Homebrew tap secret
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "::error::Missing HOMEBREW_TAP_TOKEN secret (Fine-grained PAT with Contents Read/Write on francescofarina/homebrew-tap)."
+            exit 1
+          fi
+
+      - name: Resolve release tarball hash
+        run: |
+          tag="${{ github.event.inputs.tag || github.event.release.tag_name }}"
+          url="https://github.com/francescofarina/carmen-lang/archive/refs/tags/${tag}.tar.gz"
+          sha=$(curl -fsSL "$url" | shasum -a 256 | awk '{print $1}')
+          {
+            echo "RELEASE_TAG=$tag"
+            echo "TARBALL_URL=$url"
+            echo "TARBALL_SHA=$sha"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout homebrew-tap
+        uses: actions/checkout@v7
+        with:
+          repository: francescofarina/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update carmen formula
+        run: |
+          python3 - <<'PY'
+          import os, re
+          path = "homebrew-tap/Formula/carmen.rb"
+          with open(path, "r", encoding="utf-8") as fh:
+              text = fh.read()
+          text = re.sub(r'url "[^"]+"', f'url "{os.environ["TARBALL_URL"]}"', text, count=1)
+          text = re.sub(r'sha256 "[^"]+"', f'sha256 "{os.environ["TARBALL_SHA"]}"', text, count=1)
+          with open(path, "w", encoding="utf-8") as fh:
+              fh.write(text)
+          PY
+          cd homebrew-tap
+          if ! git diff --quiet; then
+            git config user.name "carmen-release-bot"
+            git config user.email "actions@users.noreply.github.com"
+            git add Formula/carmen.rb
+            git commit -m "chore: bump carmen formula to ${RELEASE_TAG}"
+            git push origin main
+          fi
