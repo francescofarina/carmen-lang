@@ -1193,7 +1193,7 @@ fn prime_numbers(args: &[Value], kwargs: &[(String, Value)], span: Span) -> Resu
         if primes
             .iter()
             .take_while(|&&p| p * p <= cand)
-            .all(|&p| cand % p != 0)
+            .all(|&p| (cand / p) * p != cand)
         {
             primes.push(cand);
         }

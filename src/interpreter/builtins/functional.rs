@@ -888,7 +888,7 @@ fn heap_permutations(k: usize, current: &mut Vec<Value>, out: &mut Vec<Vec<Value
     }
     heap_permutations(k - 1, current, out);
     for i in 0..(k - 1) {
-        if k % 2 == 0 {
+        if (k & 1) == 0 {
             current.swap(i, k - 1);
         } else {
             current.swap(0, k - 1);
