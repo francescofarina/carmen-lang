@@ -20,7 +20,10 @@
     "commands": [
       { "command": "carmen.tryPassage", "title": "Carmen: Try Function in Score" },
       { "command": "carmen.evaluate", "title": "Carmen: Try Expression in Project" },
-      { "command": "carmen.audition", "title": "Carmen: Audition Expression in Project" }
+      { "command": "carmen.audition", "title": "Carmen: Audition Expression in Project" },
+      { "command": "carmen.formatDocument", "title": "Carmen: Format Score" },
+      { "command": "carmen.showFunctionCatalog", "title": "Carmen: Search Function Catalog" },
+      { "command": "carmen.exportMidiMpe", "title": "Carmen: Export Microtonal MPE MIDI" }
     ],
     "languages": [
       {

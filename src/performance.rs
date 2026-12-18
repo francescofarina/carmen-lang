@@ -1,6 +1,7 @@
 //! The timed notes and shared clock used for audition and MIDI export.
 
 use crate::common::fraction::Fraction;
+use crate::core::traits::Transpose;
 use crate::core::{
     context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
     Attribute, Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MidiEvent,
@@ -364,6 +365,7 @@ impl Performance {
                 let part_hairpins = crate::core::context::hairpins(part_context.clone(), duration)?;
                 append_notes(
                     &mut track.notes,
+                    &mut track.midi_events,
                     &part.events,
                     start,
                     &mut VoiceStyle {
@@ -387,6 +389,7 @@ impl Performance {
 
                         append_notes(
                             &mut track.notes,
+                            &mut track.midi_events,
                             &voice.events,
                             start,
                             &mut VoiceStyle {
@@ -400,6 +403,7 @@ impl Performance {
                     }
                 }
                 track.notes.sort_by_key(|note| note.start);
+                track.midi_events.sort_by_key(|event| event.0);
 
                 output.tracks.push(track);
             }
@@ -549,10 +553,16 @@ fn apply_hairpins(
 }
 
 #[derive(Default, Clone, Copy)]
-
 struct Attack {
     staccato: bool,
     accent: bool,
+    marcato: bool,
+    staccatissimo: bool,
+    portato: bool,
+    harmonic: bool,
+    con_sord: bool,
+    trill: bool,
+    tremolo: bool,
 }
 
 struct VoiceStyle {
@@ -562,6 +572,7 @@ struct VoiceStyle {
 
 fn append_notes(
     notes: &mut Vec<PerformanceNote>,
+    midi_events: &mut Vec<(Fraction, MidiEvent)>,
     events: &[MusicalEvent],
     offset: Fraction,
     style: &mut VoiceStyle,
@@ -573,20 +584,29 @@ fn append_notes(
         let attack = Attack {
             staccato: inherited.staccato || event.attributes.contains(&Attribute::Staccato),
             accent: inherited.accent || event.attributes.contains(&Attribute::Accent),
+            marcato: inherited.marcato || event.attributes.contains(&Attribute::Marcato),
+            staccatissimo: inherited.staccatissimo
+                || event.attributes.contains(&Attribute::Staccatissimo),
+            portato: inherited.portato || event.attributes.contains(&Attribute::Portato),
+            harmonic: inherited.harmonic || event.attributes.contains(&Attribute::Harmonic),
+            con_sord: inherited.con_sord || event.attributes.contains(&Attribute::ConSord),
+            trill: inherited.trill || event.attributes.contains(&Attribute::Trill),
+            tremolo: inherited.tremolo || event.attributes.contains(&Attribute::Tremolo),
         };
         if let Some(marking) = event.dynamic {
             style.dynamic = marking;
         }
+        let start = (offset + event.offset).checked(span())?;
+        let end = (start + event.duration.fraction).checked(span())?;
         for attr in &event.attributes {
             match attr {
                 Attribute::Pizzicato => style.pizzicato = true,
                 Attribute::Arco => style.pizzicato = false,
+                Attribute::PedalDown => midi_events.push((start, MidiEvent::Control(64, 127))),
+                Attribute::PedalUp => midi_events.push((end, MidiEvent::Control(64, 0))),
                 _ => {}
             }
         }
-        let start = (offset + event.offset).checked(span())?;
-
-        let end = (start + event.duration.fraction).checked(span())?;
         let mut append =
             |pitch: Pitch, start: Fraction, end: Fraction, ornament: bool| -> Result<()> {
                 let midi = pitch.sounding_semitone() + transposition;
@@ -598,12 +618,32 @@ fn append_notes(
                 }
                 let mut velocity = style.dynamic.to_velocity().min(127);
                 if velocity > 0 {
-                    if attack.accent && !ornament {
-                        velocity = (velocity + 12).min(127);
+                    if !ornament {
+                        if attack.marcato {
+                            velocity = (velocity + 18).min(127);
+                        } else if attack.accent {
+                            velocity = (velocity + 12).min(127);
+                        }
+                        if attack.harmonic || attack.con_sord {
+                            velocity = ((u16::from(velocity) * 3) / 4).max(1) as u8;
+                        }
                     }
-                    // Keep the full gate if an unusually fine written grid cannot represent its midpoint.
-                    let sounding_end = if attack.staccato && !ornament {
-                        (start + (end - start) * Fraction::new(1, 2))
+                    // Keep the full gate if an unusually fine written grid cannot represent its fraction.
+                    let gate = if ornament {
+                        None
+                    } else if attack.staccatissimo {
+                        Some(Fraction::new(1, 4))
+                    } else if attack.staccato {
+                        Some(Fraction::new(1, 2))
+                    } else if attack.portato {
+                        Some(Fraction::new(3, 4))
+                    } else if attack.marcato {
+                        Some(Fraction::new(4, 5))
+                    } else {
+                        None
+                    };
+                    let sounding_end = if let Some(ratio) = gate {
+                        (start + (end - start) * ratio)
                             .checked(span())
                             .unwrap_or(end)
                     } else {
@@ -647,17 +687,52 @@ fn append_notes(
                 onset = next;
             }
         }
+        let mut emit_content = |pitch: Pitch, s: Fraction, e: Fraction| -> Result<()> {
+            let span_len = (e - s).checked(span())?;
+            if attack.trill && span_len >= Fraction::new(1, 8) {
+                let step = Fraction::new(1, 32);
+                let mut cur = s;
+                let mut upper = false;
+                while cur < e {
+                    let next = (cur + step).min(e);
+                    let p = if upper { pitch.transpose(2) } else { pitch };
+                    append(p, cur, next, upper)?;
+                    cur = next;
+                    upper = !upper;
+                }
+                Ok(())
+            } else if attack.tremolo && span_len >= Fraction::new(1, 8) {
+                let step = Fraction::new(1, 32);
+                let mut cur = s;
+                let mut first_slice = true;
+                while cur < e {
+                    let next = (cur + step).min(e);
+                    append(pitch, cur, next, !first_slice)?;
+                    cur = next;
+                    first_slice = false;
+                }
+                Ok(())
+            } else {
+                append(pitch, s, e, false)
+            }
+        };
         match &event.content {
-            EventContent::Note(pitch) => append(*pitch, onset, end, false)?,
+            EventContent::Note(pitch) => emit_content(*pitch, onset, end)?,
 
             EventContent::Chord(chord) => {
                 for pitch in &chord.pitches {
-                    append(*pitch, onset, end, false)?;
+                    emit_content(*pitch, onset, end)?;
                 }
             }
-            EventContent::Sequence(inner) => {
-                append_notes(notes, inner, start, style, transposition, attack)?
-            }
+            EventContent::Sequence(inner) => append_notes(
+                notes,
+                midi_events,
+                inner,
+                start,
+                style,
+                transposition,
+                attack,
+            )?,
             EventContent::Rest => {}
         }
         inherited = Attack::default();

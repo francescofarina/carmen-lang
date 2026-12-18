@@ -240,3 +240,155 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     assert_eq!(invalid["diagnostics"][0]["range"]["start"]["character"], 22);
     assert_eq!(diagnostics.last().unwrap()["diagnostics"], json!([]));
 }
+
+#[test]
+fn lsp_provides_definition_references_symbols_formatting_actions_and_inlay_hints() {
+    use lsp_server::{Message, Notification, Request};
+    use std::io::Cursor;
+
+    let temp = std::env::temp_dir().join(format!("carmen-lsp-ide-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let inc_path = temp.join("defs.carmen");
+    let main_path = temp.join("main.carmen");
+    std::fs::write(&inc_path, "let shared_theme = 1/4 [c4, e4, g4];\n").unwrap();
+    let main_text = concat!(
+        "include \"defs.carmen\";\n",
+        "control gain(2, 1, 4);\n",
+        "def lift(phrase) { transpose(phrase, gain); };\n",
+        "let local_pcs = {c4, e4, g4};\n",
+        "let phrase_a = 1/4 [c4, e4];\n",
+        "score \"LSP IDE\" {\n",
+        "  timeline {\n",
+        "    part \"Flute\" {\n",
+        "      @rehearsal \"A\";\n",
+        "      lift(shared_theme);\n",
+        "    };\n",
+        "  };\n",
+        "};\n",
+    );
+    std::fs::write(&main_path, main_text).unwrap();
+    let main_uri = format!("file://{}", main_path.display());
+
+    let mut process = Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .arg("--lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = process.stdin.take().unwrap();
+
+    for msg in [
+        Message::Request(Request::new(
+            1.into(),
+            "initialize".into(),
+            json!({"capabilities":{}}),
+        )),
+        Message::Notification(Notification::new("initialized".into(), json!({}))),
+        Message::Notification(Notification::new(
+            "textDocument/didOpen".into(),
+            json!({"textDocument":{"uri":main_uri, "languageId":"carmen", "version":1, "text":main_text}}),
+        )),
+        // 2: definition on include path
+        Message::Request(Request::new(
+            2.into(),
+            "textDocument/definition".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":0, "character":11}}),
+        )),
+        // 3: definition on included symbol `shared_theme` (line 9, col 13)
+        Message::Request(Request::new(
+            3.into(),
+            "textDocument/definition".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":9, "character":13}}),
+        )),
+        // 4: references on `lift`
+        Message::Request(Request::new(
+            4.into(),
+            "textDocument/references".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":9, "character":7}, "context":{"includeDeclaration":true}}),
+        )),
+        // 5: documentSymbol
+        Message::Request(Request::new(
+            5.into(),
+            "textDocument/documentSymbol".into(),
+            json!({"textDocument":{"uri":main_uri}}),
+        )),
+        // 6: formatting (should reindent 2-space lines to 4-space)
+        Message::Request(Request::new(
+            6.into(),
+            "textDocument/formatting".into(),
+            json!({"textDocument":{"uri":main_uri}, "options":{"tabSize":4, "insertSpaces":true}}),
+        )),
+        // 7: codeAction on `shared_theme`
+        Message::Request(Request::new(
+            7.into(),
+            "textDocument/codeAction".into(),
+            json!({
+                "textDocument":{"uri":main_uri},
+                "range":{"start":{"line":9, "character":11}, "end":{"line":9, "character":23}},
+                "context":{"diagnostics":[]}
+            }),
+        )),
+        // 8: inlayHint across whole file
+        Message::Request(Request::new(
+            8.into(),
+            "textDocument/inlayHint".into(),
+            json!({
+                "textDocument":{"uri":main_uri},
+                "range":{"start":{"line":0, "character":0}, "end":{"line":13, "character":0}}
+            }),
+        )),
+        Message::Request(Request::new(9.into(), "shutdown".into(), Value::Null)),
+        Message::Notification(Notification::new("exit".into(), Value::Null)),
+    ] {
+        msg.write(&mut stdin).unwrap();
+    }
+    drop(stdin);
+    let output = process.wait_with_output().unwrap();
+    fs::remove_dir_all(temp).unwrap();
+    assert!(output.status.success());
+
+    let mut stdout = Cursor::new(output.stdout);
+    let mut by_id: std::collections::HashMap<i32, Value> = std::collections::HashMap::new();
+    while let Some(msg) = Message::read(&mut stdout).unwrap() {
+        if let Message::Response(resp) = msg {
+            assert!(resp.error.is_none(), "{resp:?}");
+            let id: i32 = resp.id.to_string().parse().unwrap();
+            by_id.insert(id, resp.result.unwrap_or(Value::Null));
+        }
+    }
+
+    let caps = &by_id[&1]["capabilities"];
+    assert_eq!(caps["definitionProvider"], true);
+    assert_eq!(caps["referencesProvider"], true);
+    assert_eq!(caps["documentSymbolProvider"], true);
+    assert_eq!(caps["documentFormattingProvider"], true);
+    assert_eq!(caps["codeActionProvider"], true);
+    assert_eq!(caps["inlayHintProvider"], true);
+
+    assert!(by_id[&2]["uri"].as_str().unwrap().ends_with("defs.carmen"));
+    assert!(by_id[&3]["uri"].as_str().unwrap().ends_with("defs.carmen"));
+    assert_eq!(by_id[&3]["range"]["start"]["character"], 4);
+
+    assert_eq!(by_id[&4].as_array().unwrap().len(), 2);
+
+    let symbols = by_id[&5].as_array().unwrap();
+    assert!(symbols.iter().any(|s| s["name"] == "score \"LSP IDE\""));
+    assert!(symbols.iter().any(|s| s["name"] == "lift"));
+
+    let edits = by_id[&6].as_array().unwrap();
+    assert_eq!(edits.len(), 1);
+    assert!(edits[0]["newText"]
+        .as_str()
+        .unwrap()
+        .contains("    timeline {"));
+
+    let actions = by_id[&7].as_array().unwrap();
+    assert!(actions
+        .iter()
+        .any(|a| a["title"] == "Wrap with transpose(..., 2)"));
+    assert!(actions.iter().any(|a| a["title"] == "Format score"));
+
+    let hints = by_id[&8].as_array().unwrap();
+    assert!(hints.iter().any(|h| h["label"] == ": 3-11"));
+    assert!(hints.iter().any(|h| h["label"] == ": 2 beats"));
+}

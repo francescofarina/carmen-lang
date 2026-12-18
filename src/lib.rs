@@ -34,6 +34,7 @@ mod mcp;
 pub mod midi_import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod musicxml_import;
+pub mod osc;
 pub mod parser;
 pub mod performance;
 pub mod project;

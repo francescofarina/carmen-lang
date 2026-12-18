@@ -6,12 +6,17 @@ pub(crate) fn pitch_literal_parts(text: &str) -> Option<(char, i32, &str)> {
 
     let mut end_of_accidentals = 1;
     let mut accidentals: i32 = 0;
+    let mut sign: i32 = 0;
     for byte in text.bytes().skip(1) {
         let change = match byte {
             b'#' | b's' => 1,
             b'b' => -1,
             _ => break,
         };
+        if sign != 0 && sign != change {
+            return None;
+        }
+        sign = change;
         accidentals = accidentals.checked_add(change)?;
         end_of_accidentals += 1;
     }

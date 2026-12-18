@@ -55,6 +55,12 @@ impl MidiExporter {
         Self::encode(&performance, None, cue.as_ref(), None)
     }
 
+    /// Export the full score as MPE (MIDI Polyphonic Expression) with ±48 semitone per-note bends.
+    pub fn export_mpe(score: &Score) -> Result<Vec<u8>> {
+        let (performance, cue) = player_performance(score, true)?;
+        Self::encode_mpe(&performance, cue.as_ref())
+    }
+
     /// Export a passage while retaining the full score's player tracks and routing.
     pub fn clip_score(score: &Score, start: f64, end: f64) -> Result<Vec<u8>> {
         Self::clip(&player_performance(score, false)?.0, start, end)
@@ -174,11 +180,16 @@ impl MidiExporter {
             let mut track = Vec::new();
             if let Some(cue) = cue {
                 let [hours, minutes, seconds, frames] = cue.clock;
-                let rate = match cue.rate {
-                    24 => 0,
-                    25 => 0x20,
-                    30 => 0x60,
-                    _ => return Err(invalid("Invalid cue frame rate")),
+                let rate = match (cue.rate, cue.ntsc) {
+                    (24, _) => 0,
+                    (25, _) => 0x20,
+                    (30, true) => 0x40,
+                    (30, false) => 0x60,
+                    _ => {
+                        return Err(invalid(
+                            "MIDI SMPTE offset supports 23.976, 24, 25, 29.97, and 30 fps",
+                        ))
+                    }
                 };
                 track.extend_from_slice(&[
                     0,
@@ -385,6 +396,154 @@ impl MidiExporter {
             chunk(&mut output, &track)?;
         }
         Ok(output)
+    }
+
+    fn encode_mpe(performance: &Performance, cue: Option<&Cue>) -> Result<Vec<u8>> {
+        let end = ticks(performance.length);
+        let mut output = b"MThd\x00\x00\x00\x06".to_vec();
+        let tracks = performance.tracks.len() as u16 + 1;
+        output.extend_from_slice(&1u16.to_be_bytes());
+        output.extend_from_slice(&tracks.to_be_bytes());
+        output.extend_from_slice(&PPQ.to_be_bytes());
+
+        // Tempo / Meter / Cue / MPE Zone Configuration track
+        let mut clock: Vec<_> = settings(&performance.tempos, None)
+            .map(|(at, micros)| {
+                let [_, high, middle, low] = micros.to_be_bytes();
+                (at, vec![0xff, 0x51, 3, high, middle, low])
+            })
+            .collect();
+        for (at, (num, den)) in settings(&performance.meters, None) {
+            if !(1..=255).contains(&num) || !den.is_power_of_two() {
+                return Err(invalid(format!(
+                    "MIDI cannot represent the meter {num}/{den}"
+                )));
+            }
+            clock.push((
+                at,
+                vec![0xff, 0x58, 4, num as u8, den.trailing_zeros() as u8, 24, 8],
+            ));
+        }
+        clock.sort_by_key(|event| event.0);
+        let mut tempo_track = Vec::new();
+        if let Some(cue) = cue {
+            let [hours, minutes, seconds, frames] = cue.clock;
+            let rate = match (cue.rate, cue.ntsc) {
+                (24, _) => 0,
+                (25, _) => 0x20,
+                (30, true) => 0x40,
+                (30, false) => 0x60,
+                _ => {
+                    return Err(invalid(
+                        "MIDI SMPTE offset supports 23.976, 24, 25, 29.97, and 30 fps",
+                    ))
+                }
+            };
+            tempo_track.extend_from_slice(&[
+                0,
+                0xff,
+                0x54,
+                5,
+                rate | hours,
+                minutes,
+                seconds,
+                frames,
+                0,
+            ]);
+        }
+        let mut cursor = 0;
+        // MPE Lower Zone Configuration on master ch 0 (15 member channels 2..=16)
+        for (ctrl, val) in [(101, 0), (100, 6), (6, 15), (101, 127), (100, 127)] {
+            write_event(&mut tempo_track, &mut cursor, 0, &[0xb0, ctrl, val])?;
+        }
+        // Set ±48 semitone pitch-bend sensitivity on member channels 1..=15
+        for ch in 1u8..=15 {
+            for (ctrl, val) in [(101, 0), (100, 0), (6, 48), (38, 0), (101, 127), (100, 127)] {
+                write_event(&mut tempo_track, &mut cursor, 0, &[ch | 0xb0, ctrl, val])?;
+            }
+        }
+        for (time, event) in &clock {
+            write_event(&mut tempo_track, &mut cursor, *time, event)?;
+        }
+        delta(&mut tempo_track, end - cursor)?;
+        tempo_track.extend_from_slice(&[0xff, 0x2f, 0]);
+        chunk(&mut output, &tempo_track)?;
+
+        let mut channel_busy = [0u64; 15];
+        let mut rr = 0usize;
+        for part in &performance.tracks {
+            let mut mpe_events: Vec<(u64, u8, Vec<u8>)> = Vec::new();
+            for (at, prog) in &part.programs {
+                mpe_events.push((ticks(*at), 0, vec![0xc0, *prog]));
+            }
+            for &(time, event) in &part.midi_events {
+                let at = ticks(time);
+                match event {
+                    MidiEvent::Control(cc, val) => {
+                        mpe_events.push((at, 1, vec![0xb0, cc, val]));
+                    }
+                    MidiEvent::Bend(val) => {
+                        let raw = (i32::from(val) + 8192) as u16;
+                        mpe_events.push((at, 1, vec![0xe0, (raw & 127) as u8, (raw >> 7) as u8]));
+                    }
+                    MidiEvent::Program(_) => {}
+                }
+            }
+            for note in &part.notes {
+                let start = ticks(note.start);
+                let written_end = ticks(note.end);
+                let note_end = ticks(note.sounding_end).max(start + 1).min(written_end);
+                let slot = (0..15)
+                    .map(|off| (rr + off) % 15)
+                    .find(|&s| channel_busy[s] <= start)
+                    .unwrap_or_else(|| (0..15).min_by_key(|&s| channel_busy[s]).unwrap());
+                rr = (slot + 1) % 15;
+                channel_busy[slot] = note_end;
+                let ch = (slot + 1) as u8;
+                let cents = f64::from(note.pitch.cents());
+                let bend = (8192.0 + cents * (8192.0 / 4800.0))
+                    .round()
+                    .clamp(0.0, 16383.0) as u16;
+                mpe_events.push((
+                    start,
+                    2,
+                    vec![ch | 0xe0, (bend & 127) as u8, (bend >> 7) as u8],
+                ));
+                mpe_events.push((start, 3, vec![ch | 0x90, note.midi, note.velocity]));
+                mpe_events.push((note_end, 0, vec![ch | 0x80, note.midi, 0]));
+            }
+            mpe_events.sort_by_key(|(at, prio, _)| (*at, *prio));
+            let mut track = vec![0, 0xff, 0x03];
+            delta(&mut track, part.name.len() as u64)?;
+            track.extend_from_slice(part.name.as_bytes());
+            let mut tcursor = 0;
+            for (at, _, bytes) in mpe_events {
+                write_event(&mut track, &mut tcursor, at, &bytes)?;
+            }
+            delta(&mut track, end - tcursor)?;
+            track.extend_from_slice(&[0xff, 0x2f, 0]);
+            chunk(&mut output, &track)?;
+        }
+        Ok(output)
+    }
+}
+
+pub struct MidiMpeExporter;
+
+impl Exporter for MidiMpeExporter {
+    fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
+        let data = MidiExporter::export_mpe(score)?;
+        writer
+            .write_all(&data)
+            .map_err(|e| invalid(format!("Failed to write MPE MIDI: {e}")))
+    }
+
+    fn file_extension(&self) -> &'static str {
+        "mid"
+    }
+
+    fn format_name(&self) -> &'static str {
+        "MIDI (MPE)"
     }
 }
 

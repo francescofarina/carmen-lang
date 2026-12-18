@@ -86,7 +86,13 @@ pub fn compare_cue_timing<'a>(
                 (Ambiguous, None, None)
             } else {
                 let status = match (before, after) {
-                    (Some(a), Some(b)) if a.cue.rate != b.cue.rate => FrameRateChanged,
+                    (Some(a), Some(b))
+                        if a.cue.rate != b.cue.rate
+                            || a.cue.ntsc != b.cue.ntsc
+                            || a.cue.drop_frame != b.cue.drop_frame =>
+                    {
+                        FrameRateChanged
+                    }
                     (Some(a), Some(b)) if a.frame != b.frame => Shifted,
                     (Some(_), Some(_)) => Unchanged,
                     (None, Some(_)) => Added,
@@ -133,7 +139,7 @@ pub fn cue_timing_csv(changes: &[CueTimingChange<'_>], takes: Option<[&str; 2]>)
                 write!(
                     output,
                     "{},{},{},",
-                    picture.cue.rate,
+                    picture.cue.rate_label(),
                     picture.frame,
                     picture.timecode()
                 )
@@ -184,15 +190,7 @@ pub struct PicturePosition {
 
 impl PicturePosition {
     pub fn timecode(&self) -> String {
-        let rate = u64::from(self.cue.rate);
-        let seconds = self.frame / rate;
-        format!(
-            "{:02}:{:02}:{:02}:{:02}",
-            seconds / 3600,
-            seconds / 60 % 60,
-            seconds % 60,
-            self.frame % rate
-        )
+        crate::core::frames_to_smpte_timecode(self.frame, self.cue.rate, self.cue.drop_frame)
     }
 }
 
@@ -260,11 +258,9 @@ pub fn cue_points(
             let score_seconds = clock.seconds_at(score_offset);
             let movement_seconds = (score_seconds - origin).max(0.0);
             let picture = movement.cue.as_ref().map(|cue| {
-                let [h, m, s, f] = cue.clock.map(u64::from);
-                let rate = u64::from(cue.rate);
-                let base = (h * 3600 + m * 60 + s) * rate + f;
+                let base = cue.base_frame();
                 // Match Studio's transport rounding at a floating-point frame boundary.
-                let after = (movement_seconds * f64::from(cue.rate) + 1e-8).floor() as u64;
+                let after = (movement_seconds * cue.exact_fps() + 1e-8).floor() as u64;
                 PicturePosition {
                     cue: cue.clone(),
                     frame: base + after,
@@ -343,7 +339,7 @@ pub fn cue_sheet_csv(points: &[CuePoint], score: &str, take: Option<&str>) -> St
                 csv_text(&picture.cue.id),
                 csv_text(&picture.cue.revision),
                 csv_text(&picture.cue.picture),
-                picture.cue.rate,
+                picture.cue.rate_label(),
                 picture.frame,
                 picture.timecode(),
             )

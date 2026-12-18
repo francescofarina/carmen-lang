@@ -422,6 +422,30 @@ fn write_piece(
     if let Some((label, _)) = technique {
         writeln!(out, "<direction placement=\"above\"><direction-type><words>{label}</words></direction-type><voice>{voice}</voice><staff>{staff}</staff></direction>").unwrap();
     }
+    if let Some(event) = marking {
+        for attr in &event.attributes {
+            let label = match attr {
+                Attribute::ColLegno => Some("col legno".to_string()),
+                Attribute::SulPont => Some("sul pont.".to_string()),
+                Attribute::SulTasto => Some("sul tasto".to_string()),
+                Attribute::ConSord => Some("con sord.".to_string()),
+                Attribute::SenzaSord => Some("senza sord.".to_string()),
+                Attribute::Text(text) => Some(escape(text)),
+                _ => None,
+            };
+            if let Some(text) = label {
+                writeln!(out, "<direction placement=\"above\"><direction-type><words>{text}</words></direction-type><voice>{voice}</voice><staff>{staff}</staff></direction>").unwrap();
+            }
+            if matches!(attr, Attribute::PedalDown | Attribute::PedalUp) {
+                let kind = if matches!(attr, Attribute::PedalDown) {
+                    "start"
+                } else {
+                    "stop"
+                };
+                writeln!(out, "<direction placement=\"below\"><direction-type><pedal type=\"{kind}\"/></direction-type><voice>{voice}</voice><staff>{staff}</staff></direction>").unwrap();
+            }
+        }
+    }
     let pitches = match piece.event.map(|event| &event.content) {
         Some(EventContent::Note(pitch)) => std::slice::from_ref(pitch),
         Some(EventContent::Chord(chord)) => &chord.pitches,
@@ -482,19 +506,49 @@ fn write_piece(
             }
             if let Some(event) = marking {
                 let mut articulations = String::new();
+                let mut ornaments = String::new();
+                let mut technical = String::new();
                 for attr in &event.attributes {
                     match attr {
                         Attribute::Staccato => articulations.push_str("<staccato/>"),
                         Attribute::Accent => articulations.push_str("<accent/>"),
                         Attribute::Tenuto => articulations.push_str("<tenuto/>"),
+                        Attribute::Marcato => articulations.push_str("<strong-accent/>"),
+                        Attribute::Staccatissimo => articulations.push_str("<staccatissimo/>"),
+                        Attribute::Portato => articulations.push_str("<detached-legato/>"),
                         Attribute::Fermata => out.push_str("<fermata/>"),
                         Attribute::SlurStart => out.push_str("<slur type=\"start\"/>"),
                         Attribute::SlurEnd => out.push_str("<slur type=\"stop\"/>"),
-                        Attribute::Pizzicato | Attribute::Arco | Attribute::Grace { .. } => {}
+                        Attribute::Trill => ornaments.push_str("<trill-mark/>"),
+                        Attribute::Mordent => ornaments.push_str("<mordent/>"),
+                        Attribute::Turn => ornaments.push_str("<turn/>"),
+                        Attribute::Tremolo => {
+                            ornaments.push_str("<tremolo type=\"single\">3</tremolo>")
+                        }
+                        Attribute::Harmonic => technical.push_str("<harmonic/>"),
+                        Attribute::SnapPizz => technical.push_str("<snap-pizzicato/>"),
+                        Attribute::Glissando => out.push_str("<glissando type=\"start\"/>"),
+                        Attribute::PedalDown
+                        | Attribute::PedalUp
+                        | Attribute::ColLegno
+                        | Attribute::SulPont
+                        | Attribute::SulTasto
+                        | Attribute::ConSord
+                        | Attribute::SenzaSord
+                        | Attribute::Text(_)
+                        | Attribute::Pizzicato
+                        | Attribute::Arco
+                        | Attribute::Grace { .. } => {}
                     }
                 }
                 if !articulations.is_empty() {
                     write!(out, "<articulations>{articulations}</articulations>").unwrap();
+                }
+                if !ornaments.is_empty() {
+                    write!(out, "<ornaments>{ornaments}</ornaments>").unwrap();
+                }
+                if !technical.is_empty() {
+                    write!(out, "<technical>{technical}</technical>").unwrap();
                 }
             }
         }

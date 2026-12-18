@@ -413,6 +413,40 @@ partway through a bar. Some sequencers round the imported loop to a full bar.
 | Piano Roll | ⌥⌘3 |
 | Notation | ⌥⌘4 |
 | Toggle Score Inspector | ⌥⌘5 |
+| Visual Composer | ⌥⌘B |
+| Live Coding Console | ⌥⌘L |
+| Composer Assistant | ⇧⌘A |
+| New from Template | ⇧⌘N |
+| Format Score | ⇧⌥F |
+
+## Advanced Composition Tools
+
+### Visual Composer (`⌥⌘B`)
+
+Open **View → Visual Composer…** for a three-column visual builder: click bindings in **Score Variables** to populate parameter fields, browse all 12 categories in **Function Finder**, fill typed inputs in the **Parameter Form**, inspect live **Vector Curves**, **2D Matrix Heatmaps**, **Pitch-Class Clocks**, or **Mini Rolls**, audition results directly, and insert the generated statement into your score as a single undoable edit.
+
+### Composition Graph Enhancements
+
+**View → Composition Graph…** uses a searchable catalog picker for adding nodes, surfaces included `.carmen` project files along the top bar for one-click navigation, shows expression previews on cards, offers a die-face re-roll button for seeded stochastic expressions, and renders vector/matrix/set plots in the node inspector.
+
+### Direct Piano Roll Editing, Expression Lane, and Algorithmic Plotters
+
+- **Audition on Select** (`ear` toggle) sounds a note when clicked or pitch-nudged.
+- **Pitch Nudging**: Select a literal note in the Piano Roll and press `↑`/`↓` (`±1` semitone) or `⇧↑`/`⇧↓` (`±12` semitones) to transpose it directly in source with full undo. Generated notes offer quick access to **Try Function in Score…** (`Quick Transform Passage…` in the Piano Roll context menu).
+- **Expression / Velocity Lane** (`waveform` toggle) plots per-note velocity stems aligned beneath the Piano Roll.
+- **Pitch-Class Clock & Roman Numerals**: The **Pitch Classes** inspector shows a 12-point circular pitch-class polygon, Allen Forte set-class label, Z-mate, and active Roman numeral harmonic labels.
+
+### Live Coding Console (`⌥⌘L`) and OSC Streaming
+
+Open **View → Live Coding Console…** to control `control` bindings with live sliders, queue barline-quantized edits (`Next Beat`, `Next Bar`, `2 Bars`, `4 Bars`), store and recall four live **Scene Slots (A–D)**, tap or override tempo, toggle looping, and route real-time **OSC 1.0** UDP packets (`/carmen/note`, `/carmen/bar`, `/carmen/tempo`, `/carmen/control/<name>`) alongside Studio Audio or CoreMIDI. Use **Run Selection (`⌥Return`)** with an empty selection to evaluate or audition the statement under the cursor line.
+
+### Composer Assistant (`⇧⌘A`), Templates (`⇧⌘N`), MPE, and Drop-Frame Sync
+
+- **Composer Assistant** includes an interactive **Function Reference** playground, a **Theory Calculator** (Scale Explorer, Chord Builder, and clickable 12-tone **Forte Set Clock**), and an optional **AI Chat** tab configured under **Settings → AI Assistant**.
+- **New from Template…** provides 9 ready-to-edit templates (String Quartet, Piano Solo, Counterpoint Study, Stochastic Study, Serial Twelve-Tone, 19-EDO Microtonal, 29.97df Film Cue, Live Coding Controls).
+- **MIDI Input** groups notes struck within 60 ms into `(c4, e4, g4)` chord notation.
+- **Picture Reference** supports `23.976`, `24`, `25`, `29.97`, `29.97df` (`;` drop-frame timecodes), `30`, `50`, and `60` fps.
+- **Export → MIDI (MPE Microtonal)…** exports microtonal pitch-bend channels per note, **Format Score (`⇧⌥F`)** formats source cleanly while preserving comments, and **`⌘P`** prints engraved LilyPond pages when Notation view is active.
 
 ## Try the canon revision
 

@@ -1,7 +1,19 @@
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
+const { execFile } = require("child_process");
+const path = require("path");
 
 let client;
+
+function carmenExecutable() {
+  return vscode.workspace.getConfiguration("carmen").get("executablePath").trim() || "carmen";
+}
+
+function statementAtCursor(editor) {
+  const line = editor.document.lineAt(editor.selection.active.line).text.trim();
+  if (!line || line.startsWith("//")) return "";
+  return line;
+}
 
 async function activate(context) {
   const command = vscode.workspace.getConfiguration("carmen").get("executablePath").trim() || "carmen";
@@ -21,7 +33,8 @@ async function activate(context) {
       return;
     }
     const selected = editor.document.getText(editor.selection).trim();
-    const expression = selected || await vscode.window.showInputBox({
+    const cursorLine = statementAtCursor(editor);
+    const expression = selected || cursorLine || await vscode.window.showInputBox({
       prompt: "Evaluate in the active Carmen entry file, including its open unsaved dependencies",
     });
     if (!expression?.trim()) return;
@@ -106,11 +119,77 @@ async function activate(context) {
       vscode.window.showErrorMessage(error.message);
     }
   };
+  const formatDocument = async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== "carmen") return;
+    const edits = await vscode.commands.executeCommand(
+      "vscode.executeFormatDocumentProvider",
+      editor.document.uri,
+      { tabSize: 4, insertSpaces: true },
+    );
+    if (Array.isArray(edits) && edits.length > 0) {
+      const workspaceEdit = new vscode.WorkspaceEdit();
+      workspaceEdit.set(editor.document.uri, edits);
+      await vscode.workspace.applyEdit(workspaceEdit);
+    }
+  };
+
+  const showFunctionCatalog = async () => {
+    execFile(carmenExecutable(), ["--functions"], (err, stdout) => {
+      if (err) {
+        vscode.window.showErrorMessage(err.message);
+        return;
+      }
+      const items = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [left, ...rest] = line.split("  ");
+          return { label: left, description: rest.join("  ") };
+        });
+      vscode.window.showQuickPick(items, { placeHolder: "Carmen Function Catalog" }).then((picked) => {
+        const editor = vscode.window.activeTextEditor;
+        if (picked && editor && editor.document.languageId === "carmen") {
+          const sig = picked.label.replace(/^\[[^\]]+\]\s*/, "");
+          const name = sig.split("(")[0];
+          editor.insertSnippet(new vscode.SnippetString(`${name}($0)`));
+        }
+      });
+    });
+  };
+
+  const exportMidiMpe = async () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor || editor.document.languageId !== "carmen") return;
+    if (editor.document.isUntitled) {
+      vscode.window.showWarningMessage("Save the Carmen file before exporting MIDI (MPE).");
+      return;
+    }
+    await editor.document.save();
+    const inputPath = editor.document.uri.fsPath;
+    const defaultUri = vscode.Uri.file(
+      path.join(path.dirname(inputPath), `${path.basename(inputPath, ".carmen")}.mpe.mid`),
+    );
+    const target = await vscode.window.showSaveDialog({
+      defaultUri,
+      filters: { "MIDI Files": ["mid"] },
+    });
+    if (!target) return;
+    execFile(carmenExecutable(), [inputPath, "--export", "midi-mpe", target.fsPath], (err) => {
+      if (err) vscode.window.showErrorMessage(err.message);
+      else vscode.window.showInformationMessage(`Exported MPE MIDI to ${target.fsPath}`);
+    });
+  };
+
   context.subscriptions.push(
     results,
     vscode.commands.registerCommand("carmen.evaluate", () => run("carmen.evaluate")),
     vscode.commands.registerCommand("carmen.audition", () => run("carmen.audition")),
     vscode.commands.registerCommand("carmen.tryPassage", tryPassage),
+    vscode.commands.registerCommand("carmen.formatDocument", formatDocument),
+    vscode.commands.registerCommand("carmen.showFunctionCatalog", showFunctionCatalog),
+    vscode.commands.registerCommand("carmen.exportMidiMpe", exportMidiMpe),
   );
   try {
     await client.start();

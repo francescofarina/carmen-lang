@@ -378,7 +378,7 @@ impl Dynamic {
 /// Musical articulation and expression attributes.
 ///
 /// These modify how notes are played or performed.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Attribute {
     Staccato,
     Accent,
@@ -388,6 +388,24 @@ pub enum Attribute {
     SlurEnd,
     Pizzicato,
     Arco,
+    Marcato,
+    Staccatissimo,
+    Portato,
+    Trill,
+    Mordent,
+    Turn,
+    Tremolo,
+    Harmonic,
+    Glissando,
+    SnapPizz,
+    ColLegno,
+    SulPont,
+    SulTasto,
+    ConSord,
+    SenzaSord,
+    PedalDown,
+    PedalUp,
+    Text(String),
     Grace {
         pitch: Pitch,
         duration: Duration,
@@ -437,6 +455,23 @@ impl FromStr for Attribute {
             "slur_end" => Ok(Attribute::SlurEnd),
             "pizzicato" => Ok(Attribute::Pizzicato),
             "arco" => Ok(Attribute::Arco),
+            "marcato" => Ok(Attribute::Marcato),
+            "staccatissimo" => Ok(Attribute::Staccatissimo),
+            "portato" => Ok(Attribute::Portato),
+            "trill" => Ok(Attribute::Trill),
+            "mordent" => Ok(Attribute::Mordent),
+            "turn" => Ok(Attribute::Turn),
+            "tremolo" => Ok(Attribute::Tremolo),
+            "harmonic" => Ok(Attribute::Harmonic),
+            "glissando" => Ok(Attribute::Glissando),
+            "snap_pizz" => Ok(Attribute::SnapPizz),
+            "col_legno" => Ok(Attribute::ColLegno),
+            "sul_pont" => Ok(Attribute::SulPont),
+            "sul_tasto" => Ok(Attribute::SulTasto),
+            "con_sord" => Ok(Attribute::ConSord),
+            "senza_sord" => Ok(Attribute::SenzaSord),
+            "pedal_down" => Ok(Attribute::PedalDown),
+            "pedal_up" => Ok(Attribute::PedalUp),
             _ => Err(ErrorSource::Argument(format!("Invalid attribute: {s}"))),
         }
     }
@@ -647,7 +682,7 @@ impl MusicalEvent {
             attributes: self
                 .attributes
                 .iter()
-                .map(|a| a.map_pitch(|pitch| pitch.transpose(semitones)))
+                .map(|a| a.clone().map_pitch(|pitch| pitch.transpose(semitones)))
                 .collect(),
             offset: self.offset,
             source,
@@ -674,7 +709,7 @@ impl Invert<PitchClass> for MusicalEvent {
             attributes: self
                 .attributes
                 .iter()
-                .map(|a| a.map_pitch(|pitch| pitch.invert(axis)))
+                .map(|a| a.clone().map_pitch(|pitch| pitch.invert(axis)))
                 .collect(),
             offset: self.offset,
             source: self.source.clone(),
@@ -701,7 +736,7 @@ impl Invert<Pitch> for MusicalEvent {
             attributes: self
                 .attributes
                 .iter()
-                .map(|a| a.map_pitch(|pitch| pitch.invert(axis)))
+                .map(|a| a.clone().map_pitch(|pitch| pitch.invert(axis)))
                 .collect(),
             offset: self.offset,
             source: self.source.clone(),
@@ -983,21 +1018,84 @@ pub enum PitchTarget {
     Anchor(String),
 }
 
-/// A movement's placement on a non-drop picture timeline.
+/// A movement's placement on a picture timeline (non-drop or drop-frame SMPTE).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cue {
     pub id: String,
     pub revision: String,
     pub picture: String,
     pub rate: u8,
+    pub ntsc: bool,
+    pub drop_frame: bool,
     pub clock: [u8; 4],
 }
 
 impl Cue {
-    pub fn timecode(&self) -> String {
-        let [hours, minutes, seconds, frames] = self.clock;
-        format!("{hours:02}:{minutes:02}:{seconds:02}:{frames:02}")
+    pub fn exact_fps(&self) -> f64 {
+        if self.ntsc {
+            f64::from(self.rate) * 1000.0 / 1001.0
+        } else {
+            f64::from(self.rate)
+        }
     }
+
+    pub fn rate_label(&self) -> String {
+        match (self.rate, self.ntsc, self.drop_frame) {
+            (24, true, _) => "23.976".into(),
+            (30, true, false) => "29.97".into(),
+            (30, true, true) => "29.97df".into(),
+            (r, _, _) => r.to_string(),
+        }
+    }
+
+    pub fn base_frame(&self) -> u64 {
+        smpte_to_frames(self.clock, self.rate, self.drop_frame)
+    }
+
+    pub fn timecode(&self) -> String {
+        format_smpte_clock(self.clock, self.drop_frame)
+    }
+}
+
+pub fn format_smpte_clock(clock: [u8; 4], drop_frame: bool) -> String {
+    let [hours, minutes, seconds, frames] = clock;
+    let sep = if drop_frame { ';' } else { ':' };
+    format!("{hours:02}:{minutes:02}:{seconds:02}{sep}{frames:02}")
+}
+
+pub fn smpte_to_frames(clock: [u8; 4], rate: u8, drop_frame: bool) -> u64 {
+    let [h, m, s, f] = clock.map(u64::from);
+    let r = u64::from(rate);
+    let raw = (h * 3600 + m * 60 + s) * r + f;
+    if drop_frame && rate == 30 {
+        let total_minutes = h * 60 + m;
+        raw - 2 * (total_minutes - total_minutes / 10)
+    } else {
+        raw
+    }
+}
+
+pub fn frames_to_smpte_timecode(frame: u64, rate: u8, drop_frame: bool) -> String {
+    let display_frames = if drop_frame && rate == 30 {
+        let d = frame / 17_982;
+        let m_rem = frame % 17_982;
+        if m_rem < 1800 {
+            frame + 18 * d
+        } else {
+            frame + 18 * d + 2 * ((m_rem - 2) / 1798)
+        }
+    } else {
+        frame
+    };
+    let r = u64::from(rate);
+    let seconds = display_frames / r;
+    let clock = [
+        (seconds / 3600) as u8,
+        ((seconds / 60) % 60) as u8,
+        (seconds % 60) as u8,
+        (display_frames % r) as u8,
+    ];
+    format_smpte_clock(clock, drop_frame)
 }
 
 /// Represents a change in musical context (tempo, key signature, etc.) at a specific time.

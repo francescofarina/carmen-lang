@@ -1,10 +1,10 @@
 //! Shared stereo score renderer for Studio and WAV export.
 
-use crate::core::{MetadataValue, Part, Score, SynthSettings};
+use crate::core::{MetadataValue, MidiEvent, Part, Score, SynthSettings};
 use crate::errors::Result;
 use crate::exporter::Exporter;
 use crate::performance::{invalid, Performance};
-use crate::soundfont::{project_bank, SampleNote, SampleTrack};
+use crate::soundfont::{project_bank, SampleControl, SampleControlKind, SampleNote, SampleTrack};
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
@@ -184,8 +184,24 @@ impl AudioRender {
                 .as_deref()
                 .or(part.name.as_deref())
                 .and_then(named_program);
-            let mut sample_notes = Vec::new();
             let choice = part.soundfont();
+            let mut sample_notes = Vec::new();
+            let mut sample_controls = Vec::new();
+            if choice.is_some() {
+                for &(time, event) in &track.midi_events {
+                    let t = time.to_f64();
+                    if t > range.end || t < range.start - 1.0 {
+                        continue;
+                    }
+                    let at = frame(time).max(0);
+                    let kind = match event {
+                        MidiEvent::Control(cc, val) => SampleControlKind::Control(cc, val),
+                        MidiEvent::Bend(val) => SampleControlKind::Bend(val),
+                        MidiEvent::Program(prog) => SampleControlKind::Program(prog),
+                    };
+                    sample_controls.push(SampleControl { at, kind });
+                }
+            }
             for note in &track.notes {
                 if note.sounding_end.to_f64() <= range.start || note.start.to_f64() >= range.end {
                     continue;
@@ -203,6 +219,40 @@ impl AudioRender {
                         cents: note.pitch.cents(),
                         velocity: note.velocity,
                     });
+                    if !note.expression.is_empty() {
+                        let expr_frames: Vec<(i64, f64)> = note
+                            .expression
+                            .iter()
+                            .map(|&(t, gain)| (frame(t), gain))
+                            .collect();
+                        let mut f = start.max(0);
+                        while f <= end {
+                            let next = expr_frames.partition_point(|(at, _)| *at <= f);
+                            let gain = match (
+                                next.checked_sub(1).and_then(|i| expr_frames.get(i)),
+                                expr_frames.get(next),
+                            ) {
+                                (Some(&(s, g0)), Some(&(e, g1))) if e > s => {
+                                    g0 + (g1 - g0) * ((f - s) as f64 / (e - s) as f64)
+                                }
+                                (Some(&(_, g)), _) => g,
+                                _ => 1.0,
+                            };
+                            let cc_val = (gain * 100.0).round().clamp(1.0, 127.0) as u8;
+                            sample_controls.push(SampleControl {
+                                at: f,
+                                kind: SampleControlKind::Control(11, cc_val),
+                            });
+                            if f == end {
+                                break;
+                            }
+                            f = (f + 512).min(end);
+                        }
+                        sample_controls.push(SampleControl {
+                            at: end,
+                            kind: SampleControlKind::Control(11, 100),
+                        });
+                    }
                     continue;
                 }
                 let program = track
@@ -241,6 +291,7 @@ impl AudioRender {
                     &bank,
                     choice.clone(),
                     sample_notes,
+                    sample_controls,
                 )?));
             }
         }

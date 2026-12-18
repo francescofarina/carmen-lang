@@ -182,7 +182,7 @@ pub(super) fn flatten_events(events: &[MusicalEvent]) -> Vec<MusicalEvent> {
                     let mut new_attrs = event.attributes.clone();
                     for attr in &flattened_inner[0].attributes {
                         if !new_attrs.contains(attr) {
-                            new_attrs.push(*attr);
+                            new_attrs.push(attr.clone());
                         }
                     }
                     flattened_inner[0].attributes = new_attrs;
@@ -1440,19 +1440,39 @@ impl LilyPondExporter {
         if event.attributes.is_empty() {
             return "".to_string();
         }
-        let attrs: Vec<_> = event
+        let attrs: Vec<String> = event
             .attributes
             .iter()
             .filter_map(|a| {
                 Some(match a {
-                    Attribute::Staccato => "-.",
-                    Attribute::Accent => "->",
-                    Attribute::Tenuto => "--",
-                    Attribute::Fermata => "\\fermata",
-                    Attribute::SlurStart => "(",
-                    Attribute::SlurEnd => ")",
-                    Attribute::Pizzicato => r#"^\markup \italic "pizz.""#,
-                    Attribute::Arco => r#"^\markup \italic "arco""#,
+                    Attribute::Staccato => "-.".to_string(),
+                    Attribute::Accent => "->".to_string(),
+                    Attribute::Tenuto => "--".to_string(),
+                    Attribute::Fermata => "\\fermata".to_string(),
+                    Attribute::SlurStart => "(".to_string(),
+                    Attribute::SlurEnd => ")".to_string(),
+                    Attribute::Pizzicato => r#"^\markup \italic "pizz.""#.to_string(),
+                    Attribute::Arco => r#"^\markup \italic "arco""#.to_string(),
+                    Attribute::Marcato => "-^".to_string(),
+                    Attribute::Staccatissimo => "-!".to_string(),
+                    Attribute::Portato => "-_".to_string(),
+                    Attribute::Trill => "\\trill".to_string(),
+                    Attribute::Mordent => "\\mordent".to_string(),
+                    Attribute::Turn => "\\turn".to_string(),
+                    Attribute::Tremolo => ":32".to_string(),
+                    Attribute::Harmonic => "\\flageolet".to_string(),
+                    Attribute::Glissando => "\\glissando".to_string(),
+                    Attribute::SnapPizz => "\\snappizzicato".to_string(),
+                    Attribute::ColLegno => r#"^\markup \italic "col legno""#.to_string(),
+                    Attribute::SulPont => r#"^\markup \italic "sul pont.""#.to_string(),
+                    Attribute::SulTasto => r#"^\markup \italic "sul tasto""#.to_string(),
+                    Attribute::ConSord => r#"^\markup \italic "con sord.""#.to_string(),
+                    Attribute::SenzaSord => r#"^\markup \italic "senza sord.""#.to_string(),
+                    Attribute::PedalDown => "\\sustainOn".to_string(),
+                    Attribute::PedalUp => "\\sustainOff".to_string(),
+                    Attribute::Text(label) => {
+                        format!(r#"^\markup \italic "{}""#, label.replace('"', "\\\""))
+                    }
                     Attribute::Grace { .. } => return None,
                 })
             })

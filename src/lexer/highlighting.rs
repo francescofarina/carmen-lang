@@ -41,7 +41,7 @@ pub fn source_bindings(source: &str, cursor: Option<usize>) -> Vec<String> {
         let Some(cursor) = cursor else { continue };
         let header = match kind {
             TokenType::Def => index + 2,
-            TokenType::For => index + 1,
+            TokenType::Fn | TokenType::For => index + 1,
             _ => continue,
         };
         if !matches!(
@@ -341,6 +341,7 @@ pub fn syntax_spans(source: &str) -> Vec<SyntaxSpan> {
             Ok(token) => match token {
                 TokenType::Let
                 | TokenType::Def
+                | TokenType::Fn
                 | TokenType::If
                 | TokenType::Else
                 | TokenType::For
@@ -380,6 +381,8 @@ pub fn syntax_spans(source: &str) -> Vec<SyntaxSpan> {
                 | TokenType::Greater
                 | TokenType::LessEqual
                 | TokenType::GreaterEqual
+                | TokenType::FatArrow
+                | TokenType::Ampersand
                 | TokenType::Pipe => SyntaxKind::Operator,
                 TokenType::Identifier(ref name)
                     if name == "control"

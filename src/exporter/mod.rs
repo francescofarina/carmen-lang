@@ -76,6 +76,8 @@ pub enum ExportFormat {
     LilyPond,
     /// Standard MIDI File with named part tracks
     Midi,
+    /// MPE (MIDI Polyphonic Expression) Standard MIDI File
+    MidiMpe,
     /// Editable MusicXML notation
     MusicXml,
     /// Stereo Float32 audio from the built-in renderer
@@ -149,6 +151,7 @@ impl ExportManager {
             ExportFormat::Text => Box::new(text::TextExporter::new()),
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
             ExportFormat::Midi => Box::new(midi::MidiExporter),
+            ExportFormat::MidiMpe => Box::new(midi::MidiMpeExporter),
             ExportFormat::MusicXml => Box::new(musicxml::MusicXmlExporter),
             ExportFormat::Wav => Box::new(crate::audio::WavExporter { project }),
         }

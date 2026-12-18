@@ -50,7 +50,7 @@ fn local_mcp_validates_and_compares_the_first_piece_revision() {
             assert_eq!(initialize["result"]["protocolVersion"], "2025-11-25");
         }
         let tools = send(2, "tools/list", json!({}));
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 8);
         if modern {
             assert_eq!(tools["result"]["resultType"], "complete");
             assert_eq!(tools["result"]["cacheScope"], "public");
@@ -119,4 +119,127 @@ fn local_mcp_validates_and_compares_the_first_piece_revision() {
         drop(input);
         assert!(process.wait().unwrap().success());
     }
+}
+
+#[test]
+fn mcp_exposes_eight_composition_and_theory_tools() {
+    let temp = std::env::temp_dir().join(format!("carmen-mcp-ext-{}", std::process::id()));
+    std::fs::create_dir_all(&temp).unwrap();
+    let lib_file = temp.join("motif.carmen");
+    let main_file = temp.join("score.carmen");
+    std::fs::write(&lib_file, "let motif = 1/4 [c4, e4, g4, c5] mf;\n").unwrap();
+    std::fs::write(
+        &main_file,
+        "include \"motif.carmen\";\nscore \"MCP Test\" {\n  @tempo 120;\n  @time_signature 4/4;\n  timeline {\n    part \"Flute\" { motif; };\n  };\n};\n",
+    )
+    .unwrap();
+
+    let mut process = Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = std::io::BufWriter::new(process.stdin.take().unwrap());
+    let mut output = std::io::BufReader::new(process.stdout.take().unwrap());
+    let mut send = |id: u64, method: &str, params: Value| -> Value {
+        use std::io::Write;
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params})
+        )
+        .unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut output, &mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+
+    let init = send(
+        1,
+        "initialize",
+        json!({"protocolVersion":"2026-07-28", "capabilities":{}, "clientInfo":{"name":"test", "version":"1"}}),
+    );
+    assert!(init["error"].is_null());
+
+    let catalog = send(
+        2,
+        "tools/call",
+        json!({"name":"find_functions", "arguments":{"category":"Set Theory & Serial", "query":"forte"}}),
+    );
+    let funcs = catalog["result"]["structuredContent"]["functions"]
+        .as_array()
+        .unwrap();
+    assert!(funcs.iter().any(|f| f["name"] == "forte_name"));
+
+    let path_check = send(
+        3,
+        "tools/call",
+        json!({"name":"check_score", "arguments":{"path":main_file.to_string_lossy()}}),
+    );
+    assert_eq!(path_check["result"]["structuredContent"]["valid"], true);
+    assert_eq!(
+        path_check["result"]["structuredContent"]["tracks"],
+        json!(["Flute"])
+    );
+
+    let analysis = send(
+        4,
+        "tools/call",
+        json!({"name":"analyze_score", "arguments":{"path":main_file.to_string_lossy()}}),
+    );
+    assert!(analysis["result"]["structuredContent"]["harmonicChanges"].is_array());
+    assert!(analysis["result"]["structuredContent"]["romanNumerals"].is_array());
+
+    let graph = send(
+        5,
+        "tools/call",
+        json!({"name":"inspect_graph", "arguments":{"source":"let motif_a = [c4, e4];\nlet motif_b = transpose(motif_a, 5);\n"}}),
+    );
+    assert!(graph["result"]["structuredContent"]["nodes"].is_array());
+
+    let rendered_mpe = send(
+        6,
+        "tools/call",
+        json!({"name":"render_score", "arguments":{"path":main_file.to_string_lossy(), "format":"midi-mpe"}}),
+    );
+    assert_eq!(
+        rendered_mpe["result"]["structuredContent"]["encoding"],
+        "base64"
+    );
+    assert!(!rendered_mpe["result"]["structuredContent"]["content"]
+        .as_str()
+        .unwrap()
+        .is_empty());
+
+    let trial_src = "score \"Trial\" { timeline { part \"Violin\" { 1/4 [c4, d4, e4, f4]; }; }; };";
+    let trial = send(
+        7,
+        "tools/call",
+        json!({
+            "name":"try_passage",
+            "arguments":{"source":trial_src, "voice":"Violin", "first_bar":1, "last_bar":1, "expression":"transpose(phrase, 2)"}
+        }),
+    );
+    assert_eq!(trial["result"]["structuredContent"]["valid"], true);
+    assert!(trial["result"]["structuredContent"]["source"]
+        .as_str()
+        .unwrap()
+        .contains("transform_passage"));
+
+    let theory = send(
+        8,
+        "tools/call",
+        json!({"name":"music_theory", "arguments":{"operation":"forte", "label":"4-Z15"}}),
+    );
+    assert!(theory["result"]["isError"].is_null());
+    assert!(theory["result"]["structuredContent"]["display"]
+        .as_str()
+        .unwrap()
+        .contains("4-Z15"));
+
+    drop(input);
+    assert!(process.wait().unwrap().success());
+    std::fs::remove_dir_all(temp).unwrap();
 }

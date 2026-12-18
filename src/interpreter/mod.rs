@@ -92,11 +92,12 @@ pub enum Value {
     MetadataValue(MetadataValue),
     /// Context change (tempo, key signature, etc.)
     ContextChange(ContextChange),
-    /// User-defined function with parameters and body
+    /// User-defined function with parameters, body, and captured lexical bindings
     Function {
         name: String,
         params: Vec<String>,
         body: Vec<SpannedStatement>,
+        captured_env: Vec<(String, Value)>,
     },
     /// Reference to a builtin function
     BuiltinFunction(String),
@@ -405,6 +406,10 @@ impl Value {
             Self::List(values) | Self::Tuple(values) | Self::Set(values) => {
                 values.iter().map(Self::clone_work).sum()
             }
+            Self::Function { captured_env, .. } => captured_env
+                .iter()
+                .map(|(_, value)| 1 + value.clone_work())
+                .sum(),
             Self::MusicalEvent(event) => event.atomic_event_count(),
             Self::Staff(staff) => staff
                 .voices
@@ -727,6 +732,17 @@ impl Environment {
         None
     }
 
+    /// Captures all bindings from local scopes (excluding global scope).
+    pub fn capture_locals(&self) -> Vec<(String, Value)> {
+        let mut captured = HashMap::new();
+        for scope in self.scopes.iter().skip(1) {
+            for (name, value) in scope {
+                captured.insert(name.clone(), value.clone());
+            }
+        }
+        captured.into_iter().collect()
+    }
+
     /// Registers all builtin functions and their aliases in the global scope.
     fn define_builtins(&mut self) {
         // Register builtin functions
@@ -1037,7 +1053,7 @@ impl Interpreter {
             }
             MetadataKey::Cue => {
                 if let Value::Tuple(values) = value {
-                    if let [Value::String(id), Value::String(revision), Value::String(time), Value::Number(rate), Value::String(picture)] =
+                    if let [Value::String(id), Value::String(revision), Value::String(time), rate_val, Value::String(picture)] =
                         values.as_slice()
                     {
                         let label = |text: &str| {
@@ -1053,7 +1069,9 @@ impl Interpreter {
                                 && picture
                                     .split('/')
                                     .all(|part| !part.is_empty() && part != ".." && part != "."));
-                        let clock: Option<Vec<u8>> = time
+                        let normalized_time = time.replace(';', ":");
+                        let has_semicolon = time.contains(';');
+                        let clock: Option<Vec<u8>> = normalized_time
                             .split(':')
                             .map(|term| {
                                 (term.len() == 2 && term.bytes().all(|byte| byte.is_ascii_digit()))
@@ -1061,28 +1079,71 @@ impl Interpreter {
                                     .flatten()
                             })
                             .collect();
-                        if let Some([hours, minutes, seconds, frames]) = clock.as_deref() {
+                        let rate_spec: Option<(u8, bool, bool)> = match rate_val {
+                            Value::Number(r) if (*r - 24.0).abs() < 1e-6 => {
+                                Some((24, false, false))
+                            }
+                            Value::Number(r) if (*r - 25.0).abs() < 1e-6 => {
+                                Some((25, false, false))
+                            }
+                            Value::Number(r) if (*r - 30.0).abs() < 1e-6 => {
+                                Some((30, false, has_semicolon))
+                            }
+                            Value::Number(r) if (*r - 50.0).abs() < 1e-6 => {
+                                Some((50, false, false))
+                            }
+                            Value::Number(r) if (*r - 60.0).abs() < 1e-6 => {
+                                Some((60, false, false))
+                            }
+                            Value::Number(r) if (*r - 23.976).abs() < 0.01 => {
+                                Some((24, true, false))
+                            }
+                            Value::Number(r) if (*r - 29.97).abs() < 0.01 => {
+                                Some((30, true, has_semicolon))
+                            }
+                            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                                "23.976" => Some((24, true, false)),
+                                "24" => Some((24, false, false)),
+                                "25" => Some((25, false, false)),
+                                "29.97" => Some((30, true, has_semicolon)),
+                                "29.97df" | "29.97_df" => Some((30, true, true)),
+                                "30" => Some((30, false, has_semicolon)),
+                                "50" => Some((50, false, false)),
+                                "60" => Some((60, false, false)),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let (
+                            Some([hours, minutes, seconds, frames]),
+                            Some((rate, ntsc, drop_frame)),
+                        ) = (clock.as_deref(), rate_spec)
+                        {
+                            let valid_df =
+                                !(drop_frame && *minutes % 10 != 0 && *seconds == 0 && *frames < 2);
                             if label(id)
                                 && label(revision)
                                 && path
-                                && [24.0, 25.0, 30.0].contains(rate)
+                                && valid_df
                                 && *hours < 24
                                 && *minutes < 60
                                 && *seconds < 60
-                                && f64::from(*frames) < *rate
+                                && *frames < rate
                             {
                                 return Ok(MetadataValue::Cue(crate::core::Cue {
                                     id: id.clone(),
                                     revision: revision.clone(),
                                     picture: picture.clone(),
-                                    rate: *rate as u8,
+                                    rate,
+                                    ntsc,
+                                    drop_frame,
                                     clock: [*hours, *minutes, *seconds, *frames],
                                 }));
                             }
                         }
                     }
                 }
-                Err(ErrorSource::Music("Use @cue (ID, revision, \"HH:MM:SS:FF\", 24/25/30 fps, relative picture path or empty string)".into()).with_span(*span))
+                Err(ErrorSource::Music("Use @cue (ID, revision, \"HH:MM:SS:FF\", 23.976/24/25/29.97/\"29.97df\"/30/50/60, relative picture path or empty string)".into()).with_span(*span))
             }
             MetadataKey::MidiProgram => match value {
                 Value::Number(n) if n.fract() == 0.0 && (1.0..=128.0).contains(&n) => {
@@ -1452,10 +1513,12 @@ impl Interpreter {
             Statement::FunctionDeclaration {
                 name, params, body, ..
             } => {
+                let captured_env = self.environment.capture_locals();
                 let function = Value::Function {
                     name: name.clone(),
                     params: params.clone(),
                     body: body.clone(),
+                    captured_env,
                 };
                 self.environment.define(name, function.clone());
                 Ok(function)
@@ -1670,6 +1733,20 @@ impl Interpreter {
 
                 self.call_function(&function, &arg_values, &kwarg_values, &expression.span)
             }
+            Expression::Index { object, index } => {
+                let object_val = self.evaluate_expression(object)?;
+                let index_val = self.evaluate_expression(index)?;
+                self.evaluate_index(&object_val, &index_val, &expression.span)
+            }
+            Expression::Lambda { params, body } => {
+                let captured_env = self.environment.capture_locals();
+                Ok(Value::Function {
+                    name: "<lambda>".to_string(),
+                    params: params.clone(),
+                    body: body.clone(),
+                    captured_env,
+                })
+            }
             Expression::Pipe { left, right } => {
                 let left_val = self.evaluate_expression(left)?;
                 match right.as_ref() {
@@ -1738,7 +1815,7 @@ impl Interpreter {
                     .iter()
                     .map(|elem| self.evaluate_expression(elem))
                     .collect();
-                Ok(Value::Set(values?))
+                Ok(Value::Set(dedup_values(values?)))
             }
             Expression::Block { statements, .. } => {
                 self.scoped(|this| this.execute_block(statements))
@@ -2239,16 +2316,108 @@ impl Interpreter {
                     fraction: (a + b).fraction.checked(*span)?,
                 }))
             }
-            (Value::Duration(a), BinaryOp::Multiply, Value::Number(b)) => {
-                if b.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(b) {
+            (Value::Duration(a), BinaryOp::Subtract, Value::Duration(b)) => {
+                if a.fraction <= b.fraction {
                     return Err(ErrorSource::Music(
-                        "Duration multiplier must be a non-negative integer in range".into(),
+                        "Duration subtraction must leave a positive duration".into(),
                     )
                     .with_span(*span));
                 }
                 Ok(Value::Duration(Duration {
-                    fraction: (a * (*b as u32)).fraction.checked(*span)?,
+                    fraction: (a.fraction - b.fraction).checked(*span)?,
                 }))
+            }
+            (Value::Duration(a), BinaryOp::Multiply, Value::Number(b)) => {
+                if !b.is_finite() || *b < 0.0 {
+                    return Err(ErrorSource::Music(
+                        "Duration multiplier must be a non-negative finite number".into(),
+                    )
+                    .with_span(*span));
+                }
+                let scaled = if b.fract() == 0.0 && *b <= f64::from(u32::MAX) {
+                    (a * (*b as u32)).fraction.checked(*span)?
+                } else {
+                    let factor = Fraction::from_decimal(*b, *span)?;
+                    (a.fraction * factor).checked(*span)?
+                };
+                Ok(Value::Duration(Duration { fraction: scaled }))
+            }
+            (Value::Duration(a), BinaryOp::Divide, Value::Number(b)) => {
+                if !b.is_finite() || *b <= 0.0 {
+                    return Err(ErrorSource::Music(
+                        "Duration divisor must be a positive finite number".into(),
+                    )
+                    .with_span(*span));
+                }
+                let factor = Fraction::from_decimal(*b, *span)?;
+                if factor.numerator == 0 {
+                    return Err(ErrorSource::Runtime("Division by zero".into()).with_span(*span));
+                }
+                Ok(Value::Duration(Duration {
+                    fraction: (a.fraction / factor).checked(*span)?,
+                }))
+            }
+            (Value::Duration(a), BinaryOp::Divide, Value::Duration(b)) => {
+                if b.fraction.numerator == 0 {
+                    return Err(ErrorSource::Runtime("Division by zero".into()).with_span(*span));
+                }
+                let num = f64::from(a.fraction.numerator) * f64::from(b.fraction.denominator);
+                let den = f64::from(a.fraction.denominator) * f64::from(b.fraction.numerator);
+                Ok(Value::Number(num / den))
+            }
+
+            // Set & PitchClassSet algebra
+            (Value::PitchClassSet(a), BinaryOp::Add, Value::PitchClassSet(b)) => {
+                let mut classes = a.classes.clone();
+                classes.extend(b.classes.iter().copied());
+                Ok(Value::PitchClassSet(PitchClassSet { classes }))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Subtract, Value::PitchClassSet(b)) => {
+                let classes = a
+                    .classes
+                    .iter()
+                    .copied()
+                    .filter(|pc| !b.classes.contains(pc))
+                    .collect();
+                Ok(Value::PitchClassSet(PitchClassSet { classes }))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Intersection, Value::PitchClassSet(b)) => {
+                let classes = a
+                    .classes
+                    .iter()
+                    .copied()
+                    .filter(|pc| b.classes.contains(pc))
+                    .collect();
+                Ok(Value::PitchClassSet(PitchClassSet { classes }))
+            }
+            (Value::Set(a), BinaryOp::Add, Value::Set(b)) => {
+                self.charge(a.len() + b.len(), *span)?;
+                let mut combined = a.clone();
+                combined.extend(b.iter().cloned());
+                Ok(Value::Set(dedup_values(combined)))
+            }
+            (Value::Set(a), BinaryOp::Subtract, Value::Set(b)) => {
+                let filtered = a.iter().filter(|item| !b.contains(item)).cloned().collect();
+                Ok(Value::Set(filtered))
+            }
+            (Value::Set(a), BinaryOp::Intersection, Value::Set(b)) => {
+                let intersected = a.iter().filter(|item| b.contains(item)).cloned().collect();
+                Ok(Value::Set(intersected))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Add, Value::Set(b)) if b.is_empty() => {
+                Ok(Value::PitchClassSet(a.clone()))
+            }
+            (Value::Set(a), BinaryOp::Add, Value::PitchClassSet(b)) if a.is_empty() => {
+                Ok(Value::PitchClassSet(b.clone()))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Subtract, Value::Set(b)) if b.is_empty() => {
+                Ok(Value::PitchClassSet(a.clone()))
+            }
+            (Value::PitchClassSet(_), BinaryOp::Intersection, Value::Set(b)) if b.is_empty() => {
+                Ok(Value::Set(Vec::new()))
+            }
+            (Value::Set(a), BinaryOp::Intersection, Value::PitchClassSet(_)) if a.is_empty() => {
+                Ok(Value::Set(Vec::new()))
             }
 
             // Pitch transposition
@@ -2302,16 +2471,33 @@ impl Interpreter {
                 Ok(Value::Boolean(a != b))
             }
 
+            (
+                Value::PitchClassSet(a),
+                op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                Value::PitchClassSet(b),
+            ) => Ok(Value::Boolean((a == b) == matches!(op, BinaryOp::Equal))),
+            (Value::Set(a), op @ (BinaryOp::Equal | BinaryOp::NotEqual), Value::Set(b)) => {
+                let eq = a.len() == b.len() && a.iter().all(|item| b.contains(item));
+                Ok(Value::Boolean(eq == matches!(op, BinaryOp::Equal)))
+            }
+
             (a, operation @ (BinaryOp::Equal | BinaryOp::NotEqual), b)
                 if matches!(
                     (a, b),
                     (Value::Pitch(_), Value::Pitch(_))
                         | (Value::PitchClass(_), Value::PitchClass(_))
                         | (Value::Duration(_), Value::Duration(_))
+                        | (Value::Chord(_), Value::Chord(_))
+                        | (Value::Dynamic(_), Value::Dynamic(_))
+                        | (Value::Attribute(_), Value::Attribute(_))
+                        | (Value::List(_), Value::List(_))
+                        | (Value::Tuple(_), Value::Tuple(_))
+                        | (Value::Nil, Value::Nil)
                         | (Value::Rest, _)
                         | (_, Value::Rest)
                 ) =>
             {
+                self.charge(a.clone_work().min(b.clone_work()), *span)?;
                 Ok(Value::Boolean(
                     (a == b) == matches!(operation, BinaryOp::Equal),
                 ))
@@ -2366,7 +2552,12 @@ impl Interpreter {
         span: &Span,
     ) -> EvalResult<Value> {
         match function {
-            Value::Function { params, body, .. } => {
+            Value::Function {
+                params,
+                body,
+                captured_env,
+                ..
+            } => {
                 if !kwargs.is_empty() {
                     return Err(ErrorSource::Argument(
                         "User-defined functions take positional arguments".into(),
@@ -2390,6 +2581,10 @@ impl Interpreter {
                 }
                 self.call_depth += 1;
                 let result = self.scoped(|this| {
+                    for (name, value) in captured_env {
+                        this.charge(value.clone_work(), *span)?;
+                        this.environment.define(name, value.clone());
+                    }
                     for (param, arg) in params.iter().zip(args) {
                         this.charge(arg.clone_work(), *span)?;
                         this.environment.define(param, arg.clone());
@@ -2424,6 +2619,67 @@ impl Interpreter {
                 .into()),
         }
     }
+
+    fn evaluate_index(&mut self, object: &Value, index: &Value, span: &Span) -> EvalResult<Value> {
+        let Value::Number(idx) = index else {
+            return Err(ErrorSource::Type("Index must be an integer".into())
+                .with_span(*span)
+                .into());
+        };
+        if idx.fract() != 0.0 || !idx.is_finite() {
+            return Err(ErrorSource::Argument("Index must be an integer".into())
+                .with_span(*span)
+                .into());
+        }
+        let resolve = |len: usize| -> Result<usize> {
+            let len_i = len as i64;
+            let raw = *idx as i64;
+            let resolved = if raw < 0 { len_i + raw } else { raw };
+            if resolved < 0 || resolved >= len_i {
+                Err(
+                    ErrorSource::Argument(format!("Index {raw} out of bounds for length {len}"))
+                        .with_span(*span),
+                )
+            } else {
+                Ok(resolved as usize)
+            }
+        };
+        let value = match object {
+            Value::List(items) | Value::Tuple(items) => {
+                let i = resolve(items.len())?;
+                items[i].clone()
+            }
+            Value::Chord(chord) => {
+                let i = resolve(chord.pitches.len())?;
+                Value::Pitch(chord.pitches[i])
+            }
+            Value::String(text) => {
+                let count = text.chars().count();
+                let i = resolve(count)?;
+                let ch = text.chars().nth(i).unwrap();
+                Value::String(ch.to_string())
+            }
+            _ => {
+                return Err(
+                    ErrorSource::Type(format!("Cannot index into {}", object.type_name()))
+                        .with_span(*span)
+                        .into(),
+                );
+            }
+        };
+        self.charge(value.clone_work(), *span)?;
+        Ok(value)
+    }
+}
+
+fn dedup_values(values: Vec<Value>) -> Vec<Value> {
+    let mut unique = Vec::with_capacity(values.len());
+    for value in values {
+        if !unique.contains(&value) {
+            unique.push(value);
+        }
+    }
+    unique
 }
 
 fn semitone_count(number: f64, span: Span) -> Result<i32> {

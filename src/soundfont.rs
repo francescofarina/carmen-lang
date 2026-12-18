@@ -281,16 +281,34 @@ pub(crate) struct SampleNote {
     pub velocity: u8,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SampleControlKind {
+    Control(u8, u8),
+    Bend(i16),
+    Program(u8),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct SampleControl {
+    pub at: i64,
+    pub kind: SampleControlKind,
+}
+
 struct Channel {
     cents: i16,
     ends: [i64; 128],
 }
 
+enum EventPayload {
+    NoteOff { slot: usize, key: u8 },
+    Control(SampleControlKind),
+    NoteOn { slot: usize, key: u8, velocity: u8 },
+}
+
 struct Event {
     at: i64,
-    slot: usize,
-    key: u8,
-    velocity: u8,
+    priority: u8,
+    payload: EventPayload,
 }
 
 pub(crate) struct SampleTrack {
@@ -308,6 +326,7 @@ impl SampleTrack {
         font: &Arc<SoundFont>,
         choice: SoundFontChoice,
         notes: Vec<SampleNote>,
+        controls: Vec<SampleControl>,
     ) -> Result<Self> {
         if !font.get_presets().iter().any(|p| {
             p.get_bank_number() == i32::from(choice.bank)
@@ -320,7 +339,7 @@ impl SampleTrack {
                 choice.program
             )));
         }
-        let mut events = Vec::with_capacity(notes.len() * 2);
+        let mut events = Vec::with_capacity(notes.len() * 2 + controls.len());
         let mut channels = Vec::<Channel>::new();
         for note in notes {
             let key = usize::from(note.key);
@@ -337,18 +356,30 @@ impl SampleTrack {
             channels[slot].ends[key] = note.end;
             events.push(Event {
                 at: note.start,
-                slot,
-                key: note.key,
-                velocity: note.velocity,
+                priority: 2,
+                payload: EventPayload::NoteOn {
+                    slot,
+                    key: note.key,
+                    velocity: note.velocity,
+                },
             });
             events.push(Event {
                 at: note.end,
-                slot,
-                key: note.key,
-                velocity: 0,
+                priority: 0,
+                payload: EventPayload::NoteOff {
+                    slot,
+                    key: note.key,
+                },
             });
         }
-        events.sort_by_key(|event| (event.at, event.velocity != 0));
+        for control in controls {
+            events.push(Event {
+                at: control.at,
+                priority: 1,
+                payload: EventPayload::Control(control.kind),
+            });
+        }
+        events.sort_by_key(|event| (event.at, event.priority));
         let origin = events.first().map_or(0, |event| event.at.min(0));
         let mut settings = SynthesizerSettings::new(SAMPLE_RATE as i32);
         settings.block_size = BLOCK;
@@ -392,6 +423,7 @@ impl SampleTrack {
             let synth = &mut self.synths[index];
             synth.process_midi_message(channel, 0xB0, 0, i32::from(self.choice.bank % 128));
             synth.process_midi_message(channel, 0xC0, i32::from(self.choice.program) - 1, 0);
+            synth.process_midi_message(channel, 0xB0, 11, 100);
             let bend =
                 (8192 + (f64::from(state.cents) * 8192.0 / 200.0).round() as i32).clamp(0, 16383);
             synth.process_midi_message(channel, 0xE0, bend & 127, bend >> 7);
@@ -412,15 +444,42 @@ impl SampleTrack {
                 .get(self.next)
                 .filter(|event| event.at == self.position)
             {
-                let (index, channel) = self.address(event.slot);
-                if event.velocity == 0 {
-                    self.synths[index].note_off(channel, i32::from(event.key));
-                } else {
-                    self.synths[index].note_on(
-                        channel,
-                        i32::from(event.key),
-                        i32::from(event.velocity),
-                    );
+                match event.payload {
+                    EventPayload::NoteOff { slot, key } => {
+                        let (index, channel) = self.address(slot);
+                        self.synths[index].note_off(channel, i32::from(key));
+                    }
+                    EventPayload::NoteOn {
+                        slot,
+                        key,
+                        velocity,
+                    } => {
+                        let (index, channel) = self.address(slot);
+                        self.synths[index].note_on(channel, i32::from(key), i32::from(velocity));
+                    }
+                    EventPayload::Control(kind) => {
+                        for slot in 0..self.channels.len() {
+                            let (index, channel) = self.address(slot);
+                            let synth = &mut self.synths[index];
+                            match kind {
+                                SampleControlKind::Control(cc, val) => {
+                                    synth.process_midi_message(
+                                        channel,
+                                        0xB0,
+                                        i32::from(cc),
+                                        i32::from(val),
+                                    );
+                                }
+                                SampleControlKind::Bend(val) => {
+                                    let raw = (i32::from(val) + 8192).clamp(0, 16383);
+                                    synth.process_midi_message(channel, 0xE0, raw & 127, raw >> 7);
+                                }
+                                SampleControlKind::Program(prog) => {
+                                    synth.process_midi_message(channel, 0xC0, i32::from(prog), 0);
+                                }
+                            }
+                        }
+                    }
                 }
                 self.next += 1;
             }

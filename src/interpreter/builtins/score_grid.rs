@@ -811,7 +811,7 @@ pub(super) fn revise_passage(
                         crate::core::Attribute::Arco | crate::core::Attribute::Pizzicato
                     )
                 })
-                .copied()
+                .cloned()
         });
         (dynamic, technique)
     };
@@ -838,10 +838,10 @@ pub(super) fn revise_passage(
                         crate::core::Attribute::Arco | crate::core::Attribute::Pizzicato
                     )
                 })
-                .copied(),
+                .cloned(),
             _ => None,
         })
-        .or(inherited.1);
+        .or_else(|| inherited.1.clone());
     let transformed = transform(phrase, (end - start).checked(span)?)?;
     let mut replacement = Vec::new();
     let mut cursor = start;
@@ -890,7 +890,7 @@ fn flatten_phrase(
                 head.dynamic = head.dynamic.or(event.dynamic);
                 for attribute in &event.attributes {
                     if !head.attributes.contains(attribute) {
-                        head.attributes.push(*attribute);
+                        head.attributes.push(attribute.clone());
                     }
                 }
             }

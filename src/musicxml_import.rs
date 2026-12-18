@@ -720,16 +720,24 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
         for marking in notation.children().filter(Node::is_element) {
             let name = marking.tag_name().name();
             match name {
-                "articulations" | "dynamics" => {
+                "articulations" | "ornaments" | "technical" | "dynamics" => {
                     for mark in marking.children().filter(Node::is_element) {
                         let symbol = mark.tag_name().name();
-                        let supported = if name == "articulations" {
-                            Attribute::from_str(symbol).is_ok()
+                        let mapped = match symbol {
+                            "strong-accent" => Some("marcato"),
+                            "detached-legato" => Some("portato"),
+                            "trill-mark" => Some("trill"),
+                            "snap-pizzicato" => Some("snap_pizz"),
+                            _ => None,
+                        };
+                        let resolved = mapped.unwrap_or(symbol);
+                        let supported = if name == "dynamics" {
+                            Dynamic::from_str(resolved).is_ok()
                         } else {
-                            Dynamic::from_str(symbol).is_ok()
+                            Attribute::from_str(resolved).is_ok()
                         };
                         if supported {
-                            markings.push(symbol.to_owned());
+                            markings.push(resolved.to_owned());
                         } else {
                             warn(
                                 warnings,

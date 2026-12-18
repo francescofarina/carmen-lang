@@ -57,14 +57,24 @@ local function evaluate(opts, preview)
       else vim.lsp.util.open_floating_preview(vim.split(result, '\n', { plain = true }), 'text', { border = 'rounded' }) end
     end, buffer)
   end
-  if opts.args == '' then vim.ui.input({ prompt = 'Carmen expression: ' }, evaluate)
-  else evaluate(opts.args) end
+  local expr = opts.args
+  if expr == '' and opts.range == 2 then
+    local lines = vim.api.nvim_buf_get_lines(buffer, opts.line1 - 1, opts.line2, false)
+    expr = vim.trim(table.concat(lines, '\n'))
+  elseif expr == '' then
+    local line = vim.trim(vim.api.nvim_get_current_line())
+    if line ~= '' and not line:match('^//') then
+      expr = line
+    end
+  end
+  if expr == '' then vim.ui.input({ prompt = 'Carmen expression: ' }, evaluate)
+  else evaluate(expr) end
 end
 
 vim.api.nvim_buf_create_user_command(buffer, 'CarmenEvaluate', function(opts) evaluate(opts, false) end,
-  { nargs = '*', desc = 'Try an expression in the current Carmen project' })
+  { nargs = '*', range = true, desc = 'Try an expression in the current Carmen project' })
 vim.api.nvim_buf_create_user_command(buffer, 'CarmenAudition', function(opts) evaluate(opts, true) end,
-  { nargs = '*', desc = 'Hear an expression in the current Carmen project' })
+  { nargs = '*', range = true, desc = 'Hear an expression in the current Carmen project' })
 
 vim.b[buffer].undo_ftplugin = (vim.b[buffer].undo_ftplugin or '') ..
   ' | delcommand -buffer CarmenEvaluate | delcommand -buffer CarmenAudition'
@@ -120,4 +130,16 @@ vim.api.nvim_buf_create_user_command(buffer, 'CarmenTryPassage', function()
   end)
 end, { desc = 'Try a function over one player and a range of bars' })
 
-vim.b[buffer].undo_ftplugin = vim.b[buffer].undo_ftplugin .. ' | delcommand -buffer CarmenTryPassage'
+vim.api.nvim_buf_create_user_command(buffer, 'CarmenFormat', function()
+  vim.lsp.buf.format({ async = true })
+end, { desc = 'Format the current Carmen score via LSP' })
+
+vim.api.nvim_buf_create_user_command(buffer, 'CarmenDefinitions', function()
+  vim.lsp.buf.definition()
+end, { desc = 'Jump to the Carmen definition under the cursor' })
+
+vim.api.nvim_buf_create_user_command(buffer, 'CarmenSymbols', function()
+  vim.lsp.buf.document_symbol()
+end, { desc = 'List movements, parts, functions, and bindings in the current Carmen buffer' })
+
+vim.b[buffer].undo_ftplugin = vim.b[buffer].undo_ftplugin .. ' | delcommand -buffer CarmenTryPassage | delcommand -buffer CarmenFormat | delcommand -buffer CarmenDefinitions | delcommand -buffer CarmenSymbols'

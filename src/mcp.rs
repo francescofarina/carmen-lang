@@ -2,11 +2,12 @@
 
 use crate::analysis::{compare_movement_bars, ScoreAnalysis, ScoreChanges};
 use crate::core::Score;
-use crate::interpreter::builtins::search_functions;
 use crate::interpreter::Value as CarmenValue;
-use crate::performance::Performance;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
+
+#[path = "mcp_tools.rs"]
+mod tools_ext;
 
 const MODERN: &str = "2026-07-28";
 const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -116,23 +117,8 @@ fn answer(message: &Value) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0", "id":id, "result":result}))
 }
 
-fn tools() -> [Value; 3] {
-    let tool = |name, description, properties, required: &[&str]| {
-        json!({
-            "name":name, "description":description,
-            "inputSchema":{"type":"object", "properties":properties, "required":required},
-            "annotations":{"readOnlyHint":true, "openWorldHint":false}
-        })
-    };
-    [
-        tool("find_functions", "Search Carmen functions by name or musical purpose.",
-            json!({"query":{"type":"string"}}), &["query"]),
-        tool("check_score", "Evaluate standalone Carmen source and check whether its score can play.",
-            json!({"source":{"type":"string"}}), &["source"]),
-        tool("compare_scores", "Compare written changes by bar and voice. Supply the movement name for multi-movement scores.",
-            json!({"before":{"type":"string"}, "after":{"type":"string"}, "movement":{"type":"string"}}),
-            &["before", "after"]),
-    ]
+fn tools() -> [Value; 8] {
+    tools_ext::extra_tools()
 }
 
 fn score(source: &str) -> Result<Score, String> {
@@ -146,34 +132,7 @@ fn score(source: &str) -> Result<Score, String> {
 }
 
 fn call(name: &str, args: &Value) -> Option<Result<Value, String>> {
-    let argument = |key: &str| {
-        args[key]
-            .as_str()
-            .ok_or_else(|| format!("Expected a string argument named '{key}'"))
-    };
-    Some(match name {
-        "find_functions" => argument("query").map(|query| json!({"functions": search_functions(query)
-            .iter().map(|help| json!({"signature":help.signature(), "summary":help.summary})).collect::<Vec<_>>()})),
-        "check_score" => (|| {
-            let score = score(argument("source")?)?;
-            let (performance, movements) = Performance::from_score_with_movements(&score)
-                .map_err(|error| error.to_string())?;
-            Ok(json!({
-                "valid":true, "wholeNotes":performance.length.to_string(),
-                "movements":movements.iter().map(|movement| &movement.name).collect::<Vec<_>>(),
-                "tracks":performance.tracks.iter().map(|track| &track.name).collect::<Vec<_>>(),
-            }))
-        })(),
-        "compare_scores" => (|| compare(
-            &score(argument("before")?).map_err(|error| format!("Before: {error}"))?,
-            &score(argument("after")?).map_err(|error| format!("After: {error}"))?,
-            args.get("movement")
-                .filter(|value| !value.is_null())
-                .map(|_| argument("movement"))
-                .transpose()?,
-        ))(),
-        _ => return None,
-    })
+    tools_ext::dispatch(name, args)
 }
 
 fn compare(before: &Score, after: &Score, movement: Option<&str>) -> Result<Value, String> {
