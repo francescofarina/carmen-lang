@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0](https://github.com/francescofarina/carmen-lang/compare/v0.14.4...v0.15.0) - 2026-12-18
+
+### Added
+
+- expand composition engine, MPE/OSC, IDE LSP, MCP tools, and Studio bridge ([#80](https://github.com/francescofarina/carmen-lang/pull/80))
+
+### Other
+
+- sync carmen formula in homebrew-tap on release ([#78](https://github.com/francescofarina/carmen-lang/pull/78))
+
 ## [0.14.4](https://github.com/francescofarina/carmen-lang/compare/v0.14.3...v0.14.4) - 2026-12-10
 
 ### Other
