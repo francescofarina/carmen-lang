@@ -249,8 +249,14 @@ impl BuiltinFunction for OmnBuiltin {
             (Self::Augment, [target, Value::Number(factor)], []) => {
                 scale_durations(target, *factor, *span)
             }
+            (Self::Augment, [target], [(k, Value::Number(factor))]) if k == "factor" => {
+                scale_durations(target, *factor, *span)
+            }
             (Self::Diminish, [target], []) => scale_durations(target, 0.5, *span),
-            (Self::Diminish, [target, Value::Number(factor)], []) => {
+            (Self::Diminish, [target, Value::Number(factor)], [])
+            | (Self::Diminish, [target], [(_, Value::Number(factor))])
+                if kwargs.is_empty() || kwargs[0].0 == "factor" =>
+            {
                 if *factor <= 0.0 || !factor.is_finite() {
                     return Err(invalid("diminish factor must be a positive finite number"));
                 }
@@ -260,6 +266,9 @@ impl BuiltinFunction for OmnBuiltin {
                 invert_rhythm(phrase, Pitch::from_midi(60), *span)
             }
             (Self::InvertRhythm, [phrase, Value::Pitch(pitch)], []) => {
+                invert_rhythm(phrase, *pitch, *span)
+            }
+            (Self::InvertRhythm, [phrase], [(k, Value::Pitch(pitch))]) if k == "pitch" => {
                 invert_rhythm(phrase, *pitch, *span)
             }
             (Self::Subdivide, [phrase, Value::Number(divisor)], []) => {
@@ -385,19 +394,16 @@ fn parse_attr_group(val: &Value, span: Span) -> Result<Vec<Attribute>> {
 
 fn make_phrase(args: &[Value], kwargs: &[(String, Value)], span: Span) -> Result<Value> {
     let invalid = |msg: &str| ErrorSource::Argument(msg.into()).with_span(span);
-    if !kwargs.is_empty() {
-        return Err(invalid("make_phrase takes positional arguments"));
-    }
-    let (durations, pitches, dynamics, articulations) = match args {
-        [Value::List(d), Value::List(p)] => (d.as_slice(), p.as_slice(), &[][..], &[][..]),
+    let (durations, pitches, mut dynamics, mut articulations) = match args {
+        [Value::List(d), Value::List(p)] => (d.as_slice(), p.as_slice(), None, None),
         [Value::List(d), Value::List(p), Value::List(dyn_list)] => {
-            (d.as_slice(), p.as_slice(), dyn_list.as_slice(), &[][..])
+            (d.as_slice(), p.as_slice(), Some(dyn_list.as_slice()), None)
         }
         [Value::List(d), Value::List(p), Value::List(dyn_list), Value::List(attr_list)] => (
             d.as_slice(),
             p.as_slice(),
-            dyn_list.as_slice(),
-            attr_list.as_slice(),
+            Some(dyn_list.as_slice()),
+            Some(attr_list.as_slice()),
         ),
         _ => {
             return Err(invalid(
@@ -405,6 +411,23 @@ fn make_phrase(args: &[Value], kwargs: &[(String, Value)], span: Span) -> Result
             ))
         }
     };
+    for (key, value) in kwargs {
+        match (key.as_str(), value) {
+            ("dynamics", Value::List(list)) if dynamics.is_none() => {
+                dynamics = Some(list.as_slice())
+            }
+            ("articulations", Value::List(list)) if articulations.is_none() => {
+                articulations = Some(list.as_slice())
+            }
+            _ => {
+                return Err(invalid(
+                    "make_phrase accepts optional dynamics=[...] and articulations=[...] lists",
+                ))
+            }
+        }
+    }
+    let dynamics = dynamics.unwrap_or(&[]);
+    let articulations = articulations.unwrap_or(&[]);
     if durations.is_empty() || pitches.is_empty() {
         return Err(invalid(
             "make_phrase requires non-empty durations and pitches",
