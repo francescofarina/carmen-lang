@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.1](https://github.com/francescofarina/carmen-lang/compare/v0.15.0...v0.15.1) - 2026-12-18
+
+### Fixed
+
+- align language manual quick-start transcript and function signatures ([#81](https://github.com/francescofarina/carmen-lang/pull/81))
+
 ## [0.15.0](https://github.com/francescofarina/carmen-lang/compare/v0.14.4...v0.15.0) - 2026-12-18
 
 ### Added
