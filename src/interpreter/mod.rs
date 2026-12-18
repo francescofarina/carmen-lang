@@ -92,11 +92,12 @@ pub enum Value {
     MetadataValue(MetadataValue),
     /// Context change (tempo, key signature, etc.)
     ContextChange(ContextChange),
-    /// User-defined function with parameters and body
+    /// User-defined function with parameters, body, and captured lexical bindings
     Function {
         name: String,
         params: Vec<String>,
         body: Vec<SpannedStatement>,
+        captured_env: Vec<(String, Value)>,
     },
     /// Reference to a builtin function
     BuiltinFunction(String),
@@ -405,6 +406,10 @@ impl Value {
             Self::List(values) | Self::Tuple(values) | Self::Set(values) => {
                 values.iter().map(Self::clone_work).sum()
             }
+            Self::Function { captured_env, .. } => captured_env
+                .iter()
+                .map(|(_, value)| 1 + value.clone_work())
+                .sum(),
             Self::MusicalEvent(event) => event.atomic_event_count(),
             Self::Staff(staff) => staff
                 .voices
@@ -727,6 +732,17 @@ impl Environment {
         None
     }
 
+    /// Captures all bindings from local scopes (excluding global scope).
+    pub fn capture_locals(&self) -> Vec<(String, Value)> {
+        let mut captured = HashMap::new();
+        for scope in self.scopes.iter().skip(1) {
+            for (name, value) in scope {
+                captured.insert(name.clone(), value.clone());
+            }
+        }
+        captured.into_iter().collect()
+    }
+
     /// Registers all builtin functions and their aliases in the global scope.
     fn define_builtins(&mut self) {
         // Register builtin functions
@@ -951,6 +967,7 @@ impl Interpreter {
         result
     }
 
+    #[inline(never)]
     fn execute_block(&mut self, statements: &[SpannedStatement]) -> EvalResult<Value> {
         let mut value = Value::Nil;
         for statement in statements {
@@ -1037,7 +1054,7 @@ impl Interpreter {
             }
             MetadataKey::Cue => {
                 if let Value::Tuple(values) = value {
-                    if let [Value::String(id), Value::String(revision), Value::String(time), Value::Number(rate), Value::String(picture)] =
+                    if let [Value::String(id), Value::String(revision), Value::String(time), rate_val, Value::String(picture)] =
                         values.as_slice()
                     {
                         let label = |text: &str| {
@@ -1053,7 +1070,9 @@ impl Interpreter {
                                 && picture
                                     .split('/')
                                     .all(|part| !part.is_empty() && part != ".." && part != "."));
-                        let clock: Option<Vec<u8>> = time
+                        let normalized_time = time.replace(';', ":");
+                        let has_semicolon = time.contains(';');
+                        let clock: Option<Vec<u8>> = normalized_time
                             .split(':')
                             .map(|term| {
                                 (term.len() == 2 && term.bytes().all(|byte| byte.is_ascii_digit()))
@@ -1061,28 +1080,71 @@ impl Interpreter {
                                     .flatten()
                             })
                             .collect();
-                        if let Some([hours, minutes, seconds, frames]) = clock.as_deref() {
+                        let rate_spec: Option<(u8, bool, bool)> = match rate_val {
+                            Value::Number(r) if (*r - 24.0).abs() < 1e-6 => {
+                                Some((24, false, false))
+                            }
+                            Value::Number(r) if (*r - 25.0).abs() < 1e-6 => {
+                                Some((25, false, false))
+                            }
+                            Value::Number(r) if (*r - 30.0).abs() < 1e-6 => {
+                                Some((30, false, has_semicolon))
+                            }
+                            Value::Number(r) if (*r - 50.0).abs() < 1e-6 => {
+                                Some((50, false, false))
+                            }
+                            Value::Number(r) if (*r - 60.0).abs() < 1e-6 => {
+                                Some((60, false, false))
+                            }
+                            Value::Number(r) if (*r - 23.976).abs() < 0.01 => {
+                                Some((24, true, false))
+                            }
+                            Value::Number(r) if (*r - 29.97).abs() < 0.01 => {
+                                Some((30, true, has_semicolon))
+                            }
+                            Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                                "23.976" => Some((24, true, false)),
+                                "24" => Some((24, false, false)),
+                                "25" => Some((25, false, false)),
+                                "29.97" => Some((30, true, has_semicolon)),
+                                "29.97df" | "29.97_df" => Some((30, true, true)),
+                                "30" => Some((30, false, has_semicolon)),
+                                "50" => Some((50, false, false)),
+                                "60" => Some((60, false, false)),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let (
+                            Some([hours, minutes, seconds, frames]),
+                            Some((rate, ntsc, drop_frame)),
+                        ) = (clock.as_deref(), rate_spec)
+                        {
+                            let valid_df =
+                                !(drop_frame && *minutes % 10 != 0 && *seconds == 0 && *frames < 2);
                             if label(id)
                                 && label(revision)
                                 && path
-                                && [24.0, 25.0, 30.0].contains(rate)
+                                && valid_df
                                 && *hours < 24
                                 && *minutes < 60
                                 && *seconds < 60
-                                && f64::from(*frames) < *rate
+                                && *frames < rate
                             {
                                 return Ok(MetadataValue::Cue(crate::core::Cue {
                                     id: id.clone(),
                                     revision: revision.clone(),
                                     picture: picture.clone(),
-                                    rate: *rate as u8,
+                                    rate,
+                                    ntsc,
+                                    drop_frame,
                                     clock: [*hours, *minutes, *seconds, *frames],
                                 }));
                             }
                         }
                     }
                 }
-                Err(ErrorSource::Music("Use @cue (ID, revision, \"HH:MM:SS:FF\", 24/25/30 fps, relative picture path or empty string)".into()).with_span(*span))
+                Err(ErrorSource::Music("Use @cue (ID, revision, \"HH:MM:SS:FF\", 23.976/24/25/29.97/\"29.97df\"/30/50/60, relative picture path or empty string)".into()).with_span(*span))
             }
             MetadataKey::MidiProgram => match value {
                 Value::Number(n) if n.fract() == 0.0 && (1.0..=128.0).contains(&n) => {
@@ -1430,15 +1492,11 @@ impl Interpreter {
     ///
     /// Handles variable declarations, function definitions, return statements,
     /// metadata declarations, and expression statements.
+    #[inline(never)]
     fn execute_statement(&mut self, statement: &SpannedStatement) -> EvalResult<Value> {
         self.charge(1, statement.span)?;
         match &statement.node {
-            Statement::Expression(expr) => {
-                // For REPL: expression statements should return their value
-                // The distinction between printing/not printing is handled at REPL level
-                let val = self.evaluate_expression(expr)?;
-                Ok(val)
-            }
+            Statement::Expression(expr) => self.evaluate_expression(expr),
             Statement::VariableDeclaration { name, value, .. } => {
                 let val = self.evaluate_expression(value)?;
                 self.environment.define(name, val.clone());
@@ -1451,50 +1509,70 @@ impl Interpreter {
             }
             Statement::FunctionDeclaration {
                 name, params, body, ..
-            } => {
-                let function = Value::Function {
-                    name: name.clone(),
-                    params: params.clone(),
-                    body: body.clone(),
-                };
-                self.environment.define(name, function.clone());
-                Ok(function)
-            }
-            Statement::Return { value, .. } => {
-                let val = if let Some(expr) = value {
-                    self.evaluate_expression(expr)?
-                } else {
-                    Value::Nil
-                };
-                Err(EvalExit::Return(Box::new(val)))
-            }
-            Statement::Metadata { key, value, .. } => {
-                let mut evaluated_value = self.evaluate_expression(value)?;
-                let metadata_key = MetadataKey::try_from(Value::String(key.clone()))
-                    .map_err(|e| e.with_span(value.span))?;
-                let mut time_offset = self.current_time_offset;
-                if matches!(
-                    metadata_key,
-                    MetadataKey::Tempo | MetadataKey::TimeSignature
-                ) {
-                    if let Value::Tuple(values) = &mut evaluated_value {
-                        if let [_, Value::Duration(position)] = values.as_slice() {
-                            time_offset = position.fraction.checked(value.span)?;
-                            evaluated_value = values.remove(0);
-                        }
-                    }
-                }
-                let metadata_value =
-                    self.create_metadata_value(&metadata_key, evaluated_value, &value.span)?;
+            } => self.define_function_statement(name, params, body),
+            Statement::Return { value, .. } => self.execute_return_statement(value.as_ref()),
+            Statement::Metadata { key, value, .. } => self.execute_metadata_statement(key, value),
+        }
+    }
 
-                let change = ContextChange {
-                    key: metadata_key,
-                    value: metadata_value,
-                    time_offset,
-                };
-                Ok(Value::ContextChange(change))
+    #[inline(never)]
+    fn define_function_statement(
+        &mut self,
+        name: &str,
+        params: &[String],
+        body: &[SpannedStatement],
+    ) -> EvalResult<Value> {
+        let captured_env = self.environment.capture_locals();
+        let function = Value::Function {
+            name: name.to_string(),
+            params: params.to_vec(),
+            body: body.to_vec(),
+            captured_env,
+        };
+        self.environment.define(name, function.clone());
+        Ok(function)
+    }
+
+    #[inline(never)]
+    fn execute_return_statement(&mut self, value: Option<&SpannedExpression>) -> EvalResult<Value> {
+        let val = if let Some(expr) = value {
+            self.evaluate_expression(expr)?
+        } else {
+            Value::Nil
+        };
+        Err(EvalExit::Return(Box::new(val)))
+    }
+
+    #[inline(never)]
+    fn execute_metadata_statement(
+        &mut self,
+        key: &str,
+        value: &SpannedExpression,
+    ) -> EvalResult<Value> {
+        let mut evaluated_value = self.evaluate_expression(value)?;
+        let metadata_key = MetadataKey::try_from(Value::String(key.to_string()))
+            .map_err(|e| e.with_span(value.span))?;
+        let mut time_offset = self.current_time_offset;
+        if matches!(
+            metadata_key,
+            MetadataKey::Tempo | MetadataKey::TimeSignature
+        ) {
+            if let Value::Tuple(values) = &mut evaluated_value {
+                if let [_, Value::Duration(position)] = values.as_slice() {
+                    time_offset = position.fraction.checked(value.span)?;
+                    evaluated_value = values.remove(0);
+                }
             }
         }
+        let metadata_value =
+            self.create_metadata_value(&metadata_key, evaluated_value, &value.span)?;
+
+        let change = ContextChange {
+            key: metadata_key,
+            value: metadata_value,
+            time_offset,
+        };
+        Ok(Value::ContextChange(change))
     }
 
     /// Builds a musical voice from a sequence of musical events.
@@ -1610,42 +1688,13 @@ impl Interpreter {
     fn evaluate_expression(&mut self, expression: &SpannedExpression) -> EvalResult<Value> {
         self.charge(1, expression.span)?;
         match &expression.node {
-            Expression::Literal(literal) => {
-                if let Literal::String(value) = literal {
-                    self.charge(value.len(), expression.span)?;
-                }
-                Ok(SpannedLiteral {
-                    node: literal.clone(),
-                    span: expression.span,
-                }
-                .try_into()?)
-            }
-            Expression::Identifier(name) => {
-                let work = self
-                    .environment
-                    .get(name)
-                    .ok_or_else(|| {
-                        ErrorSource::Runtime(format!("Undefined variable '{name}'"))
-                            .with_span(expression.span)
-                    })?
-                    .clone_work();
-                self.charge(work, expression.span)?;
-                Ok(self.environment.get(name).cloned().unwrap())
-            }
+            Expression::Literal(literal) => self.evaluate_literal_expr(literal, expression.span),
+            Expression::Identifier(name) => self.evaluate_identifier_expr(name, expression.span),
             Expression::Binary {
                 left,
                 operator,
                 right,
-            } => {
-                let left_val = self.evaluate_expression(left)?;
-                match (operator, &left_val) {
-                    (BinaryOp::And, Value::Boolean(false))
-                    | (BinaryOp::Or, Value::Boolean(true)) => return Ok(left_val),
-                    _ => {}
-                }
-                let right_val = self.evaluate_expression(right)?;
-                Ok(self.evaluate_binary_op(&left_val, operator, &right_val, &expression.span)?)
-            }
+            } => self.evaluate_binary_expr(left, operator, right, expression.span),
             Expression::Unary { operator, operand } => {
                 let val = self.evaluate_expression(operand)?;
                 Ok(self.evaluate_unary_op(operator, &val, &expression.span)?)
@@ -1654,92 +1703,19 @@ impl Interpreter {
                 callee,
                 args,
                 kwargs,
-            } => {
-                let function = self.evaluate_expression(callee)?;
-                let arg_values: EvalResult<Vec<Value>> = args
-                    .iter()
-                    .map(|arg| self.evaluate_expression(arg))
-                    .collect();
-                let arg_values = arg_values?;
-
-                let kwarg_values: EvalResult<Vec<(String, Value)>> = kwargs
-                    .iter()
-                    .map(|(name, expr)| Ok((name.clone(), self.evaluate_expression(expr)?)))
-                    .collect();
-                let kwarg_values = kwarg_values?;
-
-                self.call_function(&function, &arg_values, &kwarg_values, &expression.span)
+            } => self.evaluate_call_expr(callee, args, kwargs, expression.span),
+            Expression::Index { object, index } => {
+                let object_val = self.evaluate_expression(object)?;
+                let index_val = self.evaluate_expression(index)?;
+                self.evaluate_index(&object_val, &index_val, &expression.span)
             }
+            Expression::Lambda { params, body } => self.evaluate_lambda_expr(params, body),
             Expression::Pipe { left, right } => {
-                let left_val = self.evaluate_expression(left)?;
-                match right.as_ref() {
-                    Spanned {
-                        node:
-                            Expression::Call {
-                                callee,
-                                args,
-                                kwargs,
-                            },
-                        ..
-                    } => {
-                        let function = self.evaluate_expression(callee)?;
-                        let mut arg_values = vec![left_val];
-                        for arg in args {
-                            arg_values.push(self.evaluate_expression(arg)?);
-                        }
-
-                        let kwarg_values: EvalResult<Vec<(String, Value)>> = kwargs
-                            .iter()
-                            .map(|(name, expr)| Ok((name.clone(), self.evaluate_expression(expr)?)))
-                            .collect();
-                        let kwarg_values = kwarg_values?;
-                        self.call_function(&function, &arg_values, &kwarg_values, &expression.span)
-                    }
-                    _ => Err(ErrorSource::Runtime(
-                        "Pipe right side must be a function call".to_string(),
-                    )
-                    .with_span(expression.span)
-                    .into()),
-                }
+                self.evaluate_pipe_expr(left, right, expression.span)
             }
-            Expression::List { elements, .. } => {
-                let values: EvalResult<Vec<Value>> = elements
-                    .iter()
-                    .map(|elem| self.evaluate_expression(elem))
-                    .collect();
-                let mut values = values?;
-                self.propagate_implicit_octaves(&mut values);
-                Ok(Value::List(values))
-            }
-            Expression::Tuple { elements, .. } => {
-                let values: EvalResult<Vec<Value>> = elements
-                    .iter()
-                    .map(|elem| self.evaluate_expression(elem))
-                    .collect();
-                let mut values = values?;
-                self.propagate_implicit_octaves(&mut values);
-
-                // If all elements are pitches, create a chord
-                if values.iter().all(|v| matches!(v, Value::Pitch(_))) {
-                    let pitches: Vec<Pitch> = values
-                        .into_iter()
-                        .map(|v| match v {
-                            Value::Pitch(p) => p,
-                            _ => unreachable!(),
-                        })
-                        .collect();
-                    Ok(Value::Chord(Chord { pitches }))
-                } else {
-                    Ok(Value::Tuple(values))
-                }
-            }
-            Expression::Set { elements, .. } => {
-                let values: EvalResult<Vec<Value>> = elements
-                    .iter()
-                    .map(|elem| self.evaluate_expression(elem))
-                    .collect();
-                Ok(Value::Set(values?))
-            }
+            Expression::List { elements, .. } => self.evaluate_list_expr(elements),
+            Expression::Tuple { elements, .. } => self.evaluate_tuple_expr(elements),
+            Expression::Set { elements, .. } => self.evaluate_set_expr(elements),
             Expression::Block { statements, .. } => {
                 self.scoped(|this| this.execute_block(statements))
             }
@@ -1763,49 +1739,9 @@ impl Interpreter {
                 variable,
                 iterable,
                 body,
-            } => {
-                let iterable_val = self.evaluate_expression(iterable)?;
-
-                match iterable_val {
-                    Value::List(items) => self.scoped(|this| {
-                        let mut results = Vec::with_capacity(items.len());
-                        for item in items {
-                            this.environment.define(variable, item);
-                            results.push(this.evaluate_expression(body)?);
-                        }
-                        Ok(Value::List(results))
-                    }),
-                    _ => Err(
-                        ErrorSource::Runtime("For loop requires iterable".to_string())
-                            .with_span(expression.span)
-                            .into(),
-                    ),
-                }
-            }
+            } => self.evaluate_for_expr(variable, iterable, body, expression.span),
             Expression::While { condition, body } => {
-                let mut results = Vec::new();
-                let mut iterations = 0;
-                const MAX_ITERATIONS: usize = 10000; // TODO: Prevent infinite loops in a better way
-
-                while iterations < MAX_ITERATIONS {
-                    let condition_val = self.evaluate_expression(condition)?;
-                    if !condition_val.is_truthy() {
-                        break;
-                    }
-
-                    results.push(self.evaluate_expression(body)?);
-                    iterations += 1;
-                }
-
-                if iterations >= MAX_ITERATIONS {
-                    return Err(ErrorSource::Runtime(
-                        "While loop exceeded maximum iterations".to_string(),
-                    )
-                    .with_span(expression.span)
-                    .into());
-                }
-
-                Ok(Value::List(results))
+                self.evaluate_while_expr(condition, body, expression.span)
             }
             Expression::PitchClassSet { classes, .. } => {
                 let pitch_classes: Vec<PitchClass> =
@@ -1822,6 +1758,230 @@ impl Interpreter {
         }
     }
 
+    #[inline(never)]
+    fn evaluate_literal_expr(&mut self, literal: &Literal, span: Span) -> EvalResult<Value> {
+        if let Literal::String(value) = literal {
+            self.charge(value.len(), span)?;
+        }
+        Ok(SpannedLiteral {
+            node: literal.clone(),
+            span,
+        }
+        .try_into()?)
+    }
+
+    #[inline(never)]
+    fn evaluate_identifier_expr(&mut self, name: &str, span: Span) -> EvalResult<Value> {
+        let work = self
+            .environment
+            .get(name)
+            .ok_or_else(|| {
+                ErrorSource::Runtime(format!("Undefined variable '{name}'")).with_span(span)
+            })?
+            .clone_work();
+        self.charge(work, span)?;
+        Ok(self.environment.get(name).cloned().unwrap())
+    }
+
+    #[inline(never)]
+    fn evaluate_binary_expr(
+        &mut self,
+        left: &SpannedExpression,
+        operator: &BinaryOp,
+        right: &SpannedExpression,
+        span: Span,
+    ) -> EvalResult<Value> {
+        let left_val = self.evaluate_expression(left)?;
+        match (operator, &left_val) {
+            (BinaryOp::And, Value::Boolean(false)) | (BinaryOp::Or, Value::Boolean(true)) => {
+                return Ok(left_val)
+            }
+            _ => {}
+        }
+        let right_val = self.evaluate_expression(right)?;
+        Ok(self.evaluate_binary_op(&left_val, operator, &right_val, &span)?)
+    }
+
+    #[inline(never)]
+    fn evaluate_call_expr(
+        &mut self,
+        callee: &SpannedExpression,
+        args: &[SpannedExpression],
+        kwargs: &[(String, SpannedExpression)],
+        span: Span,
+    ) -> EvalResult<Value> {
+        let function = self.evaluate_expression(callee)?;
+        let arg_values: EvalResult<Vec<Value>> = args
+            .iter()
+            .map(|arg| self.evaluate_expression(arg))
+            .collect();
+        let arg_values = arg_values?;
+
+        let kwarg_values: EvalResult<Vec<(String, Value)>> = kwargs
+            .iter()
+            .map(|(name, expr)| Ok((name.clone(), self.evaluate_expression(expr)?)))
+            .collect();
+        let kwarg_values = kwarg_values?;
+
+        self.call_function(&function, &arg_values, &kwarg_values, &span)
+    }
+
+    #[inline(never)]
+    fn evaluate_lambda_expr(
+        &mut self,
+        params: &[String],
+        body: &[SpannedStatement],
+    ) -> EvalResult<Value> {
+        let captured_env = self.environment.capture_locals();
+        Ok(Value::Function {
+            name: "<lambda>".to_string(),
+            params: params.to_vec(),
+            body: body.to_vec(),
+            captured_env,
+        })
+    }
+
+    #[inline(never)]
+    fn evaluate_list_expr(&mut self, elements: &[SpannedExpression]) -> EvalResult<Value> {
+        let values: EvalResult<Vec<Value>> = elements
+            .iter()
+            .map(|elem| self.evaluate_expression(elem))
+            .collect();
+        let mut values = values?;
+        self.propagate_implicit_octaves(&mut values);
+        Ok(Value::List(values))
+    }
+
+    #[inline(never)]
+    fn evaluate_tuple_expr(&mut self, elements: &[SpannedExpression]) -> EvalResult<Value> {
+        let values: EvalResult<Vec<Value>> = elements
+            .iter()
+            .map(|elem| self.evaluate_expression(elem))
+            .collect();
+        let mut values = values?;
+        self.propagate_implicit_octaves(&mut values);
+
+        if values.iter().all(|v| matches!(v, Value::Pitch(_))) {
+            let pitches: Vec<Pitch> = values
+                .into_iter()
+                .map(|v| match v {
+                    Value::Pitch(p) => p,
+                    _ => unreachable!(),
+                })
+                .collect();
+            Ok(Value::Chord(Chord { pitches }))
+        } else {
+            Ok(Value::Tuple(values))
+        }
+    }
+
+    #[inline(never)]
+    fn evaluate_set_expr(&mut self, elements: &[SpannedExpression]) -> EvalResult<Value> {
+        let values: EvalResult<Vec<Value>> = elements
+            .iter()
+            .map(|elem| self.evaluate_expression(elem))
+            .collect();
+        Ok(Value::Set(dedup_values(values?)))
+    }
+
+    #[inline(never)]
+    fn evaluate_pipe_expr(
+        &mut self,
+        left: &SpannedExpression,
+        right: &SpannedExpression,
+        span: Span,
+    ) -> EvalResult<Value> {
+        let left_val = self.evaluate_expression(left)?;
+        match right {
+            Spanned {
+                node:
+                    Expression::Call {
+                        callee,
+                        args,
+                        kwargs,
+                    },
+                ..
+            } => {
+                let function = self.evaluate_expression(callee)?;
+                let mut arg_values = vec![left_val];
+                for arg in args {
+                    arg_values.push(self.evaluate_expression(arg)?);
+                }
+
+                let kwarg_values: EvalResult<Vec<(String, Value)>> = kwargs
+                    .iter()
+                    .map(|(name, expr)| Ok((name.clone(), self.evaluate_expression(expr)?)))
+                    .collect();
+                let kwarg_values = kwarg_values?;
+                self.call_function(&function, &arg_values, &kwarg_values, &span)
+            }
+            _ => Err(
+                ErrorSource::Runtime("Pipe right side must be a function call".to_string())
+                    .with_span(span)
+                    .into(),
+            ),
+        }
+    }
+
+    #[inline(never)]
+    fn evaluate_for_expr(
+        &mut self,
+        variable: &str,
+        iterable: &SpannedExpression,
+        body: &SpannedExpression,
+        span: Span,
+    ) -> EvalResult<Value> {
+        let iterable_val = self.evaluate_expression(iterable)?;
+        match iterable_val {
+            Value::List(items) => self.scoped(|this| {
+                let mut results = Vec::with_capacity(items.len());
+                for item in items {
+                    this.environment.define(variable, item);
+                    results.push(this.evaluate_expression(body)?);
+                }
+                Ok(Value::List(results))
+            }),
+            _ => Err(
+                ErrorSource::Runtime("For loop requires iterable".to_string())
+                    .with_span(span)
+                    .into(),
+            ),
+        }
+    }
+
+    #[inline(never)]
+    fn evaluate_while_expr(
+        &mut self,
+        condition: &SpannedExpression,
+        body: &SpannedExpression,
+        span: Span,
+    ) -> EvalResult<Value> {
+        let mut results = Vec::new();
+        let mut iterations = 0;
+        const MAX_ITERATIONS: usize = 10000;
+
+        while iterations < MAX_ITERATIONS {
+            let condition_val = self.evaluate_expression(condition)?;
+            if !condition_val.is_truthy() {
+                break;
+            }
+
+            results.push(self.evaluate_expression(body)?);
+            iterations += 1;
+        }
+
+        if iterations >= MAX_ITERATIONS {
+            return Err(
+                ErrorSource::Runtime("While loop exceeded maximum iterations".to_string())
+                    .with_span(span)
+                    .into(),
+            );
+        }
+
+        Ok(Value::List(results))
+    }
+
+    #[inline(never)]
     fn evaluate_music(&mut self, expression: &SpannedExpression) -> EvalResult<Value> {
         match &expression.node {
             Expression::MusicalEvent {
@@ -2175,6 +2335,7 @@ impl Interpreter {
     ///
     /// Handles arithmetic, comparison, logical, and musical operations
     /// like transposition and duration arithmetic.
+    #[inline(never)]
     fn evaluate_binary_op(
         &mut self,
         left: &Value,
@@ -2239,16 +2400,108 @@ impl Interpreter {
                     fraction: (a + b).fraction.checked(*span)?,
                 }))
             }
-            (Value::Duration(a), BinaryOp::Multiply, Value::Number(b)) => {
-                if b.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(b) {
+            (Value::Duration(a), BinaryOp::Subtract, Value::Duration(b)) => {
+                if a.fraction <= b.fraction {
                     return Err(ErrorSource::Music(
-                        "Duration multiplier must be a non-negative integer in range".into(),
+                        "Duration subtraction must leave a positive duration".into(),
                     )
                     .with_span(*span));
                 }
                 Ok(Value::Duration(Duration {
-                    fraction: (a * (*b as u32)).fraction.checked(*span)?,
+                    fraction: (a.fraction - b.fraction).checked(*span)?,
                 }))
+            }
+            (Value::Duration(a), BinaryOp::Multiply, Value::Number(b)) => {
+                if !b.is_finite() || *b < 0.0 {
+                    return Err(ErrorSource::Music(
+                        "Duration multiplier must be a non-negative finite number".into(),
+                    )
+                    .with_span(*span));
+                }
+                let scaled = if b.fract() == 0.0 && *b <= f64::from(u32::MAX) {
+                    (a * (*b as u32)).fraction.checked(*span)?
+                } else {
+                    let factor = Fraction::from_decimal(*b, *span)?;
+                    (a.fraction * factor).checked(*span)?
+                };
+                Ok(Value::Duration(Duration { fraction: scaled }))
+            }
+            (Value::Duration(a), BinaryOp::Divide, Value::Number(b)) => {
+                if !b.is_finite() || *b <= 0.0 {
+                    return Err(ErrorSource::Music(
+                        "Duration divisor must be a positive finite number".into(),
+                    )
+                    .with_span(*span));
+                }
+                let factor = Fraction::from_decimal(*b, *span)?;
+                if factor.numerator == 0 {
+                    return Err(ErrorSource::Runtime("Division by zero".into()).with_span(*span));
+                }
+                Ok(Value::Duration(Duration {
+                    fraction: (a.fraction / factor).checked(*span)?,
+                }))
+            }
+            (Value::Duration(a), BinaryOp::Divide, Value::Duration(b)) => {
+                if b.fraction.numerator == 0 {
+                    return Err(ErrorSource::Runtime("Division by zero".into()).with_span(*span));
+                }
+                let num = f64::from(a.fraction.numerator) * f64::from(b.fraction.denominator);
+                let den = f64::from(a.fraction.denominator) * f64::from(b.fraction.numerator);
+                Ok(Value::Number(num / den))
+            }
+
+            // Set & PitchClassSet algebra
+            (Value::PitchClassSet(a), BinaryOp::Add, Value::PitchClassSet(b)) => {
+                let mut classes = a.classes.clone();
+                classes.extend(b.classes.iter().copied());
+                Ok(Value::PitchClassSet(PitchClassSet { classes }))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Subtract, Value::PitchClassSet(b)) => {
+                let classes = a
+                    .classes
+                    .iter()
+                    .copied()
+                    .filter(|pc| !b.classes.contains(pc))
+                    .collect();
+                Ok(Value::PitchClassSet(PitchClassSet { classes }))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Intersection, Value::PitchClassSet(b)) => {
+                let classes = a
+                    .classes
+                    .iter()
+                    .copied()
+                    .filter(|pc| b.classes.contains(pc))
+                    .collect();
+                Ok(Value::PitchClassSet(PitchClassSet { classes }))
+            }
+            (Value::Set(a), BinaryOp::Add, Value::Set(b)) => {
+                self.charge(a.len() + b.len(), *span)?;
+                let mut combined = a.clone();
+                combined.extend(b.iter().cloned());
+                Ok(Value::Set(dedup_values(combined)))
+            }
+            (Value::Set(a), BinaryOp::Subtract, Value::Set(b)) => {
+                let filtered = a.iter().filter(|item| !b.contains(item)).cloned().collect();
+                Ok(Value::Set(filtered))
+            }
+            (Value::Set(a), BinaryOp::Intersection, Value::Set(b)) => {
+                let intersected = a.iter().filter(|item| b.contains(item)).cloned().collect();
+                Ok(Value::Set(intersected))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Add, Value::Set(b)) if b.is_empty() => {
+                Ok(Value::PitchClassSet(a.clone()))
+            }
+            (Value::Set(a), BinaryOp::Add, Value::PitchClassSet(b)) if a.is_empty() => {
+                Ok(Value::PitchClassSet(b.clone()))
+            }
+            (Value::PitchClassSet(a), BinaryOp::Subtract, Value::Set(b)) if b.is_empty() => {
+                Ok(Value::PitchClassSet(a.clone()))
+            }
+            (Value::PitchClassSet(_), BinaryOp::Intersection, Value::Set(b)) if b.is_empty() => {
+                Ok(Value::Set(Vec::new()))
+            }
+            (Value::Set(a), BinaryOp::Intersection, Value::PitchClassSet(_)) if a.is_empty() => {
+                Ok(Value::Set(Vec::new()))
             }
 
             // Pitch transposition
@@ -2302,16 +2555,33 @@ impl Interpreter {
                 Ok(Value::Boolean(a != b))
             }
 
+            (
+                Value::PitchClassSet(a),
+                op @ (BinaryOp::Equal | BinaryOp::NotEqual),
+                Value::PitchClassSet(b),
+            ) => Ok(Value::Boolean((a == b) == matches!(op, BinaryOp::Equal))),
+            (Value::Set(a), op @ (BinaryOp::Equal | BinaryOp::NotEqual), Value::Set(b)) => {
+                let eq = a.len() == b.len() && a.iter().all(|item| b.contains(item));
+                Ok(Value::Boolean(eq == matches!(op, BinaryOp::Equal)))
+            }
+
             (a, operation @ (BinaryOp::Equal | BinaryOp::NotEqual), b)
                 if matches!(
                     (a, b),
                     (Value::Pitch(_), Value::Pitch(_))
                         | (Value::PitchClass(_), Value::PitchClass(_))
                         | (Value::Duration(_), Value::Duration(_))
+                        | (Value::Chord(_), Value::Chord(_))
+                        | (Value::Dynamic(_), Value::Dynamic(_))
+                        | (Value::Attribute(_), Value::Attribute(_))
+                        | (Value::List(_), Value::List(_))
+                        | (Value::Tuple(_), Value::Tuple(_))
+                        | (Value::Nil, Value::Nil)
                         | (Value::Rest, _)
                         | (_, Value::Rest)
                 ) =>
             {
+                self.charge(a.clone_work().min(b.clone_work()), *span)?;
                 Ok(Value::Boolean(
                     (a == b) == matches!(operation, BinaryOp::Equal),
                 ))
@@ -2334,6 +2604,7 @@ impl Interpreter {
     /// Evaluates a unary operation on a value.
     ///
     /// Supports negation for numbers and logical NOT for booleans.
+    #[inline(never)]
     fn evaluate_unary_op(
         &self,
         operator: &UnaryOp,
@@ -2358,6 +2629,7 @@ impl Interpreter {
     /// For user-defined functions, creates a new scope, binds parameters,
     /// and executes the function body. For builtin functions, delegates
     /// to the builtin registry.
+    #[inline(never)]
     fn call_function(
         &mut self,
         function: &Value,
@@ -2365,8 +2637,14 @@ impl Interpreter {
         kwargs: &[(String, Value)],
         span: &Span,
     ) -> EvalResult<Value> {
+        const MAX_CALL_DEPTH: usize = 16;
         match function {
-            Value::Function { params, body, .. } => {
+            Value::Function {
+                params,
+                body,
+                captured_env,
+                ..
+            } => {
                 if !kwargs.is_empty() {
                     return Err(ErrorSource::Argument(
                         "User-defined functions take positional arguments".into(),
@@ -2383,13 +2661,17 @@ impl Interpreter {
                     .with_span(*span)
                     .into());
                 }
-                if self.call_depth >= 24 {
+                if self.call_depth >= MAX_CALL_DEPTH {
                     return Err(ErrorSource::Runtime("Function call depth exceeded".into())
                         .with_span(*span)
                         .into());
                 }
                 self.call_depth += 1;
                 let result = self.scoped(|this| {
+                    for (name, value) in captured_env {
+                        this.charge(value.clone_work(), *span)?;
+                        this.environment.define(name, value.clone());
+                    }
                     for (param, arg) in params.iter().zip(args) {
                         this.charge(arg.clone_work(), *span)?;
                         this.environment.define(param, arg.clone());
@@ -2404,7 +2686,7 @@ impl Interpreter {
             }
             Value::BuiltinFunction(name) => {
                 let value = if let Some(call) = self.environment.builtins.contextual(name) {
-                    if self.call_depth >= 24 {
+                    if self.call_depth >= MAX_CALL_DEPTH {
                         return Err(ErrorSource::Runtime("Function call depth exceeded".into())
                             .with_span(*span)
                             .into());
@@ -2424,6 +2706,68 @@ impl Interpreter {
                 .into()),
         }
     }
+
+    #[inline(never)]
+    fn evaluate_index(&mut self, object: &Value, index: &Value, span: &Span) -> EvalResult<Value> {
+        let Value::Number(idx) = index else {
+            return Err(ErrorSource::Type("Index must be an integer".into())
+                .with_span(*span)
+                .into());
+        };
+        if idx.fract() != 0.0 || !idx.is_finite() {
+            return Err(ErrorSource::Argument("Index must be an integer".into())
+                .with_span(*span)
+                .into());
+        }
+        let resolve = |len: usize| -> Result<usize> {
+            let len_i = len as i64;
+            let raw = *idx as i64;
+            let resolved = if raw < 0 { len_i + raw } else { raw };
+            if resolved < 0 || resolved >= len_i {
+                Err(
+                    ErrorSource::Argument(format!("Index {raw} out of bounds for length {len}"))
+                        .with_span(*span),
+                )
+            } else {
+                Ok(resolved as usize)
+            }
+        };
+        let value = match object {
+            Value::List(items) | Value::Tuple(items) => {
+                let i = resolve(items.len())?;
+                items[i].clone()
+            }
+            Value::Chord(chord) => {
+                let i = resolve(chord.pitches.len())?;
+                Value::Pitch(chord.pitches[i])
+            }
+            Value::String(text) => {
+                let count = text.chars().count();
+                let i = resolve(count)?;
+                let ch = text.chars().nth(i).unwrap();
+                Value::String(ch.to_string())
+            }
+            _ => {
+                return Err(
+                    ErrorSource::Type(format!("Cannot index into {}", object.type_name()))
+                        .with_span(*span)
+                        .into(),
+                );
+            }
+        };
+        self.charge(value.clone_work(), *span)?;
+        Ok(value)
+    }
+}
+
+fn dedup_values(values: Vec<Value>) -> Vec<Value> {
+    let mut unique = Vec::with_capacity(values.len());
+    for value in values {
+        if !unique.contains(&value) {
+            unique.push(value);
+        }
+    }
+    unique
 }
 
 fn semitone_count(number: f64, span: Span) -> Result<i32> {

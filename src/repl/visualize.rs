@@ -137,15 +137,24 @@ fn collect_notes_from_event(
                 duration: event.duration,
             });
         }
+        EventContent::Chord(chord) => {
+            for pitch in &chord.pitches {
+                notes.push(Note {
+                    pitch: *pitch,
+                    start_time: base_offset + event.offset,
+                    duration: event.duration,
+                });
+            }
+        }
         EventContent::Sequence(events) => {
             // Recursively process sequence events with updated offset
             for seq_event in events {
                 collect_notes_from_event(seq_event, base_offset + event.offset, notes);
             }
         }
-        // TODO: Handle chords by extracting individual pitches
-        // TODO: Rests could be visualized as empty space
-        _ => {}
+        EventContent::Rest => {
+            // Rests leave empty horizontal space in the piano roll via total_duration().
+        }
     }
 }
 

@@ -11,7 +11,7 @@ fn problem(message: &str) -> crate::errors::CarmenError {
     ErrorSource::Argument(message.into()).with_span(Span::single(Position::start()))
 }
 
-fn entry_statements(source: &str) -> Result<Vec<SpannedStatement>> {
+pub(crate) fn entry_statements(source: &str) -> Result<Vec<SpannedStatement>> {
     if !source.contains("include") {
         return Ok(crate::parse(source)?.statements);
     }
@@ -268,9 +268,20 @@ fn expression_references<'a>(
                 output.push(expression);
             }
         }
-        Expression::Binary { left, right, .. } | Expression::Pipe { left, right } => {
+        Expression::Binary { left, right, .. }
+        | Expression::Pipe { left, right }
+        | Expression::Index {
+            object: left,
+            index: right,
+        } => {
             visit(left);
             visit(right);
+        }
+        Expression::Lambda { params, body } => {
+            let depth = scope.len();
+            scope.extend(params.iter().map(String::as_str));
+            block_references(body, scope, output);
+            scope.truncate(depth);
         }
         Expression::Call {
             callee,

@@ -12,6 +12,9 @@ use std::error::Error;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+#[path = "lsp_ide.rs"]
+mod ide;
+
 const TOKEN_TYPES: [&str; 9] = [
     "keyword",
     "number",
@@ -32,6 +35,12 @@ pub(crate) fn run() -> Result<(), Box<dyn Error>> {
         "completionProvider": {"triggerCharacters": ["@", "|", "("]},
         "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
         "hoverProvider": true,
+        "definitionProvider": true,
+        "referencesProvider": true,
+        "documentSymbolProvider": true,
+        "documentFormattingProvider": true,
+        "codeActionProvider": true,
+        "inlayHintProvider": true,
         "executeCommandProvider": {"commands": ["carmen.evaluate", "carmen.audition", "carmen.tryPassage"]},
         "semanticTokensProvider": {
             "legend": {"tokenTypes": TOKEN_TYPES, "tokenModifiers": []},
@@ -124,6 +133,9 @@ fn update_document(notification: Notification, docs: &mut Documents) -> Option<S
 }
 
 fn answer(request: Request, docs: &Documents) -> Response {
+    if let Some(response) = ide::handle(&request, docs) {
+        return response;
+    }
     let method = request.method.as_str();
     if method == "workspace/executeCommand" {
         let command = request.params["command"].as_str().unwrap_or("");

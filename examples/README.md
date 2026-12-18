@@ -36,3 +36,7 @@ linked entry file with its folder intact.
 | [Reading Session](print-layout.carmen) | Engrave the full score and export each part. Compare the paper size and orientation. |
 | [Multi-part engraving exercise](example.carmen) | Engrave the score and trace its four staves through differently grouped subdivisions. |
 | [Canon lineage theme](canon_lineage/theme.carmen) | Read the theme alongside the [canon lineage walkthrough](../README.md#development). |
+| [Parameter Streams Study](parameter-streams.carmen) | Decompose a motif into independent duration, pitch, dynamic, and articulation streams and reassemble with `make_phrase`, `filter_tie`, and `polyrhythm`. |
+| [Tonality & Counterpoint](tonality-and-counterpoint.carmen) | Map chromatic lines onto Dorian tonality, generate fifth-species Fuxian counterpoint, and harmonize over a chorale bass. |
+| [Stochastic & Markov Study](stochastic-study.carmen) | Shape pitches and rhythms using Gaussian distributions, variable-order Markov transitions, Rule-30 cellular automata, and sine contours. |
+| [Serial & Set Theory](serial-and-sets.carmen) | Transform a twelve-tone row across matrix forms, inspect Forte set classes and Z-mates, and map an invariance matrix onto three wind voices. |

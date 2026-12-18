@@ -35,6 +35,17 @@ pub struct CadenceCandidate {
     pub evidence: &'static str,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RomanNumeralChord {
+    /// Zero-based movement index.
+    pub movement: usize,
+    pub range: Range<Fraction>,
+    pub roman: String,
+    pub chord_name: String,
+    pub key: String,
+    pub pitch_classes: Vec<u8>,
+}
+
 impl ScoreAnalysis {
     /// Group nearby phrase endings when a majority of locally active written voices close.
     ///
@@ -196,6 +207,119 @@ impl ScoreAnalysis {
     /// Reports unrepresentable key, movement, or harmony timing.
     pub fn tonal_cadences(&self, score: &Score) -> Result<Vec<CadenceCandidate>> {
         self.cadences(score, true)
+    }
+
+    /// Analyze vertical harmonies across movements and assign chord symbols and Roman numerals.
+    ///
+    /// # Errors
+    /// Reports unrepresentable timing.
+    pub fn roman_numerals(&self, score: &Score) -> Result<Vec<RomanNumeralChord>> {
+        let mut results = Vec::new();
+        let mut offset = ZERO;
+        let mut voices = self.voices.iter().peekable();
+        for (movement, (timeline, definition)) in score.timelines().enumerate() {
+            let end = (offset + timeline.total_duration().checked(SPAN)?).checked(SPAN)?;
+            let context = score
+                .context_changes
+                .iter()
+                .chain(definition.into_iter().flat_map(|m| &m.context_changes))
+                .chain(&timeline.context_changes);
+            let mut keys: BTreeMap<_, _> =
+                StaffNotation::from_context(context.map(|change| (change, offset)))?
+                    .keys
+                    .into_iter()
+                    .map(|(at, key)| (at, tonal_key(&key)))
+                    .collect();
+            for part in &timeline.parts {
+                if part
+                    .instrument_transposition()
+                    .is_some_and(|(_, shift)| shift != 0)
+                {
+                    continue;
+                }
+                for change in &part.context_changes {
+                    if let (MetadataKey::KeySignature, MetadataValue::KeySignature(key)) =
+                        (&change.key, &change.value)
+                    {
+                        let at = ((offset + part.offset).checked(SPAN)? + change.time_offset)
+                            .checked(SPAN)?;
+                        keys.entry(at).or_insert_with(|| tonal_key(key));
+                    }
+                }
+            }
+            let mut changes = BTreeMap::<Fraction, Vec<(i32, i32)>>::new();
+            while let Some(voice) = voices.next_if(|voice| voice.address.movement == movement) {
+                for event in voice.events.iter().filter(|event| !event.time.is_empty()) {
+                    for &(_, _, cents) in &event.pitches {
+                        let pitch = cents + voice.sounding_shift * 100;
+                        changes
+                            .entry(event.time.start)
+                            .or_default()
+                            .push((pitch, 1));
+                        changes.entry(event.time.end).or_default().push((pitch, -1));
+                    }
+                }
+            }
+            for &at in keys.keys().filter(|&&at| at < end) {
+                changes.entry(at).or_default();
+            }
+            changes.entry(end).or_default();
+            let mut active = BTreeMap::<i32, i32>::new();
+            let mut prev_slice: Option<(Fraction, u16, i32, TonalKey)> = None;
+            for (at, delta) in changes {
+                if let Some((slice_start, mask, bass, key)) = prev_slice.take() {
+                    if at > slice_start && mask.count_ones() >= 3 {
+                        if let Some((roman, chord_name, pcs)) =
+                            identify_roman_chord(mask, bass, key)
+                        {
+                            let can_merge =
+                                results.last().is_some_and(|last: &RomanNumeralChord| {
+                                    last.movement == movement
+                                        && last.range.end == slice_start
+                                        && last.roman == roman
+                                        && last.key == key.label()
+                                });
+                            if can_merge {
+                                if let Some(last) = results.last_mut() {
+                                    last.range.end = at;
+                                }
+                            } else {
+                                results.push(RomanNumeralChord {
+                                    movement,
+                                    range: slice_start..at,
+                                    roman,
+                                    chord_name,
+                                    key: key.label(),
+                                    pitch_classes: pcs,
+                                });
+                            }
+                        }
+                    }
+                }
+                for (pitch, change) in delta {
+                    let count = active.entry(pitch).or_default();
+                    *count += change;
+                    if *count == 0 {
+                        active.remove(&pitch);
+                    }
+                }
+                if at < end {
+                    let key = keys
+                        .range(..=at)
+                        .next_back()
+                        .and_then(|(_, k)| *k)
+                        .unwrap_or(TonalKey {
+                            tonic: 0,
+                            minor: false,
+                        });
+                    if let Some(h) = harmony(at, &active, Some(key)) {
+                        prev_slice = Some((at, h.sound.0, h.sound.1, key));
+                    }
+                }
+            }
+            offset = end;
+        }
+        Ok(results)
     }
 
     fn cadences(&self, score: &Score, local_keys: bool) -> Result<Vec<CadenceCandidate>> {
@@ -489,4 +613,202 @@ fn inferred_cadence(
     } else {
         None
     }
+}
+
+fn identify_roman_chord(
+    mask: u16,
+    bass_cents: i32,
+    key: TonalKey,
+) -> Option<(String, String, Vec<u8>)> {
+    const NOTE_NAMES: [&str; 12] = [
+        "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B",
+    ];
+    #[derive(Clone, Copy)]
+    struct Template {
+        intervals: &'static [u8],
+        suffix: &'static str,
+        lower: bool,
+        dim_mark: &'static str,
+        is_seventh: bool,
+    }
+    const TEMPLATES: &[Template] = &[
+        Template {
+            intervals: &[0, 4, 7, 11],
+            suffix: "maj7",
+            lower: false,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 4, 7, 10],
+            suffix: "7",
+            lower: false,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 3, 7, 10],
+            suffix: "m7",
+            lower: true,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 3, 6, 10],
+            suffix: "m7b5",
+            lower: true,
+            dim_mark: "ø",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 3, 6, 9],
+            suffix: "dim7",
+            lower: true,
+            dim_mark: "o",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 3, 7, 11],
+            suffix: "mMaj7",
+            lower: true,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 4, 10],
+            suffix: "7",
+            lower: false,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 4, 11],
+            suffix: "maj7",
+            lower: false,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 3, 10],
+            suffix: "m7",
+            lower: true,
+            dim_mark: "",
+            is_seventh: true,
+        },
+        Template {
+            intervals: &[0, 4, 7],
+            suffix: "",
+            lower: false,
+            dim_mark: "",
+            is_seventh: false,
+        },
+        Template {
+            intervals: &[0, 3, 7],
+            suffix: "m",
+            lower: true,
+            dim_mark: "",
+            is_seventh: false,
+        },
+        Template {
+            intervals: &[0, 3, 6],
+            suffix: "dim",
+            lower: true,
+            dim_mark: "o",
+            is_seventh: false,
+        },
+        Template {
+            intervals: &[0, 4, 8],
+            suffix: "aug",
+            lower: false,
+            dim_mark: "+",
+            is_seventh: false,
+        },
+        Template {
+            intervals: &[0, 5, 7],
+            suffix: "sus4",
+            lower: false,
+            dim_mark: "sus4",
+            is_seventh: false,
+        },
+        Template {
+            intervals: &[0, 2, 7],
+            suffix: "sus2",
+            lower: false,
+            dim_mark: "sus2",
+            is_seventh: false,
+        },
+    ];
+
+    let bass_pc = (bass_cents / 100).rem_euclid(12) as u8;
+    let pcs: Vec<u8> = (0..12u8).filter(|&pc| (mask & (1 << pc)) != 0).collect();
+
+    for tpl in TEMPLATES {
+        let mut tpl_base = 0u16;
+        for &iv in tpl.intervals {
+            tpl_base |= 1 << iv;
+        }
+        // Prefer root == bass_pc first, then other rotations
+        let roots: Vec<u8> = std::iter::once(bass_pc)
+            .chain((0..12u8).filter(|&r| r != bass_pc))
+            .collect();
+        for root in roots {
+            let rotated = (0..12u8).fold(0u16, |acc, iv| {
+                if (tpl_base & (1 << iv)) != 0 {
+                    acc | (1 << ((root + iv) % 12))
+                } else {
+                    acc
+                }
+            });
+            if rotated != mask {
+                continue;
+            }
+            let bass_iv = (12 + bass_pc - root) % 12;
+            let figure = if tpl.is_seventh {
+                match bass_iv {
+                    0 => "7",
+                    3 | 4 => "65",
+                    6 | 7 => "43",
+                    _ => "42",
+                }
+            } else {
+                match bass_iv {
+                    0 => "",
+                    2..=5 => "6",
+                    _ => "64",
+                }
+            };
+            let rel_degree = (i32::from(root) - key.tonic).rem_euclid(12) as usize;
+            let major_numerals = [
+                "I", "bII", "II", "bIII", "III", "IV", "#IV", "V", "bVI", "VI", "bVII", "VII",
+            ];
+            let minor_numerals = [
+                "I", "bII", "II", "III", "#III", "IV", "#IV", "V", "VI", "#VI", "VII", "#VII",
+            ];
+            let base_num = if key.minor {
+                minor_numerals[rel_degree]
+            } else {
+                major_numerals[rel_degree]
+            };
+            let numeral = if tpl.lower {
+                base_num.to_ascii_lowercase()
+            } else {
+                base_num.to_string()
+            };
+            let roman = if tpl.suffix == "maj7" {
+                format!("{numeral}maj{figure}")
+            } else {
+                format!("{numeral}{}{figure}", tpl.dim_mark)
+            };
+            let chord_name = if root == bass_pc {
+                format!("{}{}", NOTE_NAMES[root as usize], tpl.suffix)
+            } else {
+                format!(
+                    "{}{}/{}",
+                    NOTE_NAMES[root as usize], tpl.suffix, NOTE_NAMES[bass_pc as usize]
+                )
+            };
+            return Some((roman, chord_name, pcs));
+        }
+    }
+    None
 }

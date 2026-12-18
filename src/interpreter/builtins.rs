@@ -12,17 +12,24 @@ use crate::errors::{AddSpan, ErrorSource, Result, Span};
 use crate::interpreter::arg_extraction::*;
 use crate::{extract_args, extract_two};
 
+mod catalog;
 mod composition;
+mod counterpoint;
+mod functional;
 mod generators;
 mod grid;
 mod harmonize;
 mod materials;
 mod orchestration;
+mod phrases;
 mod ranked_paths;
 mod score_grid;
 mod sequence;
+mod set_theory;
 mod spectral;
+mod stochastic;
 mod study;
+mod tonality;
 mod voicing;
 
 /// Trait defining the interface for builtin functions.
@@ -516,7 +523,7 @@ fn replace_articulations(
                 event.attributes.retain(slur);
                 for value in values {
                     let attribute = match value {
-                        Value::Attribute(attribute) => *attribute,
+                        Value::Attribute(attribute) => attribute.clone(),
                         Value::String(name) => name
                             .parse::<Attribute>()
                             .map_err(|error| error.with_span(span))?,
@@ -675,6 +682,10 @@ fn shuffle_word(state: &mut u64) -> u64 {
     let word = (*state ^ (*state >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
     let word = (word ^ (word >> 27)).wrapping_mul(0x94d049bb133111eb);
     word ^ (word >> 31)
+}
+
+fn next_unit_f64(state: &mut u64) -> f64 {
+    ((shuffle_word(state) >> 11) as f64) / ((1u64 << 53) as f64)
 }
 
 /// Inverts musical objects around a specified axis pitch class.
@@ -946,13 +957,15 @@ pub struct BuiltinRegistry {
     functions: std::collections::HashMap<String, RegisteredBuiltin>,
 }
 
-pub(super) const ALIASES: [(&str, &str); 6] = [
+pub(super) const ALIASES: [(&str, &str); 8] = [
     ("pi", "pitch_interval"),
     ("T", "transpose"),
     ("pci", "pitch_class_interval"),
     ("I", "invert"),
     ("ic", "interval_class"),
     ("ic_vector", "interval_class_vector"),
+    ("extract_durations", "extract_rhythms"),
+    ("chord_analysis", "roman_numerals"),
 ];
 
 #[derive(Clone, Copy)]
@@ -960,6 +973,8 @@ pub struct FunctionHelp {
     pub name: &'static str,
     pub parameters: &'static str,
     pub summary: &'static str,
+    pub category: &'static str,
+    pub example: &'static str,
 }
 
 impl FunctionHelp {
@@ -1000,22 +1015,37 @@ fn builtin_catalog() -> &'static [FunctionHelp] {
     })
 }
 
-/// Search the built-in functions and aliases by name, parameters, or purpose.
+pub fn function_categories() -> &'static [&'static str] {
+    catalog::CATEGORIES
+}
+
+/// Search the built-in functions and aliases by name, parameters, category, or purpose.
 pub fn search_functions(query: &str) -> Vec<FunctionHelp> {
+    search_functions_in_category(query, None)
+}
+
+/// Search the built-in functions and aliases, optionally filtered by catalog category.
+pub fn search_functions_in_category(query: &str, category: Option<&str>) -> Vec<FunctionHelp> {
     let query = query.trim().to_lowercase();
+    let category = category.map(str::trim).filter(|c| !c.is_empty());
     builtin_catalog()
         .iter()
         .copied()
         .filter(|help| {
-            query.is_empty()
-                || help.name.to_lowercase().contains(&query)
-                || help.parameters.to_lowercase().contains(&query)
-                || help.summary.to_lowercase().contains(&query)
+            let category_matches =
+                category.is_none_or(|cat| help.category.eq_ignore_ascii_case(cat));
+            category_matches
+                && (query.is_empty()
+                    || help.name.to_lowercase().contains(&query)
+                    || help.parameters.to_lowercase().contains(&query)
+                    || help.summary.to_lowercase().contains(&query)
+                    || help.category.to_lowercase().contains(&query))
         })
         .collect()
 }
 
 pub use crate::editor::source_completions;
+pub use set_theory::{forte_label_for_pcs, forte_z_mate_for_pcs};
 
 pub(crate) fn function_help(name: &str) -> Option<FunctionHelp> {
     let catalog = builtin_catalog();
@@ -1034,12 +1064,22 @@ pub fn function_completions(
 }
 
 pub(crate) fn print_functions(query: &str) {
-    let matches = search_functions(query);
+    print_functions_with_category(query, None);
+}
+
+pub(crate) fn print_functions_with_category(query: &str, category: Option<&str>) {
+    let matches = search_functions_in_category(query, category);
     if matches.is_empty() {
-        println!("No functions match \"{query}\".");
+        match category {
+            Some(cat) if !query.is_empty() => {
+                println!("No functions match \"{query}\" in category \"{cat}\".")
+            }
+            Some(cat) => println!("No functions in category \"{cat}\"."),
+            None => println!("No functions match \"{query}\"."),
+        }
     }
     for help in matches {
-        println!("{}  {}", help.signature(), help.summary);
+        println!("[{}] {}  {}", help.category, help.signature(), help.summary);
     }
 }
 
@@ -1109,6 +1149,11 @@ impl BuiltinRegistry {
             "Change staccato, accent and tenuto while keeping pitches, rhythm, dynamics and slurs.",
         );
         registry.register(
+            Box::new(WithText),
+            "event_or_phrase, label",
+            "Attach a text expression marking (e.g. \"dolce\", \"espressivo\") to an event or first note of a phrase.",
+        );
+        registry.register(
             Box::new(voicing::VoiceLead),
             "from, target, low, high",
             "Voice a target chord within a register while minimizing total semitone motion.",
@@ -1170,6 +1215,12 @@ impl BuiltinRegistry {
         generators::register(&mut registry);
         composition::register(&mut registry);
         orchestration::register(&mut registry);
+        functional::register(&mut registry);
+        phrases::register(&mut registry);
+        tonality::register(&mut registry);
+        set_theory::register(&mut registry);
+        counterpoint::register(&mut registry);
+        stochastic::register(&mut registry);
 
         registry
     }
@@ -1195,19 +1246,27 @@ impl BuiltinRegistry {
         summary: &'static str,
         function: Implementation,
     ) {
+        let (category, example) = catalog::metadata(name);
         let help = FunctionHelp {
             name,
             parameters,
             summary,
+            category,
+            example,
         };
         self.functions
             .insert(name.to_owned(), RegisteredBuiltin { function, help });
     }
 
     pub(super) fn help(&self, label: &'static str, name: &str) -> Option<FunctionHelp> {
-        self.functions.get(name).map(|entry| FunctionHelp {
-            name: label,
-            ..entry.help
+        self.functions.get(name).map(|entry| {
+            let (category, example) = catalog::metadata(label);
+            FunctionHelp {
+                name: label,
+                category,
+                example,
+                ..entry.help
+            }
         })
     }
 
@@ -1325,5 +1384,58 @@ impl BuiltinFunction for RhythmPhrase {
         Ok(Value::List(
             events.into_iter().map(Value::MusicalEvent).collect(),
         ))
+    }
+}
+
+struct WithText;
+
+impl BuiltinFunction for WithText {
+    fn name(&self) -> &'static str {
+        "with_text"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let invalid = |msg: &str| ErrorSource::Argument(msg.into()).with_span(*span);
+        if !kwargs.is_empty() {
+            return Err(invalid(
+                "with_text takes positional arguments (event_or_phrase, label)",
+            ));
+        }
+        let [target, Value::String(label)] = args else {
+            return Err(invalid("Use with_text(event_or_phrase, label)"));
+        };
+        let label = label.trim();
+        if label.is_empty() {
+            return Err(invalid("with_text label cannot be empty"));
+        }
+        match target {
+            Value::MusicalEvent(event) => {
+                let mut ev = event.clone();
+                ev.add_attribute(Attribute::Text(label.to_string()));
+                mark_transformed(&mut ev.source, *span);
+                Ok(Value::MusicalEvent(ev))
+            }
+            Value::List(items) if !items.is_empty() => {
+                let mut out = items.clone();
+                let mut attached = false;
+                for item in &mut out {
+                    if let Value::MusicalEvent(ev) = item {
+                        if !matches!(ev.content, EventContent::Rest) {
+                            ev.add_attribute(Attribute::Text(label.to_string()));
+                            mark_transformed(&mut ev.source, *span);
+                            attached = true;
+                            break;
+                        }
+                    }
+                }
+                if !attached {
+                    return Err(invalid("with_text phrase has no sounding note or chord"));
+                }
+                Ok(Value::List(out))
+            }
+            _ => Err(invalid(
+                "with_text expects a timed event or nonempty phrase",
+            )),
+        }
     }
 }

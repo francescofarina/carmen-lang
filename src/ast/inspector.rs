@@ -293,6 +293,29 @@ impl AstInspector {
                 self.dump_expression(right);
                 self.indent_level -= 1;
             }
+            Expression::Index { object, index } => {
+                self.indent();
+                self.writeln("Type: Index Operation");
+                self.indent();
+                self.writeln("Object:");
+                self.indent_level += 1;
+                self.dump_expression(object);
+                self.indent_level -= 1;
+                self.indent();
+                self.writeln("Index:");
+                self.indent_level += 1;
+                self.dump_expression(index);
+                self.indent_level -= 1;
+            }
+            Expression::Lambda { params, body } => {
+                self.indent();
+                self.writeln(&format!("Type: Lambda ({})", params.join(", ")));
+                self.indent_level += 1;
+                for stmt in body {
+                    self.dump_statement(stmt);
+                }
+                self.indent_level -= 1;
+            }
             Expression::List { elements, .. } => {
                 self.indent();
                 self.writeln(&format!("Type: List ({} elements)", elements.len()));

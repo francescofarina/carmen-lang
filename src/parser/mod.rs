@@ -217,6 +217,7 @@ impl Parser {
             TokenType::Attribute(_) => TokenCategory::Reserved("attribute"),
             TokenType::Let
             | TokenType::Def
+            | TokenType::Fn
             | TokenType::If
             | TokenType::Else
             | TokenType::For
@@ -245,6 +246,7 @@ impl Parser {
             | TokenType::Identifier(s) => s.clone(),
             TokenType::Let => "let".to_string(),
             TokenType::Def => "def".to_string(),
+            TokenType::Fn => "fn".to_string(),
             TokenType::If => "if".to_string(),
             TokenType::Else => "else".to_string(),
             TokenType::For => "for".to_string(),
@@ -1080,6 +1082,7 @@ impl Parser {
             TokenType::LeftParen => self.grouping_or_tuple(),
             TokenType::LeftBracket => self.list(),
             TokenType::LeftBrace => self.set_or_block(),
+            TokenType::Fn => self.lambda_expression(),
             TokenType::If => self.if_expression(),
             TokenType::For => self.for_expression(),
             TokenType::While => self.while_expression(),
@@ -1092,24 +1095,99 @@ impl Parser {
         }
     }
 
+    fn lambda_expression(&mut self) -> Result<SpannedExpression> {
+        let start = self.current_token().span.start;
+        self.consume(TokenType::Fn, "Expected 'fn'")?;
+        self.consume(TokenType::LeftParen, "Expected '(' after 'fn'")?;
+
+        let mut params = Vec::new();
+        if !self.check(&TokenType::RightParen) {
+            loop {
+                let param = self.expect_identifier("a parameter name")?;
+                params.push(param);
+                self.advance();
+                if !self.match_token(&TokenType::Comma) {
+                    break;
+                }
+                if self.check(&TokenType::RightParen) {
+                    break;
+                }
+            }
+        }
+        self.consume(TokenType::RightParen, "Expected ')' after parameters")?;
+
+        if self.match_token(&TokenType::FatArrow) {
+            let expr = self.expression()?;
+            let end = expr.span.end;
+            let ret_span = expr.span;
+            let body = vec![Spanned {
+                node: Statement::Return { value: Some(expr) },
+                span: ret_span,
+            }];
+            Ok(Spanned {
+                node: Expression::Lambda { params, body },
+                span: Span { start, end },
+            })
+        } else {
+            self.consume(
+                TokenType::LeftBrace,
+                "Expected '=>' or '{' before function body",
+            )?;
+            let mut body = Vec::new();
+            while !self.check(&TokenType::RightBrace) && !self.is_at_end() {
+                self.skip_comments();
+                if self.check(&TokenType::RightBrace) {
+                    break;
+                }
+                let decl = self.declaration()?;
+                self.collect_trailing_comments(&decl.span);
+                body.push(decl);
+            }
+            self.consume(TokenType::RightBrace, "Expected '}' after function body")?;
+            let end = self.previous_token().span.end;
+            Ok(Spanned {
+                node: Expression::Lambda { params, body },
+                span: Span { start, end },
+            })
+        }
+    }
+
     fn call(&mut self) -> Result<SpannedExpression> {
         let mut expr = self.primary()?;
 
-        while self.match_token(&TokenType::LeftParen) {
-            let (args, kwargs) = self.parse_arguments()?;
-            self.consume(TokenType::RightParen, "Expected ')' after arguments")?;
-            let end = self.previous_token().span.end;
-            expr = Spanned {
-                node: Expression::Call {
-                    callee: Box::new(expr.clone()),
-                    args,
-                    kwargs,
-                },
-                span: Span {
-                    start: expr.span.start,
-                    end,
-                },
-            };
+        loop {
+            if self.match_token(&TokenType::LeftParen) {
+                let (args, kwargs) = self.parse_arguments()?;
+                self.consume(TokenType::RightParen, "Expected ')' after arguments")?;
+                let end = self.previous_token().span.end;
+                expr = Spanned {
+                    node: Expression::Call {
+                        callee: Box::new(expr.clone()),
+                        args,
+                        kwargs,
+                    },
+                    span: Span {
+                        start: expr.span.start,
+                        end,
+                    },
+                };
+            } else if self.match_token(&TokenType::LeftBracket) {
+                let index = self.expression()?;
+                self.consume(TokenType::RightBracket, "Expected ']' after index")?;
+                let end = self.previous_token().span.end;
+                expr = Spanned {
+                    node: Expression::Index {
+                        object: Box::new(expr.clone()),
+                        index: Box::new(index),
+                    },
+                    span: Span {
+                        start: expr.span.start,
+                        end,
+                    },
+                };
+            } else {
+                break;
+            }
         }
 
         Ok(expr)
@@ -1210,6 +1288,7 @@ impl Parser {
                 TokenType::NotEqual => BinaryOp::NotEqual,
                 TokenType::And => BinaryOp::And,
                 TokenType::Or => BinaryOp::Or,
+                TokenType::Ampersand => BinaryOp::Intersection,
                 _ => unreachable!(),
             };
 
@@ -1241,9 +1320,13 @@ impl Parser {
         self.parse_binary_left_associative(Self::factor, &[TokenType::Plus, TokenType::Minus])
     }
 
+    fn intersection(&mut self) -> Result<SpannedExpression> {
+        self.parse_binary_left_associative(Self::term, &[TokenType::Ampersand])
+    }
+
     fn comparison(&mut self) -> Result<SpannedExpression> {
         self.parse_binary_left_associative(
-            Self::term,
+            Self::intersection,
             &[
                 TokenType::Greater,
                 TokenType::GreaterEqual,

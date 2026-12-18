@@ -72,6 +72,7 @@ pub(super) fn register(registry: &mut BuiltinRegistry) {
         ),
         (TonalCadences, "score", "Report cadences in declared keys, at key changes and in evidence-supported local keys."),
         (EnsembleBoundaries, "score, tolerance=1/8", "Find coordinated phrase endings across independently timed voices."),
+        (RomanNumerals, "score", "Identify chords and Roman numerals at harmonic changes against the active key."),
         (
             Orchestrate,
             "phrase, registers, densities",
@@ -96,6 +97,7 @@ enum Composition {
     Cadences,
     TonalCadences,
     EnsembleBoundaries,
+    RomanNumerals,
     Orchestrate,
 }
 
@@ -115,6 +117,7 @@ impl BuiltinFunction for Composition {
             Self::Cadences => "cadence_candidates",
             Self::TonalCadences => "tonal_cadences",
             Self::EnsembleBoundaries => "ensemble_boundaries",
+            Self::RomanNumerals => "roman_numerals",
             Self::Orchestrate => "orchestrate",
         }
     }
@@ -320,6 +323,20 @@ impl BuiltinFunction for Composition {
                         time(boundary.range.end),
                         number(boundary.ending),
                         number(boundary.active),
+                    ])
+                })
+                .collect(),
+            Self::RomanNumerals => analysis
+                .roman_numerals(score)?
+                .into_iter()
+                .map(|chord| {
+                    Value::List(vec![
+                        number(chord.movement + 1),
+                        time(chord.range.start),
+                        time(chord.range.end),
+                        Value::String(chord.roman),
+                        Value::String(chord.chord_name),
+                        Value::String(chord.key),
                     ])
                 })
                 .collect(),

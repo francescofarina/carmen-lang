@@ -1,0 +1,35 @@
+// Allen Forte 224 set-class catalog, Z-relations, set intersection, and 12-tone serial transformations.
+
+let webern_row = [0, 11, 3, 4, 8, 7, 9, 5, 6, 1, 2, 10];
+let all_inv = invariance_matrix(webern_row);
+let full_matrix = tone_row_matrix(webern_row);
+
+let z_set_a = {0, 1, 4, 6};
+let z_label = forte_name(z_set_a);
+let z_partner = z_mate(z_set_a);
+
+let hexachord_1 = {c, cs, d, eb, e, g};
+let hexachord_2 = {d, eb, fs, g, a, b};
+let common_pcs = hexachord_1 & hexachord_2;
+
+let prime_pitches = map(row_form(webern_row, "P", 0), fn(step) => edo(c4, step, 12));
+let ri_pitches = map(row_form(webern_row, "RI", 5), fn(step) => edo(c3, step, 12));
+
+let cello_label = forte_name(z_partner);
+
+score "Serial and Set Theory" {
+    @tempo 88;
+    @time_signature 4/4;
+    timeline {
+        part "Violin" {
+            @clef "treble";
+            @rehearsal "P0 and Z-Relation";
+            with_text(1/8 prime_pitches mf, z_label);
+        };
+        part "Cello" {
+            @clef "bass";
+            @rehearsal "RI5";
+            with_text(1/8 ri_pitches mp, cello_label);
+        };
+    };
+};

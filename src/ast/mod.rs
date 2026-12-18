@@ -179,6 +179,8 @@ pub enum BinaryOp {
     And,
     /// Logical OR (`or`)
     Or,
+    /// Set intersection (`&`)
+    Intersection,
 }
 
 /// Unary operators in Carmen expressions.
@@ -217,6 +219,16 @@ pub enum Expression {
         callee: Box<SpannedExpression>,
         args: Vec<SpannedExpression>,
         kwargs: Vec<(String, SpannedExpression)>,
+    },
+    /// Indexing operation (`object[index]`)
+    Index {
+        object: Box<SpannedExpression>,
+        index: Box<SpannedExpression>,
+    },
+    /// Anonymous function (`fn(params) => expr` or `fn(params) { body }`)
+    Lambda {
+        params: Vec<String>,
+        body: Vec<SpannedStatement>,
     },
     /// Pipe operation for function composition (e.g., `data |> process`)
     Pipe {
@@ -607,6 +619,12 @@ impl Display for Expression {
             Expression::Pipe { left, right, .. } => {
                 write!(f, "{left} |> {right}")
             }
+            Expression::Index { object, index } => {
+                write!(f, "{object}[{index}]")
+            }
+            Expression::Lambda { params, .. } => {
+                write!(f, "fn({}) {{ ... }}", params.join(", "))
+            }
             Expression::Block { statements, .. } => {
                 write!(f, "{{ {} statements }}", statements.len())
             }
@@ -638,5 +656,6 @@ fn format_binary_op(op: &BinaryOp) -> &'static str {
         BinaryOp::GreaterEqual => ">=",
         BinaryOp::And => "and",
         BinaryOp::Or => "or",
+        BinaryOp::Intersection => "&",
     }
 }

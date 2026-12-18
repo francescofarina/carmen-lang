@@ -126,9 +126,11 @@ mod literal_tests {
         assert!(Literal::is_attribute("fermata"));
         assert!(Literal::is_attribute("pizzicato"));
         assert!(Literal::is_attribute("arco"));
+        assert!(Literal::is_attribute("marcato"));
+        assert!(Literal::is_attribute("trill"));
 
         assert!(!Literal::is_attribute("legato"));
-        assert!(!Literal::is_attribute("marcato"));
+        assert!(!Literal::is_attribute("martellato"));
         assert!(!Literal::is_attribute("sforzando"));
         assert!(!Literal::is_attribute("loud"));
         assert!(!Literal::is_attribute("fast"));

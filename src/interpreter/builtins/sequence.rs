@@ -156,7 +156,7 @@ fn reverse_event(event: &mut MusicalEvent, span: Span) -> Result<()> {
         *attribute = match attribute {
             Attribute::SlurStart => Attribute::SlurEnd,
             Attribute::SlurEnd => Attribute::SlurStart,
-            _ => *attribute,
+            _ => attribute.clone(),
         };
     }
     mark_transformed(&mut event.source, span);
@@ -172,7 +172,7 @@ fn reverse_event(event: &mut MusicalEvent, span: Span) -> Result<()> {
             event.attributes.retain(|attribute| {
                 if matches!(attribute, Attribute::SlurStart | Attribute::SlurEnd) {
                     if !last.attributes.contains(attribute) {
-                        last.attributes.push(*attribute);
+                        last.attributes.push(attribute.clone());
                     }
                     false
                 } else {

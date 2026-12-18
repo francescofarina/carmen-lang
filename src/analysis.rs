@@ -1072,7 +1072,7 @@ fn collect(
                 collect(inner, start, written)?;
                 if let Some(first) = written.get_mut(index) {
                     first.dynamic = first.dynamic.or(event.dynamic);
-                    first.attributes.extend(&event.attributes);
+                    first.attributes.extend(event.attributes.iter().cloned());
                     normalize_attributes(&mut first.attributes);
                 }
                 continue;
@@ -1106,18 +1106,40 @@ fn collect(
 }
 
 fn normalize_attributes(attributes: &mut Vec<Attribute>) {
-    attributes.sort_by_key(|attribute| match attribute {
-        Attribute::Staccato => 0,
-        Attribute::Accent => 1,
-        Attribute::Tenuto => 2,
-        Attribute::Fermata => 3,
-        Attribute::SlurStart => 4,
-        Attribute::SlurEnd => 5,
-        Attribute::Pizzicato => 6,
-        Attribute::Arco => 7,
-        Attribute::Grace { .. } => 8,
-    });
+    attributes.sort_by(|a, b| attr_order(a).cmp(&attr_order(b)));
     attributes.dedup_by(|a, b| !matches!(a, Attribute::Grace { .. }) && *a == *b);
+}
+
+fn attr_order(attribute: &Attribute) -> (u8, &str) {
+    match attribute {
+        Attribute::Staccato => (0, ""),
+        Attribute::Accent => (1, ""),
+        Attribute::Tenuto => (2, ""),
+        Attribute::Fermata => (3, ""),
+        Attribute::SlurStart => (4, ""),
+        Attribute::SlurEnd => (5, ""),
+        Attribute::Pizzicato => (6, ""),
+        Attribute::Arco => (7, ""),
+        Attribute::Marcato => (8, ""),
+        Attribute::Staccatissimo => (9, ""),
+        Attribute::Portato => (10, ""),
+        Attribute::Trill => (11, ""),
+        Attribute::Mordent => (12, ""),
+        Attribute::Turn => (13, ""),
+        Attribute::Tremolo => (14, ""),
+        Attribute::Harmonic => (15, ""),
+        Attribute::Glissando => (16, ""),
+        Attribute::SnapPizz => (17, ""),
+        Attribute::ColLegno => (18, ""),
+        Attribute::SulPont => (19, ""),
+        Attribute::SulTasto => (20, ""),
+        Attribute::ConSord => (21, ""),
+        Attribute::SenzaSord => (22, ""),
+        Attribute::PedalDown => (23, ""),
+        Attribute::PedalUp => (24, ""),
+        Attribute::Text(label) => (25, label.as_str()),
+        Attribute::Grace { .. } => (26, ""),
+    }
 }
 
 fn by_bar<'a>(

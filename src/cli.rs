@@ -81,6 +81,28 @@ fn run_cli_app() -> Result<(), ErrorSource> {
     }
 
     if let [_, flag, rest @ ..] = args.as_slice() {
+        if flag == "--osc" {
+            let (target, prefix, file) = match rest {
+                [target, file] => (target.as_str(), "/carmen", file.as_str()),
+                [target, opt, prefix, file] if opt == "--osc-prefix" => {
+                    (target.as_str(), prefix.as_str(), file.as_str())
+                }
+                _ => {
+                    return Err(ErrorSource::Cli(
+                        "Usage: --osc <host:port> [--osc-prefix </prefix>] <file.carmen>".into(),
+                    ))
+                }
+            };
+            let score = read_score(file, &controls)?;
+            let performance = crate::performance::Performance::from_score(&score)
+                .map_err(|error| error.source)?;
+            let sender = crate::osc::OscSender::new(target, prefix)
+                .map_err(|e| ErrorSource::Cli(format!("OSC socket error: {e}")))?;
+            sender
+                .stream_performance(&performance)
+                .map_err(|e| ErrorSource::Cli(format!("OSC send error: {e}")))?;
+            return Ok(());
+        }
         if flag == "--graph" {
             let (file, dot) = match rest {
                 [file] => (file, false),
@@ -246,8 +268,33 @@ fn run_cli_app() -> Result<(), ErrorSource> {
             writeln!(output, "carmen {}", env!("CARGO_PKG_VERSION"))
                 .map_err(|error| ErrorSource::Cli(error.to_string()))
         }
-        [_, flag, query @ ..] if flag == "--functions" && query.len() <= 1 => {
-            crate::interpreter::builtins::print_functions(query.first().map_or("", String::as_str));
+        [_, flag, rest @ ..] if flag == "--functions" && rest.len() <= 3 => {
+            let mut query: Option<&str> = None;
+            let mut category: Option<&str> = None;
+            let mut index = 0;
+            while index < rest.len() {
+                if rest[index] == "--category" {
+                    let Some(cat) = rest.get(index + 1) else {
+                        return Err(ErrorSource::Cli(
+                            "Expected a category name after --category".into(),
+                        ));
+                    };
+                    category = Some(cat.as_str());
+                    index += 2;
+                } else if query.is_none() {
+                    query = Some(rest[index].as_str());
+                    index += 1;
+                } else {
+                    return Err(ErrorSource::Cli(format!(
+                        "Unexpected argument after --functions: {}",
+                        rest[index]
+                    )));
+                }
+            }
+            crate::interpreter::builtins::print_functions_with_category(
+                query.unwrap_or(""),
+                category,
+            );
             Ok(())
         }
         [_, flag, name] if flag == "--try" => {
@@ -405,7 +452,7 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "  --functions [query]          Search built-in function signatures and descriptions"
+        "  --functions [query] [--category name]  Search built-in functions and categories"
     )?;
     writeln!(out, "  --parse <file>              Parse file and show AST")?;
     writeln!(
@@ -484,6 +531,10 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
     writeln!(
         out,
         "  midi, mid                   Standard MIDI with named part tracks"
+    )?;
+    writeln!(
+        out,
+        "  midi-mpe, mpe               MPE (MIDI Polyphonic Expression) MIDI"
     )?;
     writeln!(
         out,
@@ -704,6 +755,7 @@ fn export_file(
         "text" => Some(ExportFormat::Text),
         "lilypond" | "ly" => Some(ExportFormat::LilyPond),
         "midi" | "mid" => Some(ExportFormat::Midi),
+        "midi-mpe" | "mpe" => Some(ExportFormat::MidiMpe),
         "musicxml" | "xml" => Some(ExportFormat::MusicXml),
         "wav" => Some(ExportFormat::Wav),
         "cue-sheet" | "rhythm-analysis" | "texture-analysis" => None,
@@ -715,7 +767,10 @@ fn export_file(
     };
 
     if output_file.is_none()
-        && matches!(format, Some(ExportFormat::Midi | ExportFormat::Wav))
+        && matches!(
+            format,
+            Some(ExportFormat::Midi | ExportFormat::MidiMpe | ExportFormat::Wav)
+        )
         && io::stdout().is_terminal()
     {
         return Err(ErrorSource::Cli(format!(

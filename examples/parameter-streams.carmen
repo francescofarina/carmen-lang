@@ -1,0 +1,43 @@
+// Independent parameter extraction, rhythmic transformation, and reassembly.
+
+let motif = [1/8 c4 staccato mp, 1/8 c4 mp, 1/8 e4 accent mf, 1/8 g4 mf, 1/4 ~, 1/4 b4 tenuto f];
+
+let tied_melody = filter_tie(motif);
+let rhythm_cells = extract_rhythms(motif);
+let pitch_cells = extract_pitches(motif);
+let dyn_cells = extract_dynamics(motif);
+let art_cells = extract_articulations(motif);
+
+let reassembled = make_phrase(
+    reverse(rhythm_cells),
+    transpose(pitch_cells, 2),
+    dyn_cells,
+    art_cells
+) |> with_text("espressivo");
+
+let triplet_line = flatten(polyrhythm([[1, 1, 1], [1, 1, 1, 1]], 1/2));
+let counter_melody = make_phrase(
+    triplet_line,
+    [g3, a3, b3, c4, d4, e4, d4],
+    ["mp", "mf"]
+);
+
+let chords = merge_voices([tied_melody, transpose(tied_melody, 4)]);
+
+score "Parameter Streams Study" {
+    @tempo 108;
+    @time_signature 4/4;
+    timeline {
+        part "Clarinet" {
+            @clef "treble";
+            motif;
+            reassembled;
+            subdivide(1/2 [g4, e4], 2) |> with_text("leggiero");
+        };
+        part "Viola" {
+            @clef "alto";
+            counter_melody;
+            chords;
+        };
+    };
+};

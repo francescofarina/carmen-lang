@@ -2347,7 +2347,7 @@ score { timeline { first_part + second_part; }; };
 #[test]
 fn unsupported_attribute_names_are_valid_identifiers_and_staff_and_number_validate() {
     assert_eq!(
-        run("let legato = 1; let marcato = 2; let sforzando = 3; legato + marcato + sforzando;")
+        run("let legato = 1; let martellato = 2; let sforzando = 3; legato + martellato + sforzando;")
             .unwrap(),
         Value::Number(6.0)
     );

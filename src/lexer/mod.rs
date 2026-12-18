@@ -40,6 +40,7 @@ pub enum TokenType {
     // Keywords
     Let,
     Def,
+    Fn,
     If,
     Else,
     For,
@@ -64,6 +65,7 @@ pub enum TokenType {
     Divide,
     Modulo,
     Assign,
+    FatArrow,
     Equal,
     NotEqual,
     Less,
@@ -71,6 +73,7 @@ pub enum TokenType {
     LessEqual,
     GreaterEqual,
     Pipe,
+    Ampersand,
 
     // Delimiters
     LeftParen,
@@ -358,6 +361,7 @@ impl Lexer {
         let token_type = match text.as_str() {
             "let" => TokenType::Let,
             "def" => TokenType::Def,
+            "fn" => TokenType::Fn,
             "if" => TokenType::If,
             "else" => TokenType::Else,
             "for" => TokenType::For,
@@ -431,10 +435,13 @@ impl Lexer {
             '=' => {
                 if self.match_char('=') {
                     Ok(self.make_token(TokenType::Equal, start))
+                } else if self.match_char('>') {
+                    Ok(self.make_token(TokenType::FatArrow, start))
                 } else {
                     Ok(self.make_token(TokenType::Assign, start))
                 }
             }
+            '&' => Ok(self.make_token(TokenType::Ampersand, start)),
             '!' => {
                 if self.match_char('=') {
                     Ok(self.make_token(TokenType::NotEqual, start))

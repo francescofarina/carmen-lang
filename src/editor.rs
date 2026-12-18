@@ -1,9 +1,19 @@
 //! Source assistance shared by Studio and the language server.
 
+mod format;
 mod graph;
+mod studio;
+pub use format::format_source;
+pub(crate) use graph::entry_statements;
 pub use graph::{edit_graph_binding, passage_trial_source, source_graph, source_graph_dot};
+pub use studio::{
+    evaluate_plot_json, export_midi_mpe_json, format_source_json, nudge_source_pitch_json,
+    pitch_class_details_json,
+};
 
-use crate::interpreter::builtins::{function_help, search_functions, FunctionHelp};
+use crate::interpreter::builtins::{
+    function_categories, function_help, search_functions, FunctionHelp,
+};
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind, TokenType};
 use std::ops::Range;
 
@@ -80,6 +90,14 @@ const STUDIES: &[Study] = &[
         title: Some("Overlapping Lines"),
         source: include_str!("../examples/overlapping-lines.carmen"),
     },
+    Study::builtin("tonality_map", "let theme = 1/8 [c4, cs4, eb4, g4, a4, b4];\n[theme, tonality_map(theme, scale(d4, \"dorian\"))];\n"),
+    Study::builtin("harmonic_path", "let motif = 1/8 [c4, d4, e4, g4];\nharmonic_path(motif, [chord(c4, \"major\"), chord(a3, \"min7\"), chord(f3, \"maj7\"), chord(g3, \"dom7\")]);\n"),
+    Study::builtin("counterpoint_species", "let cantus = 1/1 [c4, d4, f4, e4, d4, c4];\n[counterpoint_species(cantus, 2, g4, g5, above=true, scale_name=\"major\"), cantus];\n"),
+    Study::builtin("markov_generate", "let seed_melody = [c4, d4, e4, g4, e4, d4, c4, e4, g4, a4, g4];\nlet notes = markov_generate(seed_melody, 12, seed=7, order=1);\n1/8 notes mp;\n"),
+    Study::builtin("cellular_automaton", "let grid = cellular_automaton(30, [0, 0, 0, 1, 0, 0, 0], 4);\nlet pal = scale(c4, \"pentatonic_major\");\nflatten(map(grid, fn(row) => map(row, fn(cell) => if (cell == 1) { 1/16 e4; } else { 1/16 ~; })));\n"),
+    Study::builtin("vector_to_pitch", "let contour = gen_sine(16, 2, 0, 1);\nlet pitches = vector_to_pitch(contour, c4, e5, scale(c4, \"lydian\"));\nlet dyn_curve = vector_to_dynamic(contour, \"p\", \"f\");\nmake_phrase(repeat(1/16, 16), pitches, dyn_curve);\n"),
+    Study::builtin("make_phrase", "make_phrase([1/8, 1/8, 1/4, 1/8, 3/8], [c4, e4, g4, b4, c5], [\"p\", \"mp\", \"mf\", \"f\", \"mf\"], [\"staccato\", [], \"tenuto\", \"accent\", []]);\n"),
+    Study::builtin("forte_name", "let label = forte_name({c4, e4, fs4, b4});\nwith_text(1/4 [c4, e4, fs4, b4] mf, label);\n"),
 ];
 
 pub fn function_study(name: &str) -> Option<&'static str> {
@@ -93,8 +111,35 @@ pub fn function_study(name: &str) -> Option<&'static str> {
 pub fn function_studies_json() -> String {
     serde_json::Value::Array(STUDIES.iter().map(|study| {
         let help = function_help(study.function).expect("studies refer to registered built-ins");
-        serde_json::json!({"name":study.name, "title":study.title, "signature":help.signature(), "summary":help.summary, "source":study.source})
+        serde_json::json!({"name":study.name, "title":study.title, "signature":help.signature(), "summary":help.summary, "category":help.category, "example":help.example, "source":study.source})
     }).collect()).to_string()
+}
+
+/// Complete categorized catalog of built-in functions and examples for editor clients.
+pub fn function_catalog_json() -> String {
+    let functions: Vec<_> = search_functions("")
+        .into_iter()
+        .map(|help| {
+            let study = STUDIES
+                .iter()
+                .find(|entry| entry.function == help.name)
+                .map(|entry| entry.source);
+            serde_json::json!({
+                "name": help.name,
+                "parameters": help.parameters,
+                "signature": help.signature(),
+                "summary": help.summary,
+                "category": help.category,
+                "example": help.example,
+                "study": study,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "categories": function_categories(),
+        "functions": functions,
+    })
+    .to_string()
 }
 
 /// Append a scratch expression without editing the project or changing its include root.

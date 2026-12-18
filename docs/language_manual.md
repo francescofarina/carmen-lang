@@ -1972,3 +1972,98 @@ carmen --inspect your_script.carmen
 # Inspect the AST and save the output to a file
 carmen --inspect your_script.carmen inspection_output.txt
 ```
+
+## Functional Programming, Lambdas, Indexing, and Set Algebra
+
+Carmen supports first-class lexical closures (`fn(params) => expr` and `fn(params) { ... }`), negative-aware bracket indexing (`expr[index]`), structural equality across lists/tuples/chords, duration arithmetic (`+`, `-`, `*`, `/`), and set intersection (`&`):
+
+```carmen
+let scale_factor = 2;
+let lifted = map([c4, e4, g4], fn(note_item) => transpose(note_item, scale_factor));
+let second_last = lifted[-2];
+let common_pcs = {0, 2, 4, 7} & {4, 7, 11};
+let doubled_dur = 1/4 * 2;
+[lifted, second_last, common_pcs, doubled_dur];
+```
+
+The functional standard library includes `map`, `filter`, `reduce`, `flat_map`, `zip_with`, `any`, `all`, `sort_by`, `reverse`, `rotate`, `slice`, `flatten`, `interleave`, `partition`, `zip`, `unique`, `sort`, `permute`, `permutations`, `combinations`, `repeat`, `take`, `drop`, `enumerate`, math (`abs`, `min`, `max`, `clamp`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan`, `sqrt`, `pow`, `log`, `exp`, `mod_wrap`), and string helpers (`split`, `join`, `contains`, `replace`, `to_string`, `uppercase`, `lowercase`).
+
+## Independent Parameter Streams
+
+Phrases can be decomposed into separate duration, pitch, dynamic, and articulation streams, transformed independently, and reassembled with `make_phrase`:
+
+```carmen
+let line = [1/8 c4 staccato mp, 1/8 c4 mp, 1/8 e4 accent mf, 1/8 g4 mf, 1/4 ~];
+let pitches = extract_pitches(line);
+let rhythms = extract_rhythms(line);
+let dynamics = extract_dynamics(line);
+let arts = extract_articulations(line);
+let poly = flatten(polyrhythm([[1, 1, 1], [1, 1]], 1/2));
+let rebuilt = make_phrase(take(reverse(rhythms), 4), transpose(pitches, 5), dynamics, arts);
+[filter_tie(line), filter_repeat(line), merge_rests(line), poly, rebuilt];
+```
+
+Additional phrase and stream transformations include `split_voices`, `demix_chords`, `merge_voices`, `augment`, `diminish`, `invert_rhythm`, `subdivide`, `metric_shift`, `retrograde_rhythm`, `retrograde_pitches`, and `with_text`.
+
+## Scales, Chords, Tonality, Species Counterpoint, and Roman Numerals
+
+Carmen includes 43 named scales/modes (`list_scales()`), 25 chord qualities (`list_chords()`), inversion and drop voicings (`invert_chord`, `drop_voicing`, `arpeggiate`), range constraint (`ambitus`), tonality and harmonic-path projection (`tonality_map`, `harmonic_path`), Fuxian species counterpoint 1–5 (`counterpoint_species`), 2–6 voice harmony (`harmonize`), and score-wide Roman numeral analysis (`roman_numerals` / `chord_analysis`):
+
+```carmen export
+let dorian = scale(d4, "dorian");
+let chord_seq = [chord(d4, "min7"), chord(g3, "dom7"), chord(c4, "maj7")];
+let mapped = tonality_map(1/8 [c4, cs4, eb4, g4, a4, b4], dorian);
+let cantus = 1/1 [d4, f4, e4, d4];
+let cp = counterpoint_species(cantus, 2, a4, d6, scale_name="dorian");
+let chorale = score "Harmony Preview" {
+    @tempo 104;
+    @time_signature 4/4;
+    timeline {
+        part "Oboe" { @clef "treble"; mapped; };
+        part "Violin" { @clef "treble"; cp; };
+        part "Cantus" { @clef "treble"; cantus; };
+    };
+};
+let romans = roman_numerals(chorale);
+chorale;
+```
+
+## Allen Forte Set Theory and Twelve-Tone Matrices
+
+All 224 Allen Forte set classes, Z-relations, complements, row forms (`P`, `I`, `R`, `RI`), and 12x12 common-tone invariance matrices are built in:
+
+```carmen
+let tetrachord = {0, 1, 4, 6};
+let label = forte_name(tetrachord);
+let from_label = forte_set("4-Z15");
+let partner = z_mate(tetrachord);
+let comp = complement({0, 2, 4, 5, 7, 9, 11});
+let row = [0, 1, 4, 2, 9, 5, 11, 3, 8, 10, 7, 6];
+let ri5 = row_form(row, "RI", 5);
+let inv = invariance_matrix(row);
+[label, from_label, partner, comp, ri5];
+```
+
+## Stochastic Processes, Markov Chains, Cellular Automata, and Vectors
+
+Algorithmic composition tools cover seeded distributions (`gaussian`, `exponential`, `poisson`, `cauchy`, `beta_dist`), bounded walks (`brownian`, `brownian_bridge`), variable-order Markov chains (`markov_learn`, `markov_generate`, `markov_from_transitions`), 1D/2D automata (`cellular_automaton`, `game_of_life`), envelopes/oscillators/noise/chaos (`gen_sine`, `gen_envelope`, `gen_tendency`, `gen_noise`, `logistic_map`, `fibonacci`, `prime_numbers`), and vector-to-music mappers (`vector_scale`, `vector_smooth`, `vector_invert`, `vector_to_pitch`, `vector_to_rhythm`, `vector_to_dynamic`):
+
+```carmen export
+let contour = gen_sine(8, 2, 0, 1);
+let pitches = vector_to_pitch(contour, c4, e5, scale(c4, "lydian"));
+let durations = vector_to_rhythm(contour, [1/16, 1/8, 1/4]);
+let dyns = vector_to_dynamic(contour, low="pp", high="ff");
+let markov_line = markov_generate([c4, e4, g4, e4, c4, d4, e4], 8, seed=7, order=1);
+let ca = cellular_automaton(30, [0, 0, 0, 1, 0, 0, 0], 4);
+score "Algorithmic Preview" {
+    timeline {
+        part "Flute" { make_phrase(durations, pitches, dyns); };
+        part "Clarinet" { 1/8 markov_line mp; };
+    };
+};
+```
+
+## Extended Articulations, Drop-Frame Cues, MPE, OSC, LSP, and MCP
+
+Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, and `with_text`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints), and an 8-tool MCP server (`--mcp`).
+

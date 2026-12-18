@@ -24,15 +24,15 @@
 
 ## Features
 
-- **Expressive Musical Notation:** Define pitches, durations, chords, rests, and dynamics with a clear and concise syntax.
-- **Hierarchical Structure:** Organize your music into sequences, multi-voice parts, staves, timelines, movements, and scores.
-- **Programmatic Control:** Use variables, functions, conditionals (`if/else`), and loops (`for`, `while`) to generate and manipulate musical material.
-- **Powerful Transformations:** Leverage built-in functions for music theory operations like transposition (`T`), inversion (`I`), normal/prime form calculation, and more.
-- **Context Management:** Control tempo, time signatures, key signatures, and clefs at any point in the score.
-- **Extensible and Modular:** Define reusable musical patterns with functions and extend musical parts to build complex compositions from simpler blocks.
-- **Score Export:** Write LilyPond for engraving, MusicXML for editable notation, Type 1 MIDI for playback and DAW exchange, or a plain text summary.
+- **Expressive Musical Notation:** Define pitches, durations, chords, rests, dynamics, and 18 performance articulations with a clear, concise syntax.
+- **Hierarchical Structure:** Organize music into independent parameter streams, sequences, multi-voice parts, staves, timelines, movements, and scores.
+- **Programmatic Control & Functional Library:** Use lexical closures (`fn(...) => expr`), negative-aware indexing, loops, and a 12-category library of 186 built-in functions across parameter streams (`make_phrase`, `extract_*`), math, strings, and list combinators.
+- **Harmony, Counterpoint & Set Theory:** Work with 43 named scales, 25 chord qualities (`tonality_map`, `harmonic_path`), Fuxian species 1–5 counterpoint (`counterpoint_species`), 2–6 voice harmonization, Roman numeral harmonic analysis, and all 224 Allen Forte set classes (`forte_name`, `forte_set`, `z_mate`, `row_form`, `invariance_matrix`).
+- **Stochastic, Chaos & Vector Engine:** Generate seeded distributions (`gaussian`, `exponential`, `poisson`, `cauchy`, `beta_dist`), variable-order Markov chains, Brownian bridges, 1D/2D cellular automata, and wave/noise curves mapped to music.
+- **Context & Picture Sync:** Control tempo, time signatures, key signatures, clefs, and SMPTE cues (`23.976`–`60` and `"29.97df"` drop-frame) at any point in the score.
+- **Score Export, MPE & OSC Streaming:** Write LilyPond, MusicXML, Type 1 MIDI, MPE microtonal MIDI (`--export midi-mpe`), SoundFont WAV renders, cue sheets, or stream real-time OSC 1.0 UDP (`--osc <host:port>`).
 - **Score Import:** Turn MusicXML notation or a MIDI arrangement into editable Carmen. MIDI import offers exact timing or an optional grid. [MIDI import](docs/language_manual.md#importing-midi)
-- **Developer Tools:** Includes tools for tokenizing, parsing, and inspecting the Abstract Syntax Tree (AST) of Carmen code for debugging and analysis.
+- **Developer Tools:** Includes AST inspection, a comment-preserving formatter, CLI catalog search (`--functions [query] [--category name]`), an IDE-grade LSP (`--lsp` with definitions, references, symbols, formatting, code actions, and inlay hints), and an 8-tool MCP server (`--mcp`).
 
 ## Prerequisites
 
@@ -107,9 +107,16 @@ Use the `--export` flag to convert a `.carmen` file into other formats.
 # Export to LilyPond format
 carmen --export lilypond your_score.carmen score.ly
 
-# Export editable notation or named MIDI tracks
+# Export editable notation, Type 1 MIDI, or MPE microtonal MIDI
 carmen --export musicxml your_score.carmen score.musicxml
 carmen --export midi your_score.carmen score.mid
+carmen --export midi-mpe your_score.carmen score-mpe.mid
+
+# Stream playback events in real time over OSC 1.0 UDP
+carmen --osc 127.0.0.1:9000 your_score.carmen
+
+# Search built-in functions across all 12 categories
+carmen --functions --category "Set Theory & Serial"
 
 # Export just the second movement, with its own meter, tempo, and part timing
 carmen --export musicxml --movement 2 your_score.carmen movement-2.musicxml
@@ -127,8 +134,8 @@ Carmen provides flags to inspect the compilation process, which is useful for de
 - `--parse`: Displays the Abstract Syntax Tree (AST).
 - `--inspect`: Provides a more detailed, human-readable view of the AST.
 - `--graph`: Lists the top-level composition bindings and their connections. Use `--graph-edit` to print a revised binding for review. [Composition graph commands](docs/language_manual.md#inspect-a-composition-graph)
-- `--lsp`: Provides completion, hover help, and syntax diagnostics to editors through the [language server](docs/language_manual.md#editor-integration).
-- `--mcp`: Exposes function search and score checks to a compatible local AI client. [MCP setup](docs/language_manual.md#llm-integration)
+- `--lsp`: Provides completion, hover help, go-to-definition, find-references, document symbols, formatting, code actions, inlay hints, and syntax diagnostics to editors through the [language server](docs/language_manual.md#editor-integration).
+- `--mcp`: Exposes 8 tools (catalog search, score checks, comparison, analysis, graph inspection, rendering including MPE, passage trials, and music theory) to a compatible local AI client. [MCP setup](docs/language_manual.md#llm-integration)
 
 Open your project in [VS Code](editors/vscode/README.md) or [Neovim](editors/neovim/README.md) for in-editor highlighting, completion, help and diagnostics.
 
@@ -184,6 +191,8 @@ For the native composition workflow, see the [Studio build README](https://githu
 [Phrases and Cadences](examples/phrases-and-cadences.carmen) demonstrates register and density rules for orchestration alongside automatic phrase and cadence candidates. Studio’s analysis charts let you select and audition each passage. [Language reference](docs/language_manual.md#orchestrating-phrases-and-finding-cadences)
 
 [Overlapping Lines](examples/overlapping-lines.carmen) adds independently timed material, local-key analysis, and coordinated ensemble endings. Compare revisions under **Analysis → Compare Phrase Analysis…**. [Language reference](docs/language_manual.md#independent-layers-and-local-keys)
+
+Explore additional recent studies for [Parameter Streams](examples/parameter-streams.carmen), [Tonality & Counterpoint](examples/tonality-and-counterpoint.carmen), [Stochastic & Markov Study](examples/stochastic-study.carmen), and [Serial & Set Theory](examples/serial-and-sets.carmen).
 
 ### Basic Melody
 ```carmen
