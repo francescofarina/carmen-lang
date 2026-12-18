@@ -94,7 +94,7 @@ example you can save to a file and edit.
 
 ```console
 $ carmen --functions with_rhythm
-with_rhythm(phrase, durations)  Change the rhythm of a phrase while keeping its notes, chords, rests and expression.
+[Phrases & Parameters] with_rhythm(phrase, durations)  Change the rhythm of a phrase while keeping its notes, chords, rests and expression.
 ```
 
 ### Find a workflow
@@ -1986,7 +1986,7 @@ let doubled_dur = 1/4 * 2;
 [lifted, second_last, common_pcs, doubled_dur];
 ```
 
-The functional standard library includes `map`, `filter`, `reduce`, `flat_map`, `zip_with`, `any`, `all`, `sort_by`, `reverse`, `rotate`, `slice`, `flatten`, `interleave`, `partition`, `zip`, `unique`, `sort`, `permute`, `permutations`, `combinations`, `repeat`, `take`, `drop`, `enumerate`, math (`abs`, `min`, `max`, `clamp`, `floor`, `ceil`, `round`, `sin`, `cos`, `tan`, `sqrt`, `pow`, `log`, `exp`, `mod_wrap`), and string helpers (`split`, `join`, `contains`, `replace`, `to_string`, `uppercase`, `lowercase`).
+The functional standard library includes `map()`, `filter()`, `reduce()`, `flat_map()`, `zip_with()`, `any()`, `all()`, `sort_by()`, `reverse()`, `rotate()`, `slice()`, `flatten()`, `interleave()`, `partition()`, `zip()`, `unique()`, `sort()`, `permute()`, `permutations()`, `combinations()`, `repeat()`, `take()`, `drop()`, `enumerate()`, math (`abs()`, `min()`, `max()`, `clamp()`, `floor()`, `ceil()`, `round()`, `sin()`, `cos()`, `tan()`, `sqrt()`, `pow()`, `log()`, `exp()`, `mod_wrap()`), and string helpers (`split()`, `join()`, `contains()`, `replace()`, `to_string()`, `uppercase()`, `lowercase()`).
 
 ## Independent Parameter Streams
 
@@ -2003,11 +2003,11 @@ let rebuilt = make_phrase(take(reverse(rhythms), 4), transpose(pitches, 5), dyna
 [filter_tie(line), filter_repeat(line), merge_rests(line), poly, rebuilt];
 ```
 
-Additional phrase and stream transformations include `split_voices`, `demix_chords`, `merge_voices`, `augment`, `diminish`, `invert_rhythm`, `subdivide`, `metric_shift`, `retrograde_rhythm`, `retrograde_pitches`, and `with_text`.
+Additional phrase and stream transformations include `split_voices()`, `demix_chords()`, `merge_voices()`, `extract_durations()`, `augment()`, `diminish()`, `invert_rhythm()`, `subdivide()`, `metric_shift()`, `retrograde_rhythm()`, `retrograde_pitches()`, and `with_text()`.
 
 ## Scales, Chords, Tonality, Species Counterpoint, and Roman Numerals
 
-Carmen includes 43 named scales/modes (`list_scales()`), 25 chord qualities (`list_chords()`), inversion and drop voicings (`invert_chord`, `drop_voicing`, `arpeggiate`), range constraint (`ambitus`), tonality and harmonic-path projection (`tonality_map`, `harmonic_path`), Fuxian species counterpoint 1–5 (`counterpoint_species`), 2–6 voice harmony (`harmonize`), and score-wide Roman numeral analysis (`roman_numerals` / `chord_analysis`):
+Carmen includes 43 named scales/modes (`list_scales()`), 25 chord qualities (`list_chords()`), pitch-class filtering (`unique_pitches()`), inversion and drop voicings (`invert_chord()`, `drop_voicing()`, `arpeggiate()`), range constraint (`ambitus()`), tonality and harmonic-path projection (`tonality_map()`, `harmonic_path()`), Fuxian species counterpoint 1–5 (`counterpoint_species()`), 2–6 voice harmony (`harmonize()`), and score-wide Roman numeral analysis (`roman_numerals()` / `chord_analysis()`):
 
 ```carmen export
 let dorian = scale(d4, "dorian");
@@ -2046,7 +2046,7 @@ let inv = invariance_matrix(row);
 
 ## Stochastic Processes, Markov Chains, Cellular Automata, and Vectors
 
-Algorithmic composition tools cover seeded distributions (`gaussian`, `exponential`, `poisson`, `cauchy`, `beta_dist`), bounded walks (`brownian`, `brownian_bridge`), variable-order Markov chains (`markov_learn`, `markov_generate`, `markov_from_transitions`), 1D/2D automata (`cellular_automaton`, `game_of_life`), envelopes/oscillators/noise/chaos (`gen_sine`, `gen_envelope`, `gen_tendency`, `gen_noise`, `logistic_map`, `fibonacci`, `prime_numbers`), and vector-to-music mappers (`vector_scale`, `vector_smooth`, `vector_invert`, `vector_to_pitch`, `vector_to_rhythm`, `vector_to_dynamic`):
+Algorithmic composition tools cover seeded distributions (`gaussian()`, `exponential()`, `poisson()`, `cauchy()`, `beta_dist()`), bounded walks (`brownian()`, `brownian_bridge()`), variable-order Markov chains (`markov_learn()`, `markov_generate()`, `markov_from_transitions()`), 1D/2D automata (`cellular_automaton()`, `game_of_life()`), envelopes/oscillators/noise/chaos (`gen_sine()`, `gen_envelope()`, `gen_tendency()`, `gen_noise()`, `logistic_map()`, `fibonacci()`, `prime_numbers()`), and vector-to-music mappers (`vector_scale()`, `vector_smooth()`, `vector_invert()`, `vector_to_pitch()`, `vector_to_rhythm()`, `vector_to_dynamic()`):
 
 ```carmen export
 let contour = gen_sine(8, 2, 0, 1);
