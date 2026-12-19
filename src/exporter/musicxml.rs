@@ -283,6 +283,276 @@ fn spell<'a>(
     pieces(line, cursor, end, event)
 }
 
+fn beam_levels(kind: &str) -> u8 {
+    match kind {
+        "eighth" => 1,
+        "16th" => 2,
+        "32nd" => 3,
+        "64th" => 4,
+        "128th" => 5,
+        "256th" => 6,
+        "512th" => 7,
+        "1024th" => 8,
+        _ => 0,
+    }
+}
+
+fn is_multiple_of(pos: Fraction, unit: Fraction) -> bool {
+    unit.numerator > 0
+        && pos.denominator > 0
+        && unit.denominator > 0
+        && (u64::from(pos.numerator) * u64::from(unit.denominator))
+            % (u64::from(pos.denominator) * u64::from(unit.numerator))
+            == 0
+}
+
+fn is_compound_eighth_meter((beats, beat_type): (u32, u32)) -> bool {
+    beat_type == 8 && (beats == 3 || (beats >= 6 && beats.is_multiple_of(3)))
+}
+
+fn beam_boundaries((beats, beat_type): (u32, u32)) -> Vec<Fraction> {
+    match beat_type {
+        8 => match beats {
+            3 => vec![ZERO, Fraction::new(3, 8)],
+            _ if beats >= 6 && beats.is_multiple_of(3) => (0..=beats)
+                .step_by(3)
+                .map(|b| Fraction::new(b, 8))
+                .collect(),
+            5 => vec![ZERO, Fraction::new(3, 8), Fraction::new(5, 8)],
+            7 => vec![
+                ZERO,
+                Fraction::new(3, 8),
+                Fraction::new(5, 8),
+                Fraction::new(7, 8),
+            ],
+            _ => {
+                let mut bounds: Vec<_> = (0..=beats)
+                    .step_by(2)
+                    .map(|b| Fraction::new(b, 8))
+                    .collect();
+                if !beats.is_multiple_of(2) {
+                    bounds.push(Fraction::new(beats, 8));
+                }
+                bounds
+            }
+        },
+        16 => {
+            if beats == 3 {
+                vec![ZERO, Fraction::new(3, 16)]
+            } else if beats >= 6 && beats.is_multiple_of(3) {
+                (0..=beats)
+                    .step_by(3)
+                    .map(|b| Fraction::new(b, 16))
+                    .collect()
+            } else if beats.is_multiple_of(4) {
+                (0..=beats)
+                    .step_by(4)
+                    .map(|b| Fraction::new(b, 16))
+                    .collect()
+            } else if beats.is_multiple_of(2) {
+                (0..=beats)
+                    .step_by(2)
+                    .map(|b| Fraction::new(b, 16))
+                    .collect()
+            } else {
+                (0..=beats).map(|b| Fraction::new(b, 16)).collect()
+            }
+        }
+        4 => (0..=beats).map(|b| Fraction::new(b, 4)).collect(),
+        2 => (0..=beats.saturating_mul(2))
+            .map(|b| Fraction::new(b, 4))
+            .collect(),
+        _ => (0..=beats).map(|b| Fraction::new(b, beat_type)).collect(),
+    }
+}
+
+fn macro_eighth_spans((beats, beat_type): (u32, u32)) -> Vec<(Fraction, Fraction)> {
+    match (beats, beat_type) {
+        (4, 4) | (2, 2) => vec![
+            (ZERO, Fraction::new(1, 2)),
+            (Fraction::new(1, 2), Fraction::new(1, 1)),
+        ],
+        (2, 4) => vec![(ZERO, Fraction::new(1, 2))],
+        (b, 2) if b >= 3 => (0..b)
+            .map(|i| (Fraction::new(i, 2), Fraction::new(i + 1, 2)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn compute_beams(
+    line: &[Piece<'_>],
+    tuplet_groups: &[Option<usize>],
+    measure: &Measure,
+    meter: (u32, u32),
+    is_pickup: bool,
+) -> Vec<Vec<(u8, &'static str)>> {
+    let mut beams = vec![Vec::new(); line.len()];
+    if line.len() < 2 {
+        return beams;
+    }
+
+    let full_measure_len = Fraction::new(meter.0, meter.1);
+    let bar_len = measure.end - measure.start;
+    let pickup_shift = if is_pickup && bar_len < full_measure_len {
+        full_measure_len - bar_len
+    } else {
+        ZERO
+    };
+
+    let boundaries = beam_boundaries(meter);
+    let max_group = boundaries.len().saturating_sub(2);
+    let mut bar_pos = Vec::with_capacity(line.len());
+    let mut levels = Vec::with_capacity(line.len());
+    let mut beat_group = Vec::with_capacity(line.len());
+
+    for piece in line {
+        let pos = pickup_shift + (piece.at - measure.start);
+        let sounding = piece
+            .event
+            .is_some_and(|event| !matches!(event.content, EventContent::Rest));
+        bar_pos.push(pos);
+        levels.push(if sounding { beam_levels(piece.kind) } else { 0 });
+        let group = boundaries
+            .partition_point(|&boundary| boundary <= pos)
+            .saturating_sub(1)
+            .min(max_group);
+        beat_group.push(group);
+    }
+
+    let mut macro_group = vec![None; line.len()];
+    for (span_idx, (m_start, m_end)) in macro_eighth_spans(meter).into_iter().enumerate() {
+        let qualifies = !line.iter().enumerate().any(|(idx, piece)| {
+            let start = bar_pos[idx];
+            let end = start + piece.duration;
+            start < m_end
+                && end > m_start
+                && levels[idx] > 0
+                && (piece.kind != "eighth" || piece.dots > 0 || piece.tuplet.is_some())
+        });
+        if !qualifies {
+            continue;
+        }
+        let mut idx = 0;
+        while idx < line.len() {
+            let in_span = bar_pos[idx] >= m_start
+                && bar_pos[idx] < m_end
+                && levels[idx] == 1
+                && line[idx].dots == 0
+                && line[idx].tuplet.is_none();
+            if !in_span {
+                idx += 1;
+                continue;
+            }
+            let run_start = idx;
+            while idx + 1 < line.len()
+                && line[idx].at + line[idx].duration == line[idx + 1].at
+                && bar_pos[idx + 1] >= m_start
+                && bar_pos[idx + 1] < m_end
+                && levels[idx + 1] == 1
+                && line[idx + 1].dots == 0
+                && line[idx + 1].tuplet.is_none()
+            {
+                idx += 1;
+            }
+            if idx - run_start + 1 >= 3 {
+                for slot in &mut macro_group[run_start..=idx] {
+                    *slot = Some(span_idx);
+                }
+            }
+            idx += 1;
+        }
+    }
+
+    let connects = |i: usize| -> bool {
+        if levels[i] == 0 || levels[i + 1] == 0 {
+            return false;
+        }
+        if line[i].at + line[i].duration != line[i + 1].at {
+            return false;
+        }
+        if let (Some(a), Some(b)) = (tuplet_groups[i], tuplet_groups[i + 1]) {
+            if a != b {
+                return false;
+            }
+            return true;
+        }
+        if tuplet_groups[i].is_some() || tuplet_groups[i + 1].is_some() {
+            return false;
+        }
+        beat_group[i] == beat_group[i + 1]
+            || (macro_group[i].is_some() && macro_group[i] == macro_group[i + 1])
+    };
+
+    let compound = is_compound_eighth_meter(meter);
+    let eighth_unit = Fraction::new(1, 8);
+    let quarter_unit = Fraction::new(1, 4);
+    let breaks_secondary = |left_idx: usize, right_idx: usize, level: u8| -> bool {
+        if tuplet_groups[left_idx] != tuplet_groups[right_idx] {
+            return true;
+        }
+        if compound || level >= 3 {
+            is_multiple_of(bar_pos[right_idx], eighth_unit)
+        } else {
+            is_multiple_of(bar_pos[right_idx], quarter_unit)
+        }
+    };
+
+    let mut start = 0;
+    while start < line.len() {
+        if levels[start] == 0 {
+            start += 1;
+            continue;
+        }
+        let mut end = start;
+        while end + 1 < line.len() && connects(end) {
+            end += 1;
+        }
+        let run_len = end - start + 1;
+        if run_len >= 2 {
+            for (j, idx) in (start..=end).enumerate() {
+                let primary = if j == 0 {
+                    "begin"
+                } else if j + 1 == run_len {
+                    "end"
+                } else {
+                    "continue"
+                };
+                beams[idx].push((1, primary));
+                for k in 2..=levels[idx] {
+                    let prev_has =
+                        j > 0 && levels[idx - 1] >= k && !breaks_secondary(idx - 1, idx, k);
+                    let next_has = j + 1 < run_len
+                        && levels[idx + 1] >= k
+                        && !breaks_secondary(idx, idx + 1, k);
+                    let kind = match (prev_has, next_has) {
+                        (true, true) => "continue",
+                        (false, true) => "begin",
+                        (true, false) => "end",
+                        (false, false) => {
+                            if j == 0 {
+                                "forward hook"
+                            } else if j + 1 == run_len || line[idx - 1].dots > 0 {
+                                "backward hook"
+                            } else if line[idx + 1].dots > 0
+                                || is_multiple_of(bar_pos[idx], eighth_unit)
+                            {
+                                "forward hook"
+                            } else {
+                                "backward hook"
+                            }
+                        }
+                    };
+                    beams[idx].push((k, kind));
+                }
+            }
+        }
+        start = end + 1;
+    }
+
+    beams
+}
+
 fn write_voice(
     out: &mut String,
     voice: &[MusicalEvent],
@@ -290,6 +560,7 @@ fn write_voice(
     (staff, voice_number): (usize, usize),
     grid: u32,
     marks: Option<&BTreeMap<Fraction, String>>,
+    (meter, is_pickup): ((u32, u32), bool),
 ) -> Result<()> {
     let first =
         voice.partition_point(|event| event.offset + event.duration.fraction <= measure.start);
@@ -309,7 +580,31 @@ fn write_voice(
     if marks.is_some() {
         spell(&mut line, cursor, measure.end, None, marks)?;
     }
-    let mut remaining = 0;
+    let mut brackets = vec![(false, false); line.len()];
+    let mut tuplet_groups = vec![None; line.len()];
+    let mut remaining = 0u32;
+    let mut current_tuplet_group = 0usize;
+    for (index, piece) in line.iter().enumerate() {
+        let piece_end = checked(piece.at + piece.duration)?;
+        if let Some(info) = piece.tuplet {
+            let start = remaining == 0;
+            if start {
+                remaining = info.tuplet_number;
+                current_tuplet_group += 1;
+            }
+            tuplet_groups[index] = Some(current_tuplet_group);
+            remaining -= 1;
+            let stop = remaining == 0
+                || line
+                    .get(index + 1)
+                    .is_none_or(|next| next.tuplet != Some(info) || next.at != piece_end);
+            if stop {
+                remaining = 0;
+            }
+            brackets[index] = (start, stop);
+        }
+    }
+    let beams = compute_beams(&line, &tuplet_groups, measure, meter, is_pickup);
     cursor = measure.start;
     for (index, piece) in line.iter().enumerate() {
         move_cursor(out, "forward", ticks(grid, piece.at - cursor));
@@ -317,22 +612,15 @@ fn write_voice(
             out.push_str(marking);
         }
         cursor = checked(piece.at + piece.duration)?;
-        let mut bracket = (false, false);
-        if let Some(info) = piece.tuplet {
-            bracket.0 = remaining == 0;
-            if bracket.0 {
-                remaining = info.tuplet_number;
-            }
-            remaining -= 1;
-            bracket.1 = remaining == 0
-                || line
-                    .get(index + 1)
-                    .is_none_or(|next| next.tuplet != Some(info) || next.at != cursor);
-            if bracket.1 {
-                remaining = 0;
-            }
-        }
-        write_piece(out, piece, staff, voice_number, grid, bracket)?;
+        write_piece(
+            out,
+            piece,
+            staff,
+            voice_number,
+            grid,
+            brackets[index],
+            &beams[index],
+        )?;
     }
     move_cursor(out, "forward", ticks(grid, measure.end - cursor));
     Ok(())
@@ -364,6 +652,7 @@ fn write_piece(
     voice: usize,
     grid: u32,
     bracket: (bool, bool),
+    beams: &[(u8, &'static str)],
 ) -> Result<()> {
     let marking = piece.event.filter(|event| event.offset == piece.at);
     if let Some(dynamic) = marking.and_then(|event| event.dynamic) {
@@ -491,7 +780,13 @@ fn write_piece(
         if let Some(info) = piece.tuplet {
             write!(out, "<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes><normal-type>{}</normal-type></time-modification>", info.tuplet_number, info.normal_number, piece.kind).unwrap();
         }
-        write!(out, "<staff>{staff}</staff><notations>").unwrap();
+        write!(out, "<staff>{staff}</staff>").unwrap();
+        if index == 0 {
+            for &(level, kind) in beams {
+                write!(out, "<beam number=\"{level}\">{kind}</beam>").unwrap();
+            }
+        }
+        out.push_str("<notations>");
         for (tied, kind) in [(piece.tie_in, "stop"), (piece.tie_out, "start")] {
             if tied {
                 write!(out, "<tied type=\"{kind}\"/>").unwrap();
@@ -790,7 +1085,12 @@ impl MusicXmlExporter {
         out.push_str("</part-list>\n");
         for (index, (_, staves, transposition)) in parts.iter().enumerate() {
             writeln!(out, "<part id=\"P{}\">", index + 1).unwrap();
+            let mut active_meter = (4u32, 4u32);
             for (bar_index, bar) in measures.iter().enumerate() {
+                if let Some(m) = bar.meter {
+                    active_meter = m;
+                }
+                let is_pickup = bar_index == 0 && bar.partial;
                 let implicit = if bar.partial { " implicit=\"yes\"" } else { "" };
                 let bar_number = bar_index + usize::from(pickup.is_none());
                 writeln!(out, "<measure number=\"{bar_number}\"{implicit}>").unwrap();
@@ -849,6 +1149,7 @@ impl MusicXmlExporter {
                             (staff + 1, voice_number),
                             grid,
                             (voice == 0).then_some(&marks),
+                            (active_meter, is_pickup),
                         )?;
                     }
                 }
