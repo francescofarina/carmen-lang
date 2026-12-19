@@ -2561,3 +2561,155 @@ score {
     let imported = import_musicxml(&bach_xml).unwrap();
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
 }
+
+#[test]
+fn musicxml_consolidates_and_splits_rests_by_meter() {
+    let rest_xml = export_musicxml(
+        r#"
+score {
+    @time_signature 4/4;
+    timeline {
+        part "P" {
+            // Bar 1: full-bar eighth rests -> single whole rest
+            1/8 [~, ~, ~, ~, ~, ~, ~, ~];
+            // Bar 2: beat-aligned quarter + half consolidation
+            1/8 [~, ~, ~, ~, c4, d4]; 1/8 [~, ~];
+            // Bar 3: half-bar split at beat 3 ([1/4, 3/4) -> two quarter rests, never a half rest)
+            1/4 c4; 1/8 [~, ~, ~, ~]; 1/4 d4;
+            // Bar 4: offbeat beat-crossing [5/8, 7/8) -> two eighth rests (never crossing beat 4)
+            1/2 c4; 1/8 d4; 1/8 [~, ~]; 1/8 e4;
+        };
+    };
+};
+"#,
+    );
+
+    let bar_types = |bar: &str| -> Vec<String> {
+        let marker = format!("<measure number=\"{bar}\">");
+        let start = rest_xml.find(&marker).unwrap();
+        let end = rest_xml[start..].find("</measure>").unwrap() + start;
+        rest_xml[start..end]
+            .split("<note>")
+            .skip(1)
+            .filter(|note| note.contains("<rest/>"))
+            .map(|note| {
+                let t_start = note.find("<type>").unwrap() + 6;
+                let t_end = note[t_start..].find("</type>").unwrap() + t_start;
+                note[t_start..t_end].to_string()
+            })
+            .collect()
+    };
+
+    assert_eq!(bar_types("1"), vec!["whole"]);
+    assert_eq!(bar_types("2"), vec!["half", "quarter"]);
+    assert_eq!(bar_types("3"), vec!["quarter", "quarter"]);
+    assert_eq!(bar_types("4"), vec!["eighth", "eighth"]);
+
+    let imitation_xml = export_musicxml(include_str!("../../examples/imitation-and-return.carmen"));
+    let m1_start = imitation_xml.find("<measure number=\"1\">").unwrap();
+    let m1_end = imitation_xml[m1_start..].find("</measure>").unwrap() + m1_start;
+    let m1 = &imitation_xml[m1_start..m1_end];
+    assert_eq!(m1.matches("<rest/>").count(), 1);
+    assert!(m1.contains("<type>whole</type>"));
+    assert!(m1.contains("<mp/>"));
+}
+
+#[test]
+fn musicxml_emits_key_and_bar_aware_accidentals() {
+    use carmen_lang::musicxml_import::import_musicxml;
+    let xml = export_musicxml(
+        r#"
+score {
+    @time_signature 4/4;
+    timeline {
+        part "Test" {
+            // Bar 1: grace bb4, fs4 (sharp), fs4 repeat (None), f4 (natural), bb4 (None, already active!), bb5 (flat), f##4 (double-sharp), ebb4 (flat-flat)
+            with_grace(1/4 fs4, 1/16 bb4, slashed = true); 1/8 fs4; 1/8 f4; 1/8 bb4; 1/8 bb5; 1/8 f##4; 1/8 ebb4;
+            // Bar 2: barline resets accidental state (F#4 must re-emit sharp)
+            1/2 fs4; 1/2 fs4;
+            // Bar 3 in G major: F# suppressed by key signature, F4 emits natural, F#4 re-emits sharp in same bar
+            @key_signature "G";
+            1/4 fs4; 1/4 f4; 1/4 fs4; 1/4 c5;
+            // Bar 4 -> 5: tie across barline (F4 held into bar 5 does NOT repeat natural; following untied F4 DOES emit natural)
+            3/4 fs4; 1/2 f4; 1/4 f4; 1/2 ~;
+        };
+    };
+};
+"#,
+    );
+
+    let note_acc = |bar: &str| -> Vec<Option<String>> {
+        let marker = format!("<measure number=\"{bar}\">");
+        let start = xml.find(&marker).unwrap();
+        let end = xml[start..].find("</measure>").unwrap() + start;
+        xml[start..end]
+            .split("<note>")
+            .skip(1)
+            .filter(|note| !note.contains("<rest/>"))
+            .map(|note| {
+                note.find("<accidental>").map(|idx| {
+                    let s = idx + "<accidental>".len();
+                    let e = note[s..].find("</accidental>").unwrap() + s;
+                    note[s..e].to_string()
+                })
+            })
+            .collect()
+    };
+
+    // Bar 1 includes grace bb4 (flat) -> fs4 (sharp) -> fs4 (None) -> f4 (natural) -> bb4 (None) -> bb5 (flat) -> fss4 (double-sharp) -> ebb4 (flat-flat)
+    assert_eq!(
+        note_acc("1"),
+        vec![
+            Some("flat".into()),
+            Some("sharp".into()),
+            None,
+            Some("natural".into()),
+            None,
+            Some("flat".into()),
+            Some("double-sharp".into()),
+            Some("flat-flat".into()),
+        ]
+    );
+    // Bar 2 resets fs4 -> sharp, second fs4 -> None
+    assert_eq!(note_acc("2"), vec![Some("sharp".into()), None]);
+    // Bar 3 (G major): fs4 -> None, f4 -> natural, fs4 -> sharp, c5 -> None
+    assert_eq!(
+        note_acc("3"),
+        vec![None, Some("natural".into()), Some("sharp".into()), None]
+    );
+    // Bar 4: fs4 -> None, f4 -> natural (ties over barline)
+    assert_eq!(note_acc("4"), vec![None, Some("natural".into())]);
+    // Bar 5 (still G major): tied F4 -> None, next untied F4 -> natural
+    assert_eq!(note_acc("5"), vec![None, Some("natural".into())]);
+
+    // Microtonal arrows and quarter-tones
+    let micro_xml = export_musicxml(
+        r#"
+score {
+    @time_signature 4/4;
+    timeline {
+        part "Micro" {
+            1/4 tune(e4, -25); 1/4 tune(e4, -50); 1/4 tune(e4, -75); 1/4 tune(fs5, -14);
+            1/2 tune(bb4, -31); 1/2 tune(d5, 16);
+        };
+    };
+};
+"#,
+    );
+    for expected in [
+        "<accidental>natural-down</accidental>",
+        "<accidental>quarter-flat</accidental>",
+        "<accidental>flat-up</accidental>",
+        "<accidental>sharp-down</accidental>",
+        "<accidental>flat-down</accidental>",
+        "<accidental>natural-up</accidental>",
+    ] {
+        assert!(
+            micro_xml.contains(expected),
+            "missing {expected} in micro_xml"
+        );
+    }
+
+    let imported = import_musicxml(&xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+}
