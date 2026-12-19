@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.4](https://github.com/francescofarina/carmen-lang/compare/v0.15.3...v0.15.4) - 2026-12-19
+
+### Fixed
+
+- emit MusicXML accidentals, aggregate rests, and point tap to carmen-lang ([#87](https://github.com/francescofarina/carmen-lang/pull/87))
+
 ## [0.15.3](https://github.com/francescofarina/carmen-lang/compare/v0.15.2...v0.15.3) - 2026-12-19
 
 ### Fixed
