@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.3](https://github.com/francescofarina/carmen-lang/compare/v0.15.2...v0.15.3) - 2026-12-19
+
+### Fixed
+
+- *(musicxml)* emit meter-aware automatic beams ([#85](https://github.com/francescofarina/carmen-lang/pull/85))
+
 ## [0.15.2](https://github.com/francescofarina/carmen-lang/compare/v0.15.1...v0.15.2) - 2026-12-19
 
 ### Fixed
