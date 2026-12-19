@@ -2368,3 +2368,196 @@ fn project_utf16_line_origin_works_for_single_file_fast_path() {
     assert_eq!(project.utf16_line_origin(2), Some((entry, 18, true)));
     assert_eq!(project.utf16_line_origin(3), None);
 }
+
+fn export_musicxml(source: &str) -> String {
+    let Value::Score(score) = run(source).unwrap() else {
+        panic!("Expected score");
+    };
+    let mut xml = Vec::new();
+    MusicXmlExporter.export(&score, &mut xml).unwrap();
+    String::from_utf8(xml).unwrap()
+}
+
+fn note_beams(xml: &str) -> Vec<Vec<String>> {
+    let mut beams_per_note = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<note") {
+        let after_start = &rest[start..];
+        let end = after_start.find("</note>").expect("unclosed note element");
+        let note_xml = &after_start[..end];
+        let mut note_beams = Vec::new();
+        let mut scan = note_xml;
+        while let Some(b_start) = scan.find("<beam ") {
+            let after_b = &scan[b_start..];
+            let close = after_b.find("</beam>").expect("unclosed beam element");
+            note_beams.push(after_b[..close + "</beam>".len()].to_string());
+            scan = &after_b[close + "</beam>".len()..];
+        }
+        beams_per_note.push(note_beams);
+        rest = &after_start[end + "</note>".len()..];
+    }
+    beams_per_note
+}
+
+#[test]
+fn musicxml_exports_meter_aware_beams_and_round_trips() {
+    use carmen_lang::musicxml_import::import_musicxml;
+
+    // 3/4 groups eighths per quarter beat.
+    let xml_3_4 = export_musicxml(
+        r#"
+score {
+    @time_signature 3/4;
+    timeline {
+        part "Piano" { 1/8 e4; 1/8 d4; 1/8 e4; 1/8 fs4; 1/4 g4; };
+    };
+};
+"#,
+    );
+    assert_eq!(
+        note_beams(&xml_3_4),
+        vec![
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![],
+        ]
+    );
+
+    // 4/4: 4 pure eighths connect across beats 1-2, mixed 16ths break at beat 2, dotted-8th + 16th uses backward hook.
+    let xml_4_4 = export_musicxml(
+        r#"
+score {
+    @time_signature 4/4;
+    timeline {
+        part "Piano" {
+            1/8 c4; 1/8 d4; 1/8 e4; 1/8 f4; 1/2 g4;
+            1/8 c4; 1/8 d4; 1/16 e4; 1/16 f4; 1/8 g4; 1/2 a4;
+            3/16 c4; 1/16 d4; 1/4 e4; 1/2 f4;
+        };
+    };
+};
+"#,
+    );
+    assert_eq!(
+        note_beams(&xml_4_4),
+        vec![
+            // Bar 1: four pure eighths
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">continue</beam>".to_string()],
+            vec!["<beam number=\"1\">continue</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![],
+            // Bar 2: [8 8] + [16 16 8]
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![
+                "<beam number=\"1\">begin</beam>".to_string(),
+                "<beam number=\"2\">begin</beam>".to_string(),
+            ],
+            vec![
+                "<beam number=\"1\">continue</beam>".to_string(),
+                "<beam number=\"2\">end</beam>".to_string(),
+            ],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![],
+            // Bar 3: 3/16 + 1/16
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec![
+                "<beam number=\"1\">end</beam>".to_string(),
+                "<beam number=\"2\">backward hook</beam>".to_string(),
+            ],
+            vec![],
+            vec![],
+        ]
+    );
+
+    // 6/8: eighths beam in 3s; 6 sixteenths share level 1 across 3/8 and pair at level 2.
+    let xml_6_8 = export_musicxml(
+        r#"
+score {
+    @time_signature 6/8;
+    timeline {
+        part "Flute" {
+            1/8 c5; 1/8 d5; 1/8 e5; 1/8 f5; 1/8 g5; 1/8 a5;
+            1/16 c5; 1/16 d5; 1/16 e5; 1/16 f5; 1/16 g5; 1/16 a5; 3/8 b5;
+        };
+    };
+};
+"#,
+    );
+    assert_eq!(
+        note_beams(&xml_6_8),
+        vec![
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">continue</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">continue</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![
+                "<beam number=\"1\">begin</beam>".to_string(),
+                "<beam number=\"2\">begin</beam>".to_string(),
+            ],
+            vec![
+                "<beam number=\"1\">continue</beam>".to_string(),
+                "<beam number=\"2\">end</beam>".to_string(),
+            ],
+            vec![
+                "<beam number=\"1\">continue</beam>".to_string(),
+                "<beam number=\"2\">begin</beam>".to_string(),
+            ],
+            vec![
+                "<beam number=\"1\">continue</beam>".to_string(),
+                "<beam number=\"2\">end</beam>".to_string(),
+            ],
+            vec![
+                "<beam number=\"1\">continue</beam>".to_string(),
+                "<beam number=\"2\">begin</beam>".to_string(),
+            ],
+            vec![
+                "<beam number=\"1\">end</beam>".to_string(),
+                "<beam number=\"2\">end</beam>".to_string(),
+            ],
+            vec![],
+        ]
+    );
+
+    // Rests break beams, and chords emit beams only on the primary note (not <chord/>).
+    let xml_rest_chord = export_musicxml(
+        r#"
+score {
+    @time_signature 4/4;
+    timeline {
+        part "Piano" {
+            1/8 c4; 1/8 ~; 1/8 d4; 1/8 e4; 1/2 f4;
+            1/8 (c4, e4); 1/8 (d4, f4); 3/4 g4;
+        };
+    };
+};
+"#,
+    );
+    assert_eq!(
+        note_beams(&xml_rest_chord),
+        vec![
+            vec![],
+            vec![],
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![],
+            vec!["<beam number=\"1\">begin</beam>".to_string()],
+            vec![], // <chord/> secondary note
+            vec!["<beam number=\"1\">end</beam>".to_string()],
+            vec![], // <chord/> secondary note
+            vec![],
+        ]
+    );
+
+    // Real chorale score emits beams and round-trips through import_musicxml cleanly.
+    let bach_xml = export_musicxml(include_str!("../../examples/bach-bwv-269.carmen"));
+    assert!(bach_xml.contains("<beam number=\"1\">begin</beam>"));
+    assert!(bach_xml.contains("<beam number=\"1\">end</beam>"));
+    let imported = import_musicxml(&bach_xml).unwrap();
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+}
