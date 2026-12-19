@@ -791,6 +791,12 @@ impl BuiltinFunction for FuncBuiltin {
                 }
                 Ok(Value::Number(x.log(*base)))
             }
+            (Self::Log, [Value::Number(x)], [(k, Value::Number(base))]) if k == "base" => {
+                if *x <= 0.0 || *base <= 0.0 || (*base - 1.0).abs() < f64::EPSILON {
+                    return Err(invalid("log needs positive x and base != 1"));
+                }
+                Ok(Value::Number(x.log(*base)))
+            }
             (Self::Exp, [Value::Number(x)], []) => {
                 let res = x.exp();
                 if !res.is_finite() {
@@ -817,6 +823,9 @@ impl BuiltinFunction for FuncBuiltin {
                 Ok(Value::String(join_values(items, sep)))
             }
             (Self::Join, [Value::List(items), Value::String(sep)], []) => {
+                Ok(Value::String(join_values(items, sep)))
+            }
+            (Self::Join, [Value::List(items)], [(k, Value::String(sep))]) if k == "separator" => {
                 Ok(Value::String(join_values(items, sep)))
             }
             (Self::Contains, [Value::List(items), item], []) => {

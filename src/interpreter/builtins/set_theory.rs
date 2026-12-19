@@ -366,14 +366,14 @@ impl BuiltinFunction for SetTheoryBuiltin {
 
 fn row_form(args: &[Value], kwargs: &[(String, Value)], span: Span) -> Result<Value> {
     let invalid = |msg: &str| ErrorSource::Argument(msg.into()).with_span(span);
-    if !kwargs.is_empty() {
-        return Err(invalid(
-            "row_form takes positional arguments (row, form, transposition=0)",
-        ));
-    }
-    let (row, form, trans) = match args {
-        [Value::List(r), Value::String(f)] => (r.as_slice(), f.as_str(), 0),
-        [Value::List(r), Value::String(f), Value::Number(t)] => (
+    let (row, form, trans) = match (args, kwargs) {
+        ([Value::List(r), Value::String(f)], []) => (r.as_slice(), f.as_str(), 0),
+        ([Value::List(r), Value::String(f), Value::Number(t)], []) => (
+            r.as_slice(),
+            f.as_str(),
+            integer(*t, "Transposition", span)?,
+        ),
+        ([Value::List(r), Value::String(f)], [(k, Value::Number(t))]) if k == "transposition" => (
             r.as_slice(),
             f.as_str(),
             integer(*t, "Transposition", span)?,
