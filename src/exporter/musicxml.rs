@@ -283,6 +283,126 @@ fn spell<'a>(
     pieces(line, cursor, end, event)
 }
 
+fn rest_half_bar_split((beats, beat_type): (u32, u32)) -> Option<Fraction> {
+    match (beats, beat_type) {
+        (4, 4) | (2, 2) => Some(Fraction::new(1, 2)),
+        (6, 8) => Some(Fraction::new(3, 8)),
+        (12, 8) => Some(Fraction::new(6, 8)),
+        (6, 4) => Some(Fraction::new(3, 4)),
+        _ => None,
+    }
+}
+
+fn spell_rest_segment<'a>(
+    line: &mut Vec<Piece<'a>>,
+    start: Fraction,
+    end: Fraction,
+    head: &mut Option<&'a MusicalEvent>,
+    measure: &Measure,
+    meter: (u32, u32),
+    is_pickup: bool,
+) -> Result<()> {
+    if start >= end {
+        return Ok(());
+    }
+    if !is_pickup && start == measure.start && end == measure.end {
+        return pieces(line, start, end, head.take());
+    }
+
+    let full_measure_len = Fraction::new(meter.0, meter.1);
+    let bar_len = measure.end - measure.start;
+    let pickup_shift = if is_pickup && bar_len < full_measure_len {
+        full_measure_len - bar_len
+    } else {
+        ZERO
+    };
+    let rel_start = pickup_shift + (start - measure.start);
+    let rel_end = pickup_shift + (end - measure.start);
+
+    if let Some(mid) = rest_half_bar_split(meter) {
+        if rel_start < mid && rel_end > mid {
+            let abs_mid = measure.start + (mid - pickup_shift);
+            spell_rest_segment(line, start, abs_mid, head, measure, meter, is_pickup)?;
+            return spell_rest_segment(line, abs_mid, end, head, measure, meter, is_pickup);
+        }
+        let strong_half = matches!(meter, (4, 4) | (2, 2) | (6, 8) | (12, 8) | (6, 4))
+            && ((rel_start == ZERO && rel_end == mid)
+                || (rel_start == mid && rel_end == full_measure_len));
+        if strong_half {
+            return pieces(line, start, end, head.take());
+        }
+    }
+
+    let boundaries = beam_boundaries(meter);
+    let mut cursor = start;
+    let mut prev_beat = boundaries
+        .iter()
+        .copied()
+        .rfind(|&b| b <= rel_start)
+        .unwrap_or(ZERO);
+
+    let compound = is_compound_eighth_meter(meter);
+    let two_eighths = Fraction::new(1, 4);
+    let one_eighth = Fraction::new(1, 8);
+    let three_eighths = Fraction::new(3, 8);
+
+    let mut emit_beat_local =
+        |seg_start: Fraction, seg_end: Fraction, beat_origin: Fraction| -> Result<()> {
+            if seg_start >= seg_end {
+                return Ok(());
+            }
+            let loc_start = pickup_shift + (seg_start - measure.start) - beat_origin;
+            let loc_end = pickup_shift + (seg_end - measure.start) - beat_origin;
+            if compound
+                && loc_start == one_eighth
+                && loc_end == three_eighths
+                && (seg_end - seg_start) == two_eighths
+            {
+                let mid = seg_start + one_eighth;
+                pieces(line, seg_start, mid, head.take())?;
+                return pieces(line, mid, seg_end, head.take());
+            }
+            pieces(line, seg_start, seg_end, head.take())
+        };
+
+    for &boundary in &boundaries {
+        if boundary > rel_start && boundary < rel_end {
+            let abs_b = measure.start + (boundary - pickup_shift);
+            emit_beat_local(cursor, abs_b, prev_beat)?;
+            cursor = abs_b;
+            prev_beat = boundary;
+        }
+    }
+    emit_beat_local(cursor, end, prev_beat)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spell_rests<'a>(
+    line: &mut Vec<Piece<'a>>,
+    start: Fraction,
+    end: Fraction,
+    mut head: Option<&'a MusicalEvent>,
+    measure: &Measure,
+    marks: Option<&BTreeMap<Fraction, String>>,
+    meter: (u32, u32),
+    is_pickup: bool,
+) -> Result<()> {
+    use std::ops::Bound::Excluded;
+
+    if start >= end {
+        return Ok(());
+    }
+    let mut cursor = start;
+    for (&at, _) in marks
+        .into_iter()
+        .flat_map(|marks| marks.range((Excluded(start), Excluded(end))))
+    {
+        spell_rest_segment(line, cursor, at, &mut head, measure, meter, is_pickup)?;
+        cursor = at;
+    }
+    spell_rest_segment(line, cursor, end, &mut head, measure, meter, is_pickup)
+}
+
 fn beam_levels(kind: &str) -> u8 {
     match kind {
         "eighth" => 1,
@@ -553,6 +673,58 @@ fn compute_beams(
     beams
 }
 
+#[allow(clippy::too_many_arguments)]
+fn flush_rest<'a>(
+    pending: &mut Option<(Fraction, Fraction, Option<&'a MusicalEvent>)>,
+    line: &mut Vec<Piece<'a>>,
+    measure: &Measure,
+    marks: Option<&BTreeMap<Fraction, String>>,
+    meter: (u32, u32),
+    is_pickup: bool,
+) -> Result<()> {
+    if let Some((start, end, head)) = pending.take() {
+        spell_rests(line, start, end, head, measure, marks, meter, is_pickup)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn queue_rest<'a>(
+    pending: &mut Option<(Fraction, Fraction, Option<&'a MusicalEvent>)>,
+    start: Fraction,
+    end: Fraction,
+    event: Option<&'a MusicalEvent>,
+    line: &mut Vec<Piece<'a>>,
+    measure: &Measure,
+    marks: Option<&BTreeMap<Fraction, String>>,
+    meter: (u32, u32),
+    is_pickup: bool,
+) -> Result<()> {
+    if start >= end {
+        return Ok(());
+    }
+    let has_dynamic = event
+        .filter(|ev| ev.offset == start)
+        .and_then(|ev| ev.dynamic)
+        .is_some();
+    if has_dynamic {
+        flush_rest(pending, line, measure, marks, meter, is_pickup)?;
+        *pending = Some((start, end, event));
+        return Ok(());
+    }
+    match pending {
+        Some((_, p_end, _)) if *p_end == start => {
+            *p_end = end;
+        }
+        _ => {
+            flush_rest(pending, line, measure, marks, meter, is_pickup)?;
+            *pending = Some((start, end, None));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn write_voice(
     out: &mut String,
     voice: &[MusicalEvent],
@@ -560,26 +732,79 @@ fn write_voice(
     (staff, voice_number): (usize, usize),
     grid: u32,
     marks: Option<&BTreeMap<Fraction, String>>,
+    keys: &BTreeMap<Fraction, (i16, &str)>,
     (meter, is_pickup): ((u32, u32), bool),
 ) -> Result<()> {
     let first =
         voice.partition_point(|event| event.offset + event.duration.fraction <= measure.start);
     let mut cursor = measure.start;
     let mut line = Vec::new();
+    let mut pending_rest: Option<(Fraction, Fraction, Option<&MusicalEvent>)> = None;
+
     for event in voice[first..]
         .iter()
         .take_while(|event| event.offset < measure.end)
     {
         let start = event.offset.max(measure.start);
         if marks.is_some() {
-            spell(&mut line, cursor, start, None, marks)?;
+            queue_rest(
+                &mut pending_rest,
+                cursor,
+                start,
+                None,
+                &mut line,
+                measure,
+                marks,
+                meter,
+                is_pickup,
+            )?;
         }
         cursor = (event.offset + event.duration.fraction).min(measure.end);
-        spell(&mut line, start, cursor, Some(event), marks)?;
+        if matches!(event.content, EventContent::Rest) && event.attributes.is_empty() {
+            queue_rest(
+                &mut pending_rest,
+                start,
+                cursor,
+                Some(event),
+                &mut line,
+                measure,
+                marks,
+                meter,
+                is_pickup,
+            )?;
+        } else {
+            flush_rest(
+                &mut pending_rest,
+                &mut line,
+                measure,
+                marks,
+                meter,
+                is_pickup,
+            )?;
+            spell(&mut line, start, cursor, Some(event), marks)?;
+        }
     }
     if marks.is_some() {
-        spell(&mut line, cursor, measure.end, None, marks)?;
+        queue_rest(
+            &mut pending_rest,
+            cursor,
+            measure.end,
+            None,
+            &mut line,
+            measure,
+            marks,
+            meter,
+            is_pickup,
+        )?;
     }
+    flush_rest(
+        &mut pending_rest,
+        &mut line,
+        measure,
+        marks,
+        meter,
+        is_pickup,
+    )?;
     let mut brackets = vec![(false, false); line.len()];
     let mut tuplet_groups = vec![None; line.len()];
     let mut remaining = 0u32;
@@ -605,11 +830,24 @@ fn write_voice(
         }
     }
     let beams = compute_beams(&line, &tuplet_groups, measure, meter, is_pickup);
+    let mut active_fifths = keys
+        .range(..=measure.start)
+        .next_back()
+        .map_or(0, |(_, (fifths, _))| *fifths);
+    let mut bar_accidentals = BTreeMap::new();
     cursor = measure.start;
     for (index, piece) in line.iter().enumerate() {
         move_cursor(out, "forward", ticks(grid, piece.at - cursor));
         if let Some(marking) = marks.and_then(|marks| marks.get(&piece.at)) {
             out.push_str(marking);
+        }
+        let next_fifths = keys
+            .range(..=piece.at)
+            .next_back()
+            .map_or(0, |(_, (fifths, _))| *fifths);
+        if next_fifths != active_fifths {
+            active_fifths = next_fifths;
+            bar_accidentals.clear();
         }
         cursor = checked(piece.at + piece.duration)?;
         write_piece(
@@ -620,10 +858,87 @@ fn write_voice(
             grid,
             brackets[index],
             &beams[index],
+            active_fifths,
+            &mut bar_accidentals,
         )?;
     }
     move_cursor(out, "forward", ticks(grid, measure.end - cursor));
     Ok(())
+}
+
+fn key_default_cents(fifths: i16, step: char) -> i16 {
+    let step = step.to_ascii_uppercase();
+    if fifths > 0 {
+        let sharps = ['F', 'C', 'G', 'D', 'A', 'E', 'B'];
+        if sharps
+            .iter()
+            .take((fifths as usize).min(7))
+            .any(|&s| s == step)
+        {
+            100
+        } else {
+            0
+        }
+    } else if fifths < 0 {
+        let flats = ['B', 'E', 'A', 'D', 'G', 'C', 'F'];
+        if flats
+            .iter()
+            .take(((-fifths) as usize).min(7))
+            .any(|&s| s == step)
+        {
+            -100
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+}
+
+fn musicxml_accidental(total_cents: i16) -> Option<&'static str> {
+    match total_cents {
+        -250..=-175 => Some("flat-flat"),
+        -174..=-150 => Some("three-quarters-flat"),
+        -149..=-101 => Some("flat-down"),
+        -100 => Some("flat"),
+        -99..=-51 => Some("flat-up"),
+        -50 => Some("quarter-flat"),
+        -49..=-1 => Some("natural-down"),
+        0 => Some("natural"),
+        1..=49 => Some("natural-up"),
+        50 => Some("quarter-sharp"),
+        51..=99 => Some("sharp-down"),
+        100 => Some("sharp"),
+        101..=149 => Some("sharp-up"),
+        150..=174 => Some("three-quarters-sharp"),
+        175..=250 => Some("double-sharp"),
+        _ => None,
+    }
+}
+
+fn note_accidental(
+    pitch: &crate::core::Pitch,
+    tie_in: bool,
+    active_fifths: i16,
+    bar_accidentals: &mut BTreeMap<(char, i32), i16>,
+) -> Option<&'static str> {
+    if tie_in {
+        return None;
+    }
+    let (step, alter, octave) = pitch.written();
+    let step = step.to_ascii_uppercase();
+    let key = (step, i32::from(octave));
+    let total_cents = i16::from(alter) * 100 + pitch.cents();
+    let expected = bar_accidentals
+        .get(&key)
+        .copied()
+        .unwrap_or_else(|| key_default_cents(active_fifths, step));
+    if total_cents != expected {
+        bar_accidentals.insert(key, total_cents);
+        musicxml_accidental(total_cents)
+    } else {
+        None
+    }
 }
 
 fn write_pitch(out: &mut String, pitch: &crate::core::Pitch, at: Fraction) -> Result<()> {
@@ -645,6 +960,7 @@ fn write_pitch(out: &mut String, pitch: &crate::core::Pitch, at: Fraction) -> Re
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_piece(
     out: &mut String,
     piece: &Piece<'_>,
@@ -653,6 +969,8 @@ fn write_piece(
     grid: u32,
     bracket: (bool, bool),
     beams: &[(u8, &'static str)],
+    active_fifths: i16,
+    bar_accidentals: &mut BTreeMap<(char, i32), i16>,
 ) -> Result<()> {
     let marking = piece.event.filter(|event| event.offset == piece.at);
     if let Some(dynamic) = marking.and_then(|event| event.dynamic) {
@@ -692,6 +1010,11 @@ fn write_piece(
                 .unwrap();
                 for _ in 0..dots {
                     out.push_str("<dot/>");
+                }
+                if let Some(accidental) =
+                    note_accidental(&pitch, false, active_fifths, bar_accidentals)
+                {
+                    write!(out, "<accidental>{accidental}</accidental>").unwrap();
                 }
                 writeln!(out, "<staff>{staff}</staff></note>").unwrap();
             }
@@ -765,15 +1088,10 @@ fn write_piece(
         for _ in 0..piece.dots {
             out.push_str("<dot/>");
         }
-        if let Some(pitch) = pitches.get(index).filter(|pitch| pitch.cents() != 0) {
-            let accidental = match i16::from(pitch.written().1) * 100 + pitch.cents() {
-                -150 => Some("three-quarters-flat"),
-                -50 => Some("quarter-flat"),
-                50 => Some("quarter-sharp"),
-                150 => Some("three-quarters-sharp"),
-                _ => None,
-            };
-            if let Some(accidental) = accidental {
+        if let Some(pitch) = pitches.get(index) {
+            if let Some(accidental) =
+                note_accidental(pitch, piece.tie_in, active_fifths, bar_accidentals)
+            {
                 write!(out, "<accidental>{accidental}</accidental>").unwrap();
             }
         }
@@ -1149,6 +1467,7 @@ impl MusicXmlExporter {
                             (staff + 1, voice_number),
                             grid,
                             (voice == 0).then_some(&marks),
+                            &staff_data.keys,
                             (active_meter, is_pickup),
                         )?;
                     }
