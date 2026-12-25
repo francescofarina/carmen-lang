@@ -28,6 +28,8 @@ with 287 General MIDI presets, or built-in synthesis), **Concert Reverb**
 (wet mix and room size), and **Stereo Stage Width**.
 Under **Notation**, set the default heading font or choose a LilyPond
 executable. Use **Use Automatic** to return to automatic LilyPond detection.
+Choose **Carmen Studio → Check for Updates…** to check for newer preview
+releases on GitHub.
 
 ## Editing and playback
 
@@ -454,7 +456,7 @@ Open **View → Visual Composer…** for a three-column visual builder: click bi
 
 ### Live Coding Console (`⌥⌘L`) and OSC Streaming
 
-Open **View → Live Coding Console…** to control `control` bindings with live sliders, queue barline-quantized edits (`Next Beat`, `Next Bar`, `2 Bars`, `4 Bars`), store and recall four live **Scene Slots (A–D)**, tap or override tempo, toggle looping, and route real-time **OSC 1.0** UDP packets (`/carmen/note`, `/carmen/bar`, `/carmen/tempo`, `/carmen/control/<name>`) alongside Studio Audio or CoreMIDI. Use **Run Selection (`⌥Return`)** with an empty selection to evaluate or audition the statement under the cursor line.
+Open **View → Live Coding Console…** to control `control` bindings with live sliders, queue barline-quantized edits (`Next Beat`, `Next Bar`, `2 Bars`, `4 Bars`), store and recall four persistent **Scene Slots (A–D)** saved in `.carmen-studio.json` beside the score, tap or override tempo, toggle looping, and route real-time **OSC 1.0** UDP packets (`/carmen/note`, `/carmen/bar`, `/carmen/tempo`, `/carmen/control/<name>`) alongside Studio Audio or CoreMIDI. Use **MIDI CC Learn** to bind hardware controllers to `control` sliders (with **Auto-commit** and rig persistence in `.carmen-studio.json`). Set **MIDI Sync** to **Off**, **Send Clock** (24 PPQN + Start/Continue/Stop/SPP), or **Follow DAW** via the virtual **Carmen Studio In** port, and use the one-click **Install Bitwig Script** button to install `Carmen Studio.control.js` for MPE note input and 8 remote-control macro CCs (paired with Bitwig **Settings → Synchronization** for MIDI Clock). Use **Run Selection (`⌥Return`)** with an empty selection to evaluate or audition the statement under the cursor line.
 
 ### Composer Assistant (`⇧⌘A`), Templates (`⇧⌘N`), MPE, and Drop-Frame Sync
 
@@ -462,7 +464,7 @@ Open **View → Live Coding Console…** to control `control` bindings with live
 - **New from Template…** provides 9 ready-to-edit templates (String Quartet, Piano Solo, Counterpoint Study, Stochastic Study, Serial Twelve-Tone, 19-EDO Microtonal, 29.97df Film Cue, Live Coding Controls).
 - **MIDI Input** groups notes struck within 60 ms into `(c4, e4, g4)` chord notation.
 - **Picture Reference** supports `23.976`, `24`, `25`, `29.97`, `29.97df` (`;` drop-frame timecodes), `30`, `50`, and `60` fps.
-- **Export → MIDI (MPE Microtonal)…** exports microtonal pitch-bend channels per note, **Format Score (`⇧⌥F`)** formats source cleanly while preserving comments, and **`⌘P`** prints engraved LilyPond pages when Notation view is active.
+- **Export → MIDI (MPE Microtonal)…** exports microtonal pitch-bend channels per note, **Export → Bitwig / DAWproject…** writes an open `.dawproject` archive (with **Open in Bitwig Studio** launching it directly when Bitwig is installed), **Format Score (`⇧⌥F`)** formats source cleanly while preserving comments, and **`⌘P`** prints engraved LilyPond pages when Notation view is active.
 
 ## Try the canon revision
 

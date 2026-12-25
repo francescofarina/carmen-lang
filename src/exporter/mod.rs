@@ -14,6 +14,8 @@
 //! - **LilyPond**: Exports scores as `.ly` files for professional music typesetting
 //! - **Text**: Exports scores as human-readable text files for debugging and inspection
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod dawproject;
 pub mod lilypond;
 pub mod midi;
 pub mod musicxml;
@@ -78,6 +80,9 @@ pub enum ExportFormat {
     Midi,
     /// MPE (MIDI Polyphonic Expression) Standard MIDI File
     MidiMpe,
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Bitwig Studio / DAWproject archive
+    Dawproject,
     /// Editable MusicXML notation
     MusicXml,
     /// Stereo Float32 audio from the built-in renderer
@@ -152,6 +157,8 @@ impl ExportManager {
             ExportFormat::LilyPond => Box::new(lilypond::LilyPondExporter {}),
             ExportFormat::Midi => Box::new(midi::MidiExporter),
             ExportFormat::MidiMpe => Box::new(midi::MidiMpeExporter),
+            #[cfg(not(target_arch = "wasm32"))]
+            ExportFormat::Dawproject => Box::new(dawproject::DawprojectExporter),
             ExportFormat::MusicXml => Box::new(musicxml::MusicXmlExporter),
             ExportFormat::Wav => Box::new(crate::audio::WavExporter { project }),
         }

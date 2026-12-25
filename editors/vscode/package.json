@@ -2,7 +2,7 @@
   "name": "carmen",
   "displayName": "Carmen",
   "description": "Compose in Carmen with score-aware syntax, completion, hover help and diagnostics.",
-  "version": "0.2.0",
+  "version": "0.15.6",
   "publisher": "francescofarina",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -23,7 +23,16 @@
       { "command": "carmen.audition", "title": "Carmen: Audition Expression in Project" },
       { "command": "carmen.formatDocument", "title": "Carmen: Format Score" },
       { "command": "carmen.showFunctionCatalog", "title": "Carmen: Search Function Catalog" },
-      { "command": "carmen.exportMidiMpe", "title": "Carmen: Export Microtonal MPE MIDI" }
+      { "command": "carmen.exportMidiMpe", "title": "Carmen: Export Microtonal MPE MIDI" },
+      { "command": "carmen.exportDawproject", "title": "Carmen: Export Bitwig / DAWproject" },
+      { "command": "carmen.copyMcpConfig", "title": "Carmen: Copy MCP Server Configuration" }
+    ],
+    "grammars": [
+      {
+        "language": "carmen",
+        "scopeName": "source.carmen",
+        "path": "./syntaxes/carmen.tmLanguage.json"
+      }
     ],
     "languages": [
       {

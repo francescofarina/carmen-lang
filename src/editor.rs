@@ -15,6 +15,8 @@ pub use ide::{
     source_inlay_hints, source_inlay_hints_json, source_signature_help, source_signature_help_json,
     CodeAction, CompletionItem, DefinitionTarget, DetailedCompletions, InlayHint, SignatureHelp,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use studio::export_dawproject_json;
 pub use studio::{
     evaluate_plot_json, export_midi_mpe_json, format_source_json, nudge_source_pitch_json,
     pitch_class_details_json,

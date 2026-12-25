@@ -1256,7 +1256,7 @@ Run `carmen --version` to check which CLI build is active. In Studio, open **Car
 
 Start the language server with `carmen --lsp`. It communicates over standard input and output and provides name completion, built-in hover help, and syntax and include diagnostics. The editor integrations provide syntax highlighting. Open project includes in the same editor session to use their unsaved contents.
 
-Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runtime files](../editors/neovim/README.md). Point your editor at the `carmen` executable if it is outside your `PATH`. Hover over a built-in such as `range` to find its arguments and purpose. The CLI's `--functions` command searches the same catalog.
+Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runtime files](../editors/neovim/README.md). Point your editor at the `carmen` executable if it is outside your `PATH`. Hover over a built-in such as `range` to find its arguments and purpose. The CLI's `--functions` command searches the same catalog. The VS Code extension also bundles a TextMate grammar and commands for **Export Bitwig / DAWproject**, **Export Microtonal MPE MIDI**, and **Copy MCP Server Configuration**.
 
 Run **Carmen: Try Expression in Project** in VS Code or `:CarmenEvaluate` in Neovim with the project entry open. The trial can use bindings defined in open, unsaved includes. It displays the result while leaving the score file available for editing. From a shell, `carmen --eval score.carmen 'my_motif |> transpose(7)'` evaluates against the saved entry and its dependencies.
 
@@ -1613,6 +1613,8 @@ carmen --export <format> <input_file> [output_file]
 | `text` | A readable summary of the evaluated score |
 | `lilypond` or `ly` | Engraving source for print or PDF |
 | `midi` or `mid` | Standard MIDI with named part tracks and the shared clock |
+| `midi-mpe` or `mpe` | Microtonal MPE MIDI with per-note pitch bend |
+| `dawproject` or `bitwig` | Open DAWproject archive for Bitwig Studio with tracks, microtonal pitch, expression, tempo/meter, and markers |
 | `musicxml` or `xml` | Editable MusicXML 4.0 notation for one movement |
 | `wav` | Stereo 44.1 kHz Float32 audio using the score’s audition instruments |
 | `cue-sheet` | CSV with cue starts, rehearsal marks, musical positions and picture timecode |
@@ -1634,6 +1636,9 @@ carmen --export lilypond my_score.carmen my_score.ly
 
 # Export named part tracks and the shared clock
 carmen --export midi my_score.carmen my_score.mid
+
+# Export a Bitwig Studio / DAWproject archive
+carmen --export dawproject my_score.carmen my_score.dawproject
 
 # Export written pitches, voices, staves, and rhythms for a notation editor
 carmen --export musicxml my_score.carmen my_score.musicxml
@@ -2063,7 +2068,7 @@ score "Algorithmic Preview" {
 };
 ```
 
-## Extended Articulations, Drop-Frame Cues, MPE, OSC, LSP, and MCP
+## Extended Articulations, Drop-Frame Cues, MPE, Bitwig, OSC, LSP, and MCP
 
-Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, and `with_text`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints), and an 8-tool MCP server (`--mcp`).
+Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, and `with_text`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), Bitwig Studio / DAWproject export (`--export dawproject` / `bitwig`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints), and an 8-tool MCP server (`--mcp`).
 
