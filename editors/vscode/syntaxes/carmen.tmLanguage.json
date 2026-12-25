@@ -1,0 +1,126 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Carmen",
+  "scopeName": "source.carmen",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#metadata" },
+    { "include": "#keywords" },
+    { "include": "#operators" },
+    { "include": "#durations" },
+    { "include": "#numbers" },
+    { "include": "#dynamics" },
+    { "include": "#pitches" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.carmen",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.carmen",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "name": "constant.character.escape.carmen",
+              "match": "\\\\."
+            }
+          ]
+        }
+      ]
+    },
+    "metadata": {
+      "patterns": [
+        {
+          "name": "entity.name.tag.metadata.carmen",
+          "match": "@[a-zA-Z_][a-zA-Z0-9_]*"
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.carmen",
+          "match": "\\b(let|def|fn|if|else|for|while|in|return|and|or|not|true|false)\\b"
+        },
+        {
+          "name": "keyword.other.structure.carmen",
+          "match": "\\b(score|movement|timeline|part|staff|control)\\b"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.pipe.carmen",
+          "match": "\\|>"
+        },
+        {
+          "name": "keyword.operator.arrow.carmen",
+          "match": "=>"
+        },
+        {
+          "name": "keyword.operator.comparison.carmen",
+          "match": "==|!=|<=|>=|<|>"
+        },
+        {
+          "name": "keyword.operator.assignment.carmen",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.carmen",
+          "match": "[+\\-*/%&~]"
+        }
+      ]
+    },
+    "durations": {
+      "patterns": [
+        {
+          "name": "constant.numeric.duration.carmen",
+          "match": "\\b\\d+/\\d+\\.*"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.carmen",
+          "match": "\\b\\d+(?:\\.\\d+)?\\b"
+        }
+      ]
+    },
+    "dynamics": {
+      "patterns": [
+        {
+          "name": "constant.language.dynamic.carmen",
+          "match": "\\b(pppp|ppp|pp|p|mp|mf|f|ff|fff|ffff)\\b"
+        }
+      ]
+    },
+    "pitches": {
+      "patterns": [
+        {
+          "name": "constant.language.pitch.carmen",
+          "match": "\\b[a-gA-G](?:[#s]+|b+)?[0-9]+\\b|\\b[a-gA-G](?:[#s]+|b+)(?![A-Za-z0-9_#])"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.carmen",
+          "match": "\\b[a-zA-Z_][a-zA-Z0-9_]*(?=\\s*\\()"
+        }
+      ]
+    }
+  }
+}

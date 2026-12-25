@@ -538,6 +538,10 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
+        "  dawproject, bitwig          Bitwig Studio / DAWproject archive"
+    )?;
+    writeln!(
+        out,
         "  musicxml, xml               Editable MusicXML notation"
     )?;
     writeln!(
@@ -756,6 +760,7 @@ fn export_file(
         "lilypond" | "ly" => Some(ExportFormat::LilyPond),
         "midi" | "mid" => Some(ExportFormat::Midi),
         "midi-mpe" | "mpe" => Some(ExportFormat::MidiMpe),
+        "dawproject" | "bitwig" => Some(ExportFormat::Dawproject),
         "musicxml" | "xml" => Some(ExportFormat::MusicXml),
         "wav" => Some(ExportFormat::Wav),
         "cue-sheet" | "rhythm-analysis" | "texture-analysis" => None,
@@ -769,7 +774,12 @@ fn export_file(
     if output_file.is_none()
         && matches!(
             format,
-            Some(ExportFormat::Midi | ExportFormat::MidiMpe | ExportFormat::Wav)
+            Some(
+                ExportFormat::Midi
+                    | ExportFormat::MidiMpe
+                    | ExportFormat::Dawproject
+                    | ExportFormat::Wav
+            )
         )
         && io::stdout().is_terminal()
     {

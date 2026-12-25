@@ -288,6 +288,15 @@ pub fn export_midi_mpe_json(score: &Score) -> String {
     }
 }
 
+/// Export a Score to a Bitwig Studio / DAWproject archive encoded as base64 inside JSON.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn export_dawproject_json(score: &Score) -> String {
+    match crate::exporter::dawproject::DawprojectExporter::export_bytes(score) {
+        Ok(bytes) => json!({"ok": true, "dawprojectBase64": base64_encode(&bytes)}).to_string(),
+        Err(err) => json!({"ok": false, "error": err.to_string()}).to_string(),
+    }
+}
+
 /// Extended pitch-class, Forte set, Z-mate, and Roman numeral details for Studio inspector.
 pub fn pitch_class_details_json(
     performance: &Performance,

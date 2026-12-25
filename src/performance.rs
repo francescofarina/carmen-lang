@@ -224,9 +224,23 @@ impl Performance {
             segments.retain(|segment| !segment.is_empty());
 
             let segment_count = segments.len();
+            let mut expanded_rehearsals: BTreeMap<Fraction, Vec<String>> = BTreeMap::new();
             for (index, segment) in segments.into_iter().enumerate() {
                 let at = performed.length;
                 let end = (at + (segment.end - segment.start)).checked(span())?;
+                let final_segment = index + 1 == segment_count;
+                for (&mark_offset, labels) in &movement.rehearsal_marks {
+                    let global = (movement.range.start + mark_offset).checked(span())?;
+                    if global >= segment.start
+                        && (global < segment.end || (final_segment && global == segment.end))
+                    {
+                        let local = ((at - offset) + (global - segment.start)).checked(span())?;
+                        expanded_rehearsals
+                            .entry(local)
+                            .or_default()
+                            .extend(labels.iter().cloned());
+                    }
+                }
                 copy_settings(&written.tempos, &mut performed.tempos, &segment, at)?;
                 copy_settings(&written.meters, &mut performed.meters, &segment, at)?;
                 for ((source, target), ends) in tracks.iter().zip(&mut expanded).zip(&latest_ends) {
@@ -288,7 +302,6 @@ impl Performance {
                             .midi_events
                             .extend(controls.into_values().map(|event| (at, event)));
                     }
-                    let final_segment = index + 1 == segment_count;
                     for &(time, event) in &source.midi_events[split..] {
                         if time > segment.end || (!final_segment && time == segment.end) {
                             break;
@@ -301,6 +314,7 @@ impl Performance {
                 performed.length = end;
             }
             movement.range = offset..performed.length;
+            movement.rehearsal_marks = expanded_rehearsals;
             performed.tracks.extend(expanded);
         }
         Ok((performed, movements))

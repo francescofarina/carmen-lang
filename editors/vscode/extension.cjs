@@ -159,27 +159,44 @@ async function activate(context) {
     });
   };
 
-  const exportMidiMpe = async () => {
+  const exportScore = async (format, ext, filterName, label) => {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.languageId !== "carmen") return;
     if (editor.document.isUntitled) {
-      vscode.window.showWarningMessage("Save the Carmen file before exporting MIDI (MPE).");
+      vscode.window.showWarningMessage(`Save the Carmen file before exporting ${label}.`);
       return;
     }
     await editor.document.save();
     const inputPath = editor.document.uri.fsPath;
     const defaultUri = vscode.Uri.file(
-      path.join(path.dirname(inputPath), `${path.basename(inputPath, ".carmen")}.mpe.mid`),
+      path.join(path.dirname(inputPath), `${path.basename(inputPath, ".carmen")}${ext}`),
     );
     const target = await vscode.window.showSaveDialog({
       defaultUri,
-      filters: { "MIDI Files": ["mid"] },
+      filters: { [filterName]: [ext.replace(/^\./, "").split(".").pop()] },
     });
     if (!target) return;
-    execFile(carmenExecutable(), [inputPath, "--export", "midi-mpe", target.fsPath], (err) => {
+    execFile(carmenExecutable(), ["--export", format, inputPath, target.fsPath], (err) => {
       if (err) vscode.window.showErrorMessage(err.message);
-      else vscode.window.showInformationMessage(`Exported MPE MIDI to ${target.fsPath}`);
+      else vscode.window.showInformationMessage(`Exported ${label} to ${target.fsPath}`);
     });
+  };
+
+  const exportMidiMpe = () => exportScore("midi-mpe", ".mpe.mid", "MIDI Files", "MIDI (MPE)");
+  const exportDawproject = () =>
+    exportScore("dawproject", ".dawproject", "DAWproject Files", "DAWproject");
+
+  const copyMcpConfig = async () => {
+    const config = {
+      mcpServers: {
+        carmen: {
+          command: carmenExecutable(),
+          args: ["--mcp"],
+        },
+      },
+    };
+    await vscode.env.clipboard.writeText(JSON.stringify(config, null, 2));
+    vscode.window.showInformationMessage("Copied Carmen MCP server configuration to clipboard.");
   };
 
   context.subscriptions.push(
@@ -190,6 +207,8 @@ async function activate(context) {
     vscode.commands.registerCommand("carmen.formatDocument", formatDocument),
     vscode.commands.registerCommand("carmen.showFunctionCatalog", showFunctionCatalog),
     vscode.commands.registerCommand("carmen.exportMidiMpe", exportMidiMpe),
+    vscode.commands.registerCommand("carmen.exportDawproject", exportDawproject),
+    vscode.commands.registerCommand("carmen.copyMcpConfig", copyMcpConfig),
   );
   try {
     await client.start();

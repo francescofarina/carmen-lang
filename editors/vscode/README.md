@@ -13,7 +13,9 @@ Open a saved `.carmen` file to get highlighting, completion, hover help, and syn
    If VS Code cannot find the CLI, set **Carmen › Executable Path** to its
    absolute path in User Settings, then reload the window.
 
-Use the integrated terminal to run `carmen score.carmen` or export a score with `carmen --export musicxml score.carmen score.musicxml`.
+Use the integrated terminal to run `carmen score.carmen` or export a score with `carmen --export musicxml score.carmen score.musicxml` or `carmen --export dawproject score.carmen score.dawproject`.
+
+The extension bundles a TextMate grammar for `.carmen` syntax highlighting alongside LSP semantic tokens, and adds commands for **Carmen: Export Bitwig / DAWproject**, **Carmen: Export Microtonal MPE MIDI**, and **Carmen: Copy MCP Server Configuration** (which copies a ready-to-paste `mcpServers` JSON snippet for `carmen --mcp`).
 
 With the project entry open, choose **Carmen: Try Expression in Project** from the Command Palette. Select an expression to evaluate it directly or leave the selection empty to type one. The output opens in **Carmen Expressions**, using unsaved dependencies open in the same window.
 
