@@ -102,7 +102,7 @@
       "patterns": [
         {
           "name": "constant.language.dynamic.carmen",
-          "match": "\\b(pppp|ppp|pp|p|mp|mf|f|ff|fff|ffff)\\b"
+          "match": "\\b(pppp|ppp|pp|p|mp|mf|f|ff|fff|ffff|sfffz|sffz|sfz|sfp|fp|rfz)\\b"
         }
       ]
     },

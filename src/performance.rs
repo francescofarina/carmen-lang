@@ -45,6 +45,7 @@ pub enum PerformanceArticulation {
     Tremolo,
     Harmonic,
     ConSord,
+    Muted,
 }
 
 impl PerformanceArticulation {
@@ -59,6 +60,7 @@ impl PerformanceArticulation {
             Self::Tremolo => "tremolo",
             Self::Harmonic => "harmonic",
             Self::ConSord => "con_sord",
+            Self::Muted => "muted",
         }
     }
 }
@@ -351,6 +353,58 @@ impl Performance {
                 }
             })?;
             tempos.entry(ZERO).or_insert(120.0);
+            let ramps = crate::core::context::tempo_ramps(timeline, &ctx, duration)?;
+            for (range, target_bpm, _) in ramps {
+                if tempos
+                    .range((
+                        std::ops::Bound::Excluded(range.start),
+                        std::ops::Bound::Excluded(range.end),
+                    ))
+                    .next()
+                    .is_some()
+                {
+                    return Err(invalid(
+                        "A static @tempo change cannot lie inside a @tempo_ramp",
+                    ));
+                }
+                let start_bpm = tempos
+                    .range(..=range.start)
+                    .next_back()
+                    .map_or(120.0, |(_, &bpm)| bpm);
+                let steps = ((range.end - range.start).to_f64() * 16.0)
+                    .round()
+                    .clamp(4.0, 32.0) as u32;
+                let span_len = range.end - range.start;
+                for step in 1..=steps {
+                    let at =
+                        (range.start + span_len * Fraction::new(step, steps)).checked(span())?;
+                    let phase = f64::from(step) / f64::from(steps);
+                    tempos.insert(at, start_bpm + (target_bpm - start_bpm) * phase);
+                }
+            }
+            let fermata_spans = collect_fermata_spans(timeline);
+            for (start, end) in fermata_spans {
+                if start >= end || start >= duration {
+                    continue;
+                }
+                let end = end.min(duration);
+                let bpm_start = tempos
+                    .range(..=start)
+                    .next_back()
+                    .map_or(120.0, |(_, &bpm)| bpm);
+                let bpm_after = tempos
+                    .range(..=end)
+                    .next_back()
+                    .map_or(120.0, |(_, &bpm)| bpm);
+                for (_, bpm) in tempos.range_mut((
+                    std::ops::Bound::Excluded(start),
+                    std::ops::Bound::Excluded(end),
+                )) {
+                    *bpm /= FERMATA_FACTOR;
+                }
+                tempos.insert(start, bpm_start / FERMATA_FACTOR);
+                tempos.insert(end, bpm_after);
+            }
             let mut meters =
                 timeline_settings(timeline, &ctx, "time signatures", |change| {
                     match (&change.key, &change.value) {
@@ -421,7 +475,9 @@ impl Performance {
                     start,
                     &mut VoiceStyle {
                         dynamic: Dynamic::Mp,
+                        return_to: None,
                         pizzicato: false,
+                        pending_ties: BTreeMap::new(),
                     },
                     transposition,
                     Attack::default(),
@@ -445,7 +501,9 @@ impl Performance {
                             start,
                             &mut VoiceStyle {
                                 dynamic: Dynamic::Mp,
+                                return_to: None,
                                 pizzicato: false,
+                                pending_ties: BTreeMap::new(),
                             },
                             transposition,
                             Attack::default(),
@@ -613,13 +671,53 @@ struct Attack {
     portato: bool,
     harmonic: bool,
     con_sord: bool,
+    muted: bool,
     trill: bool,
     tremolo: bool,
 }
 
+const FERMATA_FACTOR: f64 = 1.75;
+
+fn collect_fermata_spans(timeline: &Timeline) -> Vec<(Fraction, Fraction)> {
+    fn walk(events: &[MusicalEvent], base: Fraction, out: &mut Vec<(Fraction, Fraction)>) {
+        for ev in events {
+            let start = base + ev.offset;
+            if ev.attributes.contains(&Attribute::Fermata) && ev.duration.fraction.numerator > 0 {
+                out.push((start, start + ev.duration.fraction));
+            }
+            if let EventContent::Sequence(inner) = &ev.content {
+                walk(inner, start, out);
+            }
+        }
+    }
+    let mut spans = Vec::new();
+    for part in &timeline.parts {
+        walk(&part.events, part.offset, &mut spans);
+        for staff in &part.staves {
+            for voice in &staff.voices {
+                walk(&voice.events, part.offset, &mut spans);
+            }
+        }
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(Fraction, Fraction)> = Vec::new();
+    for (s, e) in spans {
+        if let Some(last) = merged.last_mut() {
+            if s <= last.1 {
+                last.1 = last.1.max(e);
+                continue;
+            }
+        }
+        merged.push((s, e));
+    }
+    merged
+}
+
 struct VoiceStyle {
     dynamic: Dynamic,
+    return_to: Option<Dynamic>,
     pizzicato: bool,
+    pending_ties: BTreeMap<(i32, i32), (Fraction, usize)>,
 }
 
 fn append_notes(
@@ -643,11 +741,14 @@ fn append_notes(
             portato: inherited.portato || event.attributes.contains(&Attribute::Portato),
             harmonic: inherited.harmonic || event.attributes.contains(&Attribute::Harmonic),
             con_sord: inherited.con_sord || event.attributes.contains(&Attribute::ConSord),
+            muted: inherited.muted || event.attributes.contains(&Attribute::Muted),
             trill: inherited.trill || event.attributes.contains(&Attribute::Trill),
             tremolo: inherited.tremolo || event.attributes.contains(&Attribute::Tremolo),
         };
         if let Some(marking) = event.dynamic {
+            let next = marking.trailing(style.dynamic);
             style.dynamic = marking;
+            style.return_to = (next != marking).then_some(next);
         }
         let start = (offset + event.offset).checked(span())?;
         let end = (start + event.duration.fraction).checked(span())?;
@@ -660,6 +761,7 @@ fn append_notes(
                 _ => {}
             }
         }
+        let has_tie = event.attributes.contains(&Attribute::Tie);
         let mut append =
             |pitch: Pitch, start: Fraction, end: Fraction, ornament: bool| -> Result<()> {
                 let midi = pitch.sounding_semitone() + transposition;
@@ -680,12 +782,17 @@ fn append_notes(
                         if attack.harmonic || attack.con_sord {
                             velocity = ((u16::from(velocity) * 3) / 4).max(1) as u8;
                         }
+                        if attack.muted {
+                            velocity = ((u16::from(velocity) * 4) / 5).max(1) as u8;
+                        }
                     }
                     // Keep the full gate if an unusually fine written grid cannot represent its fraction.
                     let gate = if ornament {
                         None
                     } else if attack.staccatissimo {
                         Some(Fraction::new(1, 4))
+                    } else if attack.muted {
+                        Some(Fraction::new(1, 3))
                     } else if attack.staccato {
                         Some(Fraction::new(1, 2))
                     } else if attack.portato {
@@ -702,8 +809,29 @@ fn append_notes(
                     } else {
                         end
                     };
+                    if !ornament {
+                        let key = (midi, pitch.sounding_cents());
+                        if let Some(&(expected, idx)) = style.pending_ties.get(&key) {
+                            if expected == start {
+                                notes[idx].end = notes[idx].end.max(end);
+                                notes[idx].sounding_end = if has_tie {
+                                    notes[idx].sounding_end.max(end)
+                                } else {
+                                    sounding_end
+                                };
+                                if has_tie {
+                                    style.pending_ties.insert(key, (end, idx));
+                                } else {
+                                    style.pending_ties.remove(&key);
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
                     let articulation = if style.pizzicato {
                         PerformanceArticulation::Pizzicato
+                    } else if attack.muted {
+                        PerformanceArticulation::Muted
                     } else if attack.harmonic {
                         PerformanceArticulation::Harmonic
                     } else if attack.tremolo {
@@ -721,18 +849,36 @@ fn append_notes(
                     } else {
                         PerformanceArticulation::Normal
                     };
+                    let expression = if !ornament && style.dynamic.is_fp_drop() {
+                        let drop_at = (start + (sounding_end - start) * Fraction::new(1, 4))
+                            .checked(span())
+                            .unwrap_or(sounding_end);
+                        vec![(start, 1.0), (drop_at, 0.45), (sounding_end, 0.45)]
+                    } else {
+                        Vec::new()
+                    };
+                    let idx = notes.len();
                     notes.push(PerformanceNote {
                         start,
                         end,
-                        sounding_end,
+                        sounding_end: if has_tie && !ornament {
+                            end
+                        } else {
+                            sounding_end
+                        },
                         pitch,
                         midi: midi as u8,
                         velocity,
                         pizzicato: style.pizzicato,
                         articulation,
-                        expression: Vec::new(),
+                        expression,
                         source: event.source.clone(),
                     });
+                    if has_tie && !ornament {
+                        style
+                            .pending_ties
+                            .insert((midi, pitch.sounding_cents()), (end, idx));
+                    }
                 }
                 Ok(())
             };
@@ -807,6 +953,14 @@ fn append_notes(
                 attack,
             )?,
             EventContent::Rest => {}
+        }
+        if !matches!(event.content, EventContent::Sequence(_)) {
+            style
+                .pending_ties
+                .retain(|_, (expected, _)| *expected > start);
+            if let Some(prev) = style.return_to.take() {
+                style.dynamic = prev;
+            }
         }
         inherited = Attack::default();
     }

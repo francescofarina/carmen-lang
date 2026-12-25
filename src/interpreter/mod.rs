@@ -92,6 +92,11 @@ pub enum Value {
     MetadataValue(MetadataValue),
     /// Context change (tempo, key signature, etc.)
     ContextChange(ContextChange),
+    /// A phrase or event wrapped with scoped context changes (e.g. ottava, hairpin).
+    Scoped {
+        changes: Vec<ContextChange>,
+        value: Box<Value>,
+    },
     /// User-defined function with parameters, body, and captured lexical bindings
     Function {
         name: String,
@@ -394,6 +399,7 @@ impl fmt::Display for Value {
             Value::MetadataKey(key) => write!(f, "MetadataKey({key:?})"),
             Value::MetadataValue(value) => write!(f, "MetadataValue({value:?})"),
             Value::ContextChange(change) => write!(f, "ContextChange({change:?})"),
+            Value::Scoped { value, .. } => write!(f, "Scoped({value})"),
             Value::Nil => write!(f, "nil"),
         }
     }
@@ -430,6 +436,7 @@ impl Value {
                 .flat_map(|(timeline, _)| &timeline.parts)
                 .map(Part::total_event_count)
                 .sum(),
+            Self::Scoped { changes, value } => changes.len() + value.clone_work(),
             _ => 0,
         };
         1 + children
@@ -463,6 +470,7 @@ impl Value {
             Value::MetadataKey(_) => "metadata_key",
             Value::MetadataValue(_) => "metadata_value",
             Value::ContextChange(_) => "context_change",
+            Value::Scoped { .. } => "scoped",
             Value::Function { .. } => "function",
             Value::BuiltinFunction(_) => "builtin_function",
             Value::Nil => "nil",
@@ -600,6 +608,7 @@ impl TryFrom<Value> for MetadataKey {
                 "copyright" => Ok(MetadataKey::Copyright),
                 "tempo" => Ok(MetadataKey::Tempo),
                 "time_signature" => Ok(MetadataKey::TimeSignature),
+                "barline" => Ok(MetadataKey::Barline),
                 "pickup" => Ok(MetadataKey::Pickup),
                 "key_signature" => Ok(MetadataKey::KeySignature),
                 "clef" => Ok(MetadataKey::Clef),
@@ -612,6 +621,8 @@ impl TryFrom<Value> for MetadataKey {
                 "midi_program" => Ok(MetadataKey::MidiProgram),
                 "midi_event" => Ok(MetadataKey::MidiEvent),
                 "hairpin" => Ok(MetadataKey::Hairpin),
+                "ottava" => Ok(MetadataKey::Ottava),
+                "tempo_ramp" => Ok(MetadataKey::TempoRamp),
                 "repeat" => Ok(MetadataKey::Repeat),
                 "volta" => Ok(MetadataKey::Volta),
 
@@ -1155,10 +1166,13 @@ impl Interpreter {
                 )
                 .with_span(*span)),
             },
-            MetadataKey::Repeat | MetadataKey::Hairpin | MetadataKey::Volta => {
+            MetadataKey::Repeat
+            | MetadataKey::Hairpin
+            | MetadataKey::Volta
+            | MetadataKey::Ottava => {
                 let invalid = || {
                     ErrorSource::Music(
-        "Use @repeat (start, end, 2–8) or @hairpin (start, end, \"crescendo\" or \"diminuendo\") with increasing whole-note offsets. Use @volta (first ending start, second ending start, second ending end).".into()
+        "Use @repeat (start, end, 2–8), @hairpin (start, end, \"crescendo\" or \"diminuendo\"), or @ottava (start, end, \"8va\"/\"8vb\"/\"15ma\"/\"15mb\") with increasing whole-note offsets. Use @volta (first ending start, second ending start, second ending end).".into()
     ).with_span(*span)
                 };
                 let Value::Tuple(items) = value else {
@@ -1193,6 +1207,16 @@ impl Interpreter {
                     {
                         Ok(MetadataValue::Hairpin(start, end, kind == "crescendo"))
                     }
+                    (MetadataKey::Ottava, Value::String(kind)) => {
+                        let octaves = match kind.as_str() {
+                            "8va" => 1,
+                            "8vb" => -1,
+                            "15ma" => 2,
+                            "15mb" => -2,
+                            _ => return Err(invalid()),
+                        };
+                        Ok(MetadataValue::Ottava(start, end, octaves))
+                    }
                     (MetadataKey::Repeat, Value::Number(plays))
                         if plays.fract() == 0.0 && (2.0..=8.0).contains(plays) =>
                     {
@@ -1200,6 +1224,45 @@ impl Interpreter {
                     }
                     _ => Err(invalid()),
                 }
+            }
+            MetadataKey::TempoRamp => {
+                let invalid = || {
+                    ErrorSource::Music(
+                        "Use @tempo_ramp (start, end, target_bpm) or (start, end, target_bpm, label) with increasing whole-note offsets and a positive target BPM.".into(),
+                    )
+                    .with_span(*span)
+                };
+                let Value::Tuple(items) = value else {
+                    return Err(invalid());
+                };
+                let (start, end, target, label) = match items.as_slice() {
+                    [start, end, target] => (start, end, target, None),
+                    [start, end, target, Value::String(label)] => {
+                        let trimmed = label.trim();
+                        if trimmed.is_empty() {
+                            return Err(invalid());
+                        }
+                        (start, end, target, Some(trimmed.to_string()))
+                    }
+                    _ => return Err(invalid()),
+                };
+                let time = |value: &Value| match value {
+                    Value::Duration(time) => time.fraction.checked(*span),
+                    Value::Number(time)
+                        if time.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(time) =>
+                    {
+                        Ok(Fraction::new(*time as u32, 1))
+                    }
+                    _ => Err(invalid()),
+                };
+                let (start, end) = (time(start)?, time(end)?);
+                let Value::Number(target_bpm) = target else {
+                    return Err(invalid());
+                };
+                if start >= end || !target_bpm.is_finite() || *target_bpm <= 0.0 {
+                    return Err(invalid());
+                }
+                Ok(MetadataValue::TempoRamp(start, end, *target_bpm, label))
             }
             MetadataKey::MidiEvent => {
                 let invalid = || {
@@ -1420,6 +1483,9 @@ impl Interpreter {
                 .with_span(*span)),
             },
             MetadataKey::TimeSignature => match value {
+                Value::String(s) if s.trim().eq_ignore_ascii_case("free") => {
+                    Ok(MetadataValue::FreeMeter)
+                }
                 Value::Tuple(l) if l.len() == 2 => {
                     if let (Value::Number(num), Value::Number(den)) = (&l[0], &l[1]) {
                         if valid_meter(*num, *den) {
@@ -1432,7 +1498,18 @@ impl Interpreter {
                     .with_span(*span))
                 }
                 _ => Err(ErrorSource::Type(
-                    "Expected tuple of (num, den) for time signature".to_string(),
+                    "Expected tuple of (num, den) or \"free\" for time signature".to_string(),
+                )
+                .with_span(*span)),
+            },
+            MetadataKey::Barline => match value {
+                Value::String(kind)
+                    if matches!(kind.as_str(), "|" | "||" | "|." | "dashed" | "dotted") =>
+                {
+                    Ok(MetadataValue::Barline(kind))
+                }
+                _ => Err(ErrorSource::Argument(
+                    "Expected @barline \"|\", \"||\", \"|.\", \"dashed\", or \"dotted\"".into(),
                 )
                 .with_span(*span)),
             },
@@ -1555,7 +1632,7 @@ impl Interpreter {
         let mut time_offset = self.current_time_offset;
         if matches!(
             metadata_key,
-            MetadataKey::Tempo | MetadataKey::TimeSignature
+            MetadataKey::Tempo | MetadataKey::TimeSignature | MetadataKey::Barline
         ) {
             if let Value::Tuple(values) = &mut evaluated_value {
                 if let [_, Value::Duration(position)] = values.as_slice() {
@@ -1575,21 +1652,6 @@ impl Interpreter {
         Ok(Value::ContextChange(change))
     }
 
-    /// Builds a musical voice from a sequence of musical events.
-    ///
-    /// Calculates timing offsets for each event based on their durations.
-    fn build_voice(events: Value, span: Span) -> Result<Voice> {
-        let mut voice = Voice::new();
-        let mut voice_time_offset = Fraction::new(0, 1);
-        visit_sequential_events(events, &mut |mut event| {
-            event.offset = voice_time_offset;
-            voice_time_offset = (voice_time_offset + event.total_duration()).checked(span)?;
-            voice.add_event(event);
-            Ok(())
-        })?;
-        Ok(voice)
-    }
-
     /// Builds a musical staff from tuple elements representing voices.
     ///
     /// Each element in the tuple becomes a separate voice on the staff.
@@ -1599,26 +1661,35 @@ impl Interpreter {
         span: &crate::errors::Span,
     ) -> Result<Staff> {
         let mut staff = Staff::new((num_staves + 1) as u32);
-        staff.voices = Self::build_tuple_voices(elements, span, "part")?;
+        let (voices, changes) = Self::build_tuple_voices_with_context(elements, span, "part")?;
+        staff.voices = voices;
+        staff.context_changes.extend(changes);
         Ok(staff)
     }
 
-    fn build_tuple_voices(
+    fn build_tuple_voices_with_context(
         elements: Vec<Value>,
         span: &crate::errors::Span,
         container: &str,
-    ) -> Result<Vec<Voice>> {
+    ) -> Result<(Vec<Voice>, Vec<ContextChange>)> {
         let mut voices = Vec::with_capacity(elements.len());
+        let mut changes = Vec::new();
         for voice_val in elements {
-            if !matches!(voice_val, Value::List(_) | Value::MusicalEvent(_)) {
+            if !matches!(
+                voice_val,
+                Value::List(_) | Value::MusicalEvent(_) | Value::Scoped { .. }
+            ) {
                 return Err(ErrorSource::Runtime(format!(
                     "Tuples in a {container} must contain lists or musical events."
                 ))
                 .with_span(*span));
             }
-            voices.push(Self::build_voice(voice_val, *span)?);
+            let (voice, voice_changes) =
+                collect_voice_with_context(voice_val, Fraction::new(0, 1), *span)?;
+            voices.push(voice);
+            changes.extend(voice_changes);
         }
-        Ok(voices)
+        Ok((voices, changes))
     }
 
     fn append_part_event(
@@ -1639,13 +1710,17 @@ impl Interpreter {
         value: Value,
         span: &crate::errors::Span,
     ) -> Result<()> {
-        let voices = match value {
-            events @ (Value::MusicalEvent(_) | Value::List(_)) => {
-                vec![Self::build_voice(events, *span)?]
+        let (voices, changes) = match value {
+            events @ (Value::MusicalEvent(_) | Value::List(_) | Value::Scoped { .. }) => {
+                let (voice, changes) =
+                    collect_voice_with_context(events, Fraction::new(0, 1), *span)?;
+                (vec![voice], changes)
             }
-            Value::Tuple(elements) => Self::build_tuple_voices(elements, span, "staff")?,
+            Value::Tuple(elements) => {
+                Self::build_tuple_voices_with_context(elements, span, "staff")?
+            }
             Value::ContextChange(change) => {
-                if change.key != MetadataKey::Hairpin {
+                if !matches!(change.key, MetadataKey::Hairpin | MetadataKey::Ottava) {
                     check_print_scope(&change, *span)?;
                 }
                 if matches!(change.key, MetadataKey::Repeat | MetadataKey::Volta) {
@@ -1662,6 +1737,9 @@ impl Interpreter {
         };
 
         let start = self.current_time_offset;
+        for change in changes {
+            staff.add_context_change(shift_context_change(change, start, *span)?);
+        }
         // All voices in a statement start together. The longest voice sets the next onset.
         staff
             .voices
@@ -2174,10 +2252,16 @@ impl Interpreter {
                             }
                             part.add_context_change(change);
                         }
-                        events @ Value::List(_) => {
-                            visit_sequential_events(events, &mut |event| {
-                                this.append_part_event(&mut part, event, span)
-                            })?;
+                        events @ (Value::List(_) | Value::Scoped { .. }) => {
+                            let start = this.current_time_offset;
+                            let (voice, changes) =
+                                collect_voice_with_context(events, Fraction::new(0, 1), span)?;
+                            for change in changes {
+                                part.add_context_change(shift_context_change(change, start, span)?);
+                            }
+                            for event in voice.events {
+                                this.append_part_event(&mut part, event, span)?;
+                            }
                         }
                         Value::Tuple(elements) => {
                             part.add_staff(Self::build_staff_from_tuple(
@@ -2796,6 +2880,9 @@ fn check_part_scope(change: &ContextChange, span: Span) -> Result<()> {
     if change.key == MetadataKey::Hairpin {
         return Err(ErrorSource::Music("Set @hairpin in a part or staff.".into()).with_span(span));
     }
+    if change.key == MetadataKey::Ottava {
+        return Err(ErrorSource::Music("Set @ottava in a part or staff.".into()).with_span(span));
+    }
     if matches!(change.key, MetadataKey::MidiEvent | MetadataKey::Synth) {
         return Err(ErrorSource::Music(format!(
             "Set @{} at the start of a player part",
@@ -2806,17 +2893,89 @@ fn check_part_scope(change: &ContextChange, span: Span) -> Result<()> {
     Ok(())
 }
 
-fn visit_sequential_events(
-    value: Value,
-    visit: &mut impl FnMut(MusicalEvent) -> Result<()>,
-) -> Result<()> {
+pub(crate) fn value_duration(value: &Value, span: Span) -> Result<Fraction> {
     match value {
-        Value::MusicalEvent(event) => visit(event),
-        Value::List(items) => items
-            .into_iter()
-            .try_for_each(|item| visit_sequential_events(item, visit)),
-        _ => Ok(()),
+        Value::MusicalEvent(event) => event.total_duration().checked(span),
+        Value::List(items) => items.iter().try_fold(Fraction::new(0, 1), |sum, item| {
+            (sum + value_duration(item, span)?).checked(span)
+        }),
+        Value::Scoped { value, .. } => value_duration(value, span),
+        Value::Tuple(items) => {
+            let mut max = Fraction::new(0, 1);
+            for item in items {
+                max = max.max(value_duration(item, span)?);
+            }
+            Ok(max)
+        }
+        Value::Staff(staff) => staff.total_duration().checked(span),
+        Value::Part(part) => part.total_duration().checked(span),
+        Value::Timeline(timeline) => timeline.total_duration().checked(span),
+        Value::Duration(duration) => duration.fraction.checked(span),
+        _ => Err(
+            ErrorSource::Type("Expected a timed musical phrase or event".into()).with_span(span),
+        ),
     }
+}
+
+fn shift_context_change(
+    mut change: ContextChange,
+    offset: Fraction,
+    span: Span,
+) -> Result<ContextChange> {
+    match &mut change.value {
+        MetadataValue::Hairpin(start, end, _) | MetadataValue::Ottava(start, end, _) => {
+            *start = (*start + offset).checked(span)?;
+            *end = (*end + offset).checked(span)?;
+        }
+        _ => {
+            change.time_offset = (change.time_offset + offset).checked(span)?;
+        }
+    }
+    Ok(change)
+}
+
+fn collect_voice_with_context(
+    value: Value,
+    base: Fraction,
+    span: Span,
+) -> Result<(Voice, Vec<ContextChange>)> {
+    fn walk(
+        value: Value,
+        cursor: &mut Fraction,
+        voice: &mut Voice,
+        changes: &mut Vec<ContextChange>,
+        span: Span,
+    ) -> Result<()> {
+        match value {
+            Value::MusicalEvent(mut event) => {
+                event.offset = *cursor;
+                *cursor = (*cursor + event.total_duration()).checked(span)?;
+                voice.add_event(event);
+            }
+            Value::List(items) => {
+                for item in items {
+                    walk(item, cursor, voice, changes, span)?;
+                }
+            }
+            Value::Scoped {
+                changes: scoped_changes,
+                value,
+            } => {
+                let start = *cursor;
+                for change in scoped_changes {
+                    changes.push(shift_context_change(change, start, span)?);
+                }
+                walk(*value, cursor, voice, changes, span)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut voice = Voice::new();
+    let mut changes = Vec::new();
+    let mut cursor = base;
+    walk(value, &mut cursor, &mut voice, &mut changes, span)?;
+    Ok((voice, changes))
 }
 
 fn mark_note_occurrence(value: &mut Value, expression: &SpannedExpression) {
@@ -2841,6 +3000,7 @@ fn visit_note_occurrences(value: &mut Value, span: Span) {
                 visit_note_occurrences(item, span);
             }
         }
+        Value::Scoped { value, .. } => visit_note_occurrences(value, span),
         _ => {}
     }
 }

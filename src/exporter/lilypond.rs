@@ -36,7 +36,7 @@ mod context;
 
 use super::Exporter;
 use crate::common::fraction::Fraction;
-use crate::core::context::{rehearsal_marks, timeline_settings, RehearsalMarks};
+use crate::core::context::{rehearsal_marks, timeline_settings, RehearsalMarks, TempoRampSpan};
 use crate::core::{
     Attribute, Chord, ContextChange, Duration, EventContent, MetadataKey, MetadataValue,
     MusicalEvent, Part, Pitch, Score, Staff, Timeline, Voice,
@@ -97,20 +97,42 @@ fn collect_cent_alterations(event: &MusicalEvent, alterations: &mut BTreeSet<i16
     }
 }
 
+type Conductor<'a> = (TempoMap, &'a RehearsalMarks, Vec<TempoRampSpan>);
+
 struct NotationMeter {
     repeat_bars: BTreeMap<Fraction, (bool, Option<u8>)>,
     voltas: BTreeMap<Fraction, Vec<&'static str>>,
     changes: MeterMap,
     pickup: Option<Fraction>,
+    free_spans: Vec<std::ops::Range<Fraction>>,
+    barlines: BTreeMap<Fraction, String>,
+    length: Fraction,
 }
 
 fn measure_boundary(meters: &NotationMeter, time: Fraction) -> Result<Fraction> {
     use std::ops::Bound::{Excluded, Unbounded};
 
     let span = Span::single(Position::start());
+    if let Some(free) = meters
+        .free_spans
+        .iter()
+        .find(|range| range.start <= time && time < range.end)
+    {
+        let next_bar = meters
+            .barlines
+            .range((Excluded(time), Excluded(free.end)))
+            .next()
+            .map(|(&at, _)| at);
+        return Ok(next_bar.unwrap_or(free.end));
+    }
     if let Some(pickup) = meters.pickup.filter(|&end| time < end) {
         return Ok(pickup);
     }
+    let next_free = meters
+        .free_spans
+        .iter()
+        .find(|range| range.start > time)
+        .map(|range| range.start);
     let next_change = meters
         .changes
         .range((Excluded(time), Unbounded))
@@ -129,11 +151,71 @@ fn measure_boundary(meters: &NotationMeter, time: Fraction) -> Result<Fraction> 
     let index = (elapsed / measure).checked(span)?;
     let completed_measures = Fraction::new(index.numerator / index.denominator, 1);
     let next_bar = (start + measure * (completed_measures + 1)).checked(span)?;
-    Ok(next_change.map_or(next_bar, |change| change.min(next_bar)))
+    let mut boundary = next_change.map_or(next_bar, |change| change.min(next_bar));
+    if let Some(free_start) = next_free {
+        boundary = boundary.min(free_start);
+    }
+    Ok(boundary)
 }
 
 fn skip_duration(duration: Fraction) -> String {
     format!("s1*{}/{}", duration.numerator, duration.denominator)
+}
+
+fn is_single_lilypond_duration(f: Fraction) -> bool {
+    if f.numerator == 0 {
+        return false;
+    }
+    for dots in 0..=4 {
+        let multiplier = (1 << (dots + 1)) - 1;
+        let num = f.denominator as u64 * multiplier as u64;
+        let den = f.numerator as u64 * (1 << dots) as u64;
+        if num.checked_rem(den) == Some(0) {
+            let d = num / den;
+            if d > 0 && d.is_power_of_two() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn decompose_lilypond_duration(total: Fraction, is_rest: bool) -> Option<Vec<Fraction>> {
+    if total.numerator == 0 || !total.denominator.is_power_of_two() {
+        return None;
+    }
+    let max_dots = if is_rest { 1 } else { 2 };
+    let mut candidates = Vec::new();
+    for power in 0..=8 {
+        let base = Fraction::new(1, 1 << power);
+        for dots in (0..=max_dots).rev() {
+            let d = base.with_dots(dots);
+            if d.denominator != 0 && d <= Fraction::new(1, 1) {
+                candidates.push(d);
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.cmp(a));
+    let mut rem = total;
+    let mut out = Vec::new();
+    while rem.numerator > 0 {
+        let next = *candidates.iter().find(|&&c| c <= rem)?;
+        out.push(next);
+        rem -= next;
+        if out.len() > 64 {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn split_tail_attrs(event: &mut MusicalEvent, is_last: bool) {
+    event.attributes.retain(|attr| match attr {
+        Attribute::XNotehead | Attribute::StaffUp | Attribute::StaffDown => true,
+        Attribute::PedalUp | Attribute::SlurEnd | Attribute::Fermata => is_last,
+        _ => false,
+    });
+    event.dynamic = None;
 }
 
 /// Recursively flatten nested musical event sequences into a linear sequence.
@@ -443,7 +525,11 @@ impl LilyPondExporter {
                 _ => None,
             }
         })?;
-        let mut conductor = Some((tempo, &marks));
+        let length = timeline
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
+        let ramps = crate::core::context::tempo_ramps(timeline, &context, length)?;
+        let mut conductor = Some((tempo, &marks, ramps));
         let meters = timeline_settings(timeline, &context, "time signatures", |change| {
             match (&change.key, &change.value) {
                 (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => Some((*n, *d)),
@@ -457,9 +543,6 @@ impl LilyPondExporter {
             );
         }
         let pickup = crate::core::context::timeline_pickup(timeline, &context, &meters)?;
-        let length = timeline
-            .total_duration()
-            .checked(Span::single(Position::start()))?;
         let mut repeat_bars = BTreeMap::<_, (bool, Option<u8>)>::new();
         let repeats = crate::core::context::repeat_ranges(&context, length, &meters, pickup)?;
         let endings =
@@ -477,17 +560,23 @@ impl LilyPondExporter {
             repeat_bars.entry(range.start).or_default().0 = true;
             repeat_bars.entry(range.end).or_default().1 = Some(plays);
         }
+        let free_spans = crate::core::context::free_meter_spans(timeline, &context, length);
+        let barlines = crate::core::context::barlines(timeline, &context);
         let meters = NotationMeter {
             repeat_bars,
             voltas,
 
             changes: meters,
             pickup,
+            free_spans,
+            barlines,
+            length,
         };
         let end = length;
-        for part in &timeline.parts {
+        for (part_index, part) in timeline.parts.iter().enumerate() {
             output.push_str(&self.format_part(
                 part,
+                part_index + 1,
                 &context,
                 &mut conductor,
                 &meters,
@@ -519,11 +608,13 @@ impl LilyPondExporter {
     /// # Returns
     ///
     /// Formatted LilyPond notation for the part
+    #[allow(clippy::too_many_arguments)]
     fn format_part(
         &self,
         part: &Part,
+        part_index: usize,
         parent_context: &[ContextChange],
-        conductor: &mut Option<(TempoMap, &RehearsalMarks)>,
+        conductor: &mut Option<Conductor<'_>>,
         meters: &NotationMeter,
         end: Fraction,
         indent_level: usize,
@@ -611,6 +702,7 @@ impl LilyPondExporter {
             }))
             .collect();
 
+        let staff_count = part.staves.len() + usize::from(direct_staff.is_some());
         if multiple_staves {
             output.push_str(&format!("{indent}  <<\n"));
             let engravers = if unmetered {
@@ -618,9 +710,10 @@ impl LilyPondExporter {
             } else {
                 ""
             };
-            for staff in staves {
+            for (staff_idx, staff) in staves.enumerate() {
+                let staff_number = staff_idx + 1;
                 output.push_str(&format!(
-                    "{} \\new Staff {engravers}{{\n",
+                    "{} \\new Staff = \"p{part_index}_s{staff_number}\" {engravers}{{\n",
                     "  ".repeat(indent_level + 2)
                 ));
                 if let Some(command) = &transposition {
@@ -632,6 +725,7 @@ impl LilyPondExporter {
                     conductor.take(),
                     meters,
                     part.offset..end,
+                    Some((part_index, staff_number, staff_count)),
                     indent_level + 3,
                 )?);
                 output.push_str(&format!("{} }}\n", "  ".repeat(indent_level + 2)));
@@ -647,6 +741,7 @@ impl LilyPondExporter {
                 conductor.take(),
                 meters,
                 part.offset..end,
+                None,
                 indent_level + 1,
             )?);
         }
@@ -671,13 +766,15 @@ impl LilyPondExporter {
     /// # Returns
     ///
     /// Formatted LilyPond notation for the staff internals
+    #[allow(clippy::too_many_arguments)]
     fn format_staff_internals(
         &self,
         staff: &Staff,
         parent_context: &[ContextChange],
-        conductor: Option<(TempoMap, &RehearsalMarks)>,
+        conductor: Option<Conductor<'_>>,
         meters: &NotationMeter,
         bounds: std::ops::Range<Fraction>,
+        cross_staff: Option<(usize, usize, usize)>,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
@@ -692,7 +789,11 @@ impl LilyPondExporter {
             }))
             .collect();
         let emit_meter = conductor.is_some().then_some(&meters.changes);
-        if emit_meter.is_some() && meters.changes.is_empty() && meters.pickup.is_none() {
+        if emit_meter.is_some()
+            && meters.changes.is_empty()
+            && meters.pickup.is_none()
+            && meters.free_spans.is_empty()
+        {
             writeln!(output, "{indent}  \\set Timing.measureBarType = #'()").unwrap();
             writeln!(
                 output,
@@ -700,9 +801,11 @@ impl LilyPondExporter {
             )
             .unwrap();
         }
-        let (tempos, rehearsal) = conductor.map_or((TempoMap::new(), None), |(tempos, marks)| {
-            (tempos, Some(marks))
-        });
+        let (tempos, rehearsal, tempo_ramps) = conductor.map_or(
+            (TempoMap::new(), None, Vec::new()),
+            |(tempos, marks, ramps)| (tempos, Some(marks), ramps),
+        );
+        let initial_tempos = tempos.clone();
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
         if emit_meter.is_some() {
             for (&at, marks) in &meters.voltas {
@@ -723,6 +826,39 @@ impl LilyPondExporter {
                     tokens.push(format!(r#"s1*0^\markup \small "{plays} times""#));
                 }
             }
+            for free in &meters.free_spans {
+                // Suppress any default \time emitted at the start of a free-meter span.
+                if let Some(list) = commands.get_mut(&free.start) {
+                    list.retain(|cmd| !cmd.starts_with("\\time "));
+                }
+                commands
+                    .entry(free.start)
+                    .or_default()
+                    .push("\\cadenzaOn".to_string());
+                if free.end < meters.length {
+                    let tokens = commands.entry(free.end).or_default();
+                    let off = if meters.barlines.contains_key(&free.end) {
+                        "\\cadenzaOff"
+                    } else {
+                        "\\cadenzaOff \\bar \"|\""
+                    };
+                    tokens.insert(0, off.to_string());
+                }
+            }
+            for (&at, kind) in &meters.barlines {
+                let ly_bar = match kind.as_str() {
+                    "|" => "|",
+                    "||" => "||",
+                    "|." => "|.",
+                    "dashed" => "!",
+                    "dotted" => ";",
+                    _ => "|",
+                };
+                commands
+                    .entry(at)
+                    .or_default()
+                    .push(format!(r#"\bar "{ly_bar}""#));
+            }
         }
 
         if let Some(changes) = emit_meter {
@@ -741,7 +877,11 @@ impl LilyPondExporter {
             let mut origin = pickup;
             let mut previous = Fraction::new(1, 1);
             for (&at, &(numerator, denominator)) in changes {
-                if at > origin {
+                let follows_free = meters
+                    .free_spans
+                    .iter()
+                    .any(|r| r.start < at && at <= r.end);
+                if at > origin && !follows_free {
                     let elapsed = (at - origin).checked(span)?;
                     let bars = (elapsed / previous).checked(span)?;
                     let start =
@@ -785,7 +925,21 @@ impl LilyPondExporter {
                 .or_default()
                 .push(r"s1*0\!".into());
         }
-        let timed = !commands.is_empty();
+        for (range, octaves) in crate::core::context::ottavas(
+            context.iter().map(|change| (change, Fraction::new(0, 1))),
+            bounds.end,
+        )? {
+            commands
+                .entry(range.start)
+                .or_default()
+                .push(format!("\\ottava #{octaves}"));
+            commands
+                .entry(range.end)
+                .or_default()
+                .push("\\ottava #0".into());
+        }
+        let has_ramps = !tempo_ramps.is_empty();
+        let timed = !commands.is_empty() || has_ramps;
         let staff_end =
             (offset + staff.total_duration()).checked(Span::single(Position::start()))?;
         let elapsed = commands
@@ -793,14 +947,58 @@ impl LilyPondExporter {
             .map_or(staff_end, |(&at, _)| at.max(staff_end));
         if timed {
             // A parallel stream can change context while a voice is resting or holding a note.
-            output.push_str(&format!("{indent}  <<\n{indent}    {{"));
-            let mut cursor = zero;
-            for (time, commands) in commands {
-                let skip = skip_duration((time - cursor).checked(Span::single(Position::start()))?);
-                output.push_str(&format!(" {skip} {}", commands.join(" ")));
-                cursor = time;
+            output.push_str(&format!("{indent}  <<\n"));
+            if !commands.is_empty() {
+                output.push_str(&format!("{indent}    {{"));
+                let mut cursor = zero;
+                for (time, commands) in commands {
+                    let skip =
+                        skip_duration((time - cursor).checked(Span::single(Position::start()))?);
+                    output.push_str(&format!(" {skip} {}", commands.join(" ")));
+                    cursor = time;
+                }
+                output.push_str(" }\n");
             }
-            output.push_str(" }\n");
+            if has_ramps {
+                output.push_str(&format!("{indent}    {{"));
+                let mut cursor = zero;
+                let span = Span::single(Position::start());
+                for (range, target_bpm, label) in tempo_ramps {
+                    if range.start > cursor {
+                        let skip = skip_duration((range.start - cursor).checked(span)?);
+                        output.push_str(&format!(" {skip}"));
+                    }
+                    let start_bpm = initial_tempos
+                        .range(..=range.start)
+                        .next_back()
+                        .map_or(120.0, |(_, &bpm)| bpm);
+                    let text = label.unwrap_or_else(|| {
+                        if target_bpm < start_bpm {
+                            "rit.".to_string()
+                        } else if target_bpm > start_bpm {
+                            "accel.".to_string()
+                        } else {
+                            String::new()
+                        }
+                    });
+                    let dur = (range.end - range.start).checked(span)?;
+                    let first = (dur * Fraction::new(3, 4)).checked(span)?;
+                    let rest = (dur - first).checked(span)?;
+                    if !text.is_empty() {
+                        output.push_str(&format!(
+                            " \\override TextSpanner.bound-details.left.text = \\markup \\italic \"{} \"",
+                            quoted_text(&text)
+                        ));
+                    }
+                    output.push_str(&format!(
+                        " {}\\startTextSpan {}\\stopTextSpan",
+                        skip_duration(first),
+                        skip_duration(rest)
+                    ));
+                    cursor = range.end;
+                }
+                output.push_str(" }\n");
+            }
         }
 
         let music_indent = "  ".repeat(indent_level + 1 + usize::from(timed));
@@ -812,7 +1010,8 @@ impl LilyPondExporter {
         if staff.voices.len() > 1 {
             output.push_str(&format!("{inner_indent}<<\n"));
             for (i, voice) in staff.voices.iter().enumerate() {
-                let music = self.format_musical_sequence(&voice.events, meters, offset)?;
+                let music =
+                    self.format_musical_sequence(&voice.events, meters, offset, cross_staff)?;
                 output.push_str(&format!("{inner_indent}  {{ {music} }}\n"));
                 // Add voice separator except after the last voice
                 if i < staff.voices.len() - 1 {
@@ -821,7 +1020,8 @@ impl LilyPondExporter {
             }
             output.push_str(&format!("{inner_indent}>>\n"));
         } else if let Some(voice) = staff.voices.first() {
-            let music_string = self.format_musical_sequence(&voice.events, meters, offset)?;
+            let music_string =
+                self.format_musical_sequence(&voice.events, meters, offset, cross_staff)?;
             output.push_str(&format!("{}{}\n", inner_indent, music_string.trim()));
         }
 
@@ -962,9 +1162,14 @@ impl LilyPondExporter {
         for mut event in flatten_events(events) {
             event.offset = (event.offset + offset).checked(span)?;
             event.duration.fraction.checked(span)?;
+            let is_rest = matches!(event.content, EventContent::Rest);
+            let explicit_tie = !is_rest && event.attributes.contains(&Attribute::Tie);
             let end = (event.offset + event.duration.fraction).checked(span)?;
-            if (!meters.changes.is_empty() || meters.pickup.is_some())
-                && !matches!(event.content, EventContent::Rest)
+            let mut raw_pieces: Vec<MusicalEvent> = Vec::new();
+            if !meters.changes.is_empty()
+                || meters.pickup.is_some()
+                || !meters.free_spans.is_empty()
+                || !meters.barlines.is_empty()
             {
                 loop {
                     let boundary = measure_boundary(meters, event.offset)?;
@@ -980,14 +1185,61 @@ impl LilyPondExporter {
                     }
                     let mut fragment = event.clone();
                     fragment.duration.fraction = (boundary - event.offset).checked(span)?;
-                    processed_events.push((fragment, true));
+                    raw_pieces.push(fragment);
                     event.duration.fraction = (end - boundary).checked(span)?;
                     event.offset = boundary;
-                    event.attributes.clear();
-                    event.dynamic = None;
                 }
             }
-            processed_events.push((event, false));
+            raw_pieces.push(event);
+
+            // Phase 1.5: split compound non-tuplet durations (e.g. 3/1, 5/16) into standard LilyPond pieces.
+            let mut pieces: Vec<MusicalEvent> = Vec::new();
+            for piece in raw_pieces {
+                if piece.duration.to_tuplet_info().is_some()
+                    || is_single_lilypond_duration(piece.duration.fraction)
+                {
+                    pieces.push(piece);
+                } else if let Some(parts) =
+                    decompose_lilypond_duration(piece.duration.fraction, is_rest)
+                {
+                    let mut cursor = piece.offset;
+                    for dur in parts {
+                        let mut frag = piece.clone();
+                        frag.offset = cursor;
+                        frag.duration = Duration::from_fraction(dur.numerator, dur.denominator);
+                        cursor = (cursor + dur).checked(span)?;
+                        pieces.push(frag);
+                    }
+                } else {
+                    pieces.push(piece);
+                }
+            }
+
+            let count = pieces.len();
+            for (idx, mut frag) in pieces.into_iter().enumerate() {
+                let is_first = idx == 0;
+                let is_last = idx + 1 == count;
+                if count > 1 {
+                    if is_first {
+                        frag.attributes.retain(|attr| {
+                            !matches!(
+                                attr,
+                                Attribute::PedalUp
+                                    | Attribute::SlurEnd
+                                    | Attribute::Fermata
+                                    | Attribute::Tie
+                            )
+                        });
+                    } else {
+                        split_tail_attrs(&mut frag, is_last);
+                    }
+                } else {
+                    frag.attributes
+                        .retain(|attr| !matches!(attr, Attribute::Tie));
+                }
+                let tied = (!is_rest && !is_last) || (is_last && explicit_tie);
+                processed_events.push((frag, tied));
+            }
         }
 
         // Phase 2: Handle tuplet boundary ties
@@ -1058,11 +1310,9 @@ impl LilyPondExporter {
                         );
                         event2.offset =
                             (current_event.offset + duration_for_tuplet).checked(span)?;
-                        event2.attributes.clear();
-                        event2.dynamic = None;
-
                         let tied_to_next = processed_events[k].1;
                         let tie = !matches!(event1.content, EventContent::Rest);
+                        split_tail_attrs(&mut event2, true);
                         processed_events[k] = (event1, tie);
                         processed_events.insert(k + 1, (event2, tied_to_next));
                         k += 1;
@@ -1108,11 +1358,13 @@ impl LilyPondExporter {
         events: &[MusicalEvent],
         meters: &NotationMeter,
         offset: Fraction,
+        cross_staff: Option<(usize, usize, usize)>,
     ) -> Result<String> {
         let tied_events = self.tie_events(events, meters, offset)?;
         let segments = self.segment_events(&tied_events);
         let mut music_parts = Vec::new();
         let mut cursor = Fraction::new(0, 1);
+        let mut active_staff = cross_staff.map(|(_, home, _)| home);
 
         for segment in segments.iter() {
             if segment.is_empty() {
@@ -1129,7 +1381,28 @@ impl LilyPondExporter {
             // Format each event in the segment
             let mut segment_parts = Vec::new();
             for &(event, tied) in segment.iter() {
-                let mut event_str = self.format_event(event)?;
+                let mut event_str = String::new();
+                if let (Some((part_index, home_staff, staff_count)), Some(current)) =
+                    (cross_staff, active_staff.as_mut())
+                {
+                    let target = if matches!(event.content, EventContent::Rest) {
+                        home_staff
+                    } else if event.attributes.contains(&Attribute::StaffUp) && home_staff > 1 {
+                        home_staff - 1
+                    } else if event.attributes.contains(&Attribute::StaffDown)
+                        && home_staff < staff_count
+                    {
+                        home_staff + 1
+                    } else {
+                        home_staff
+                    };
+                    if target != *current {
+                        event_str
+                            .push_str(&format!("\\change Staff = \"p{part_index}_s{target}\" "));
+                        *current = target;
+                    }
+                }
+                event_str.push_str(&self.format_event(event)?);
                 if *tied {
                     event_str.push('~'); // Add tie symbol
                 }
@@ -1169,6 +1442,11 @@ impl LilyPondExporter {
             } else {
                 // Regular (non-tuplet) notation
                 music_parts.push(segment_parts.join(" "));
+            }
+        }
+        if let (Some((part_index, home_staff, _)), Some(current)) = (cross_staff, active_staff) {
+            if current != home_staff {
+                music_parts.push(format!("\\change Staff = \"p{part_index}_s{home_staff}\""));
             }
         }
         Ok(music_parts.join(" "))
@@ -1242,8 +1520,15 @@ impl LilyPondExporter {
         if group.is_some() {
             graces.push_str("} ");
         }
+        let notehead = if !matches!(event.content, EventContent::Rest)
+            && event.attributes.contains(&Attribute::XNotehead)
+        {
+            "\\xNote "
+        } else {
+            ""
+        };
         Ok(format!(
-            "{graces}{content_str}{duration_str}{attribute_str}{dynamic_str}"
+            "{graces}{notehead}{content_str}{duration_str}{attribute_str}{dynamic_str}"
         ))
     }
 
@@ -1417,6 +1702,14 @@ impl LilyPondExporter {
                     crate::core::Dynamic::Ff => "ff",
                     crate::core::Dynamic::Fff => "fff",
                     crate::core::Dynamic::Ffff => "ffff",
+                    crate::core::Dynamic::Sfz => "sfz",
+                    crate::core::Dynamic::Sffz => "sffz",
+                    crate::core::Dynamic::Sfffz => {
+                        return " -#(make-dynamic-script \"sfffz\")".to_string();
+                    }
+                    crate::core::Dynamic::Fp => "fp",
+                    crate::core::Dynamic::Sfp => "sfp",
+                    crate::core::Dynamic::Rfz => "rfz",
                     crate::core::Dynamic::Velocity(_) => return String::new(),
                 }
             )
@@ -1470,10 +1763,15 @@ impl LilyPondExporter {
                     Attribute::SenzaSord => r#"^\markup \italic "senza sord.""#.to_string(),
                     Attribute::PedalDown => "\\sustainOn".to_string(),
                     Attribute::PedalUp => "\\sustainOff".to_string(),
+                    Attribute::Muted => "-+".to_string(),
                     Attribute::Text(label) => {
                         format!(r#"^\markup \italic "{}""#, label.replace('"', "\\\""))
                     }
-                    Attribute::Grace { .. } => return None,
+                    Attribute::XNotehead
+                    | Attribute::StaffUp
+                    | Attribute::StaffDown
+                    | Attribute::Tie
+                    | Attribute::Grace { .. } => return None,
                 })
             })
             .collect();

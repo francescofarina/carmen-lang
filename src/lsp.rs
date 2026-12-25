@@ -456,10 +456,9 @@ fn publish_diagnostics(
     document: Option<&Document>,
     drafts: &Drafts,
 ) -> Result<(), Box<dyn Error>> {
-    let diagnostics: Vec<_> = document
-        .and_then(|doc| diagnostic(doc, drafts))
-        .into_iter()
-        .collect();
+    let diagnostics = document
+        .map(|doc| diagnostics_for(doc, drafts))
+        .unwrap_or_default();
     let mut params = json!({"uri": uri, "diagnostics": diagnostics});
     if let Some(doc) = document {
         params["version"] = json!(doc.version);
@@ -470,24 +469,45 @@ fn publish_diagnostics(
     Ok(())
 }
 
-fn diagnostic(doc: &Document, drafts: &Drafts) -> Option<Value> {
-    if let Some(path) = doc.path.as_ref().filter(|_| doc.text.contains("include")) {
+fn diagnostics_for(doc: &Document, drafts: &Drafts) -> Vec<Value> {
+    let evaluated = if let Some(path) = doc.path.as_ref().filter(|_| doc.text.contains("include")) {
         match ProjectSource::expand_with_drafts(path, doc.text.clone(), drafts) {
             Ok(project) => {
-                let diagnostic = project.diagnose(crate::parse(&project.source).err()?);
-                Some(diagnostic_value(
-                    doc,
-                    path,
-                    diagnostic.path,
-                    diagnostic.error,
-                ))
+                if let Err(err) = crate::parse(&project.source) {
+                    let diagnostic = project.diagnose(err);
+                    return vec![diagnostic_value(
+                        doc,
+                        path,
+                        diagnostic.path,
+                        diagnostic.error,
+                    )];
+                }
+                crate::run(&project.source).ok()
             }
-            Err(error) => Some(diagnostic_value(doc, path, &error.path, error.error)),
+            Err(error) => {
+                return vec![diagnostic_value(doc, path, &error.path, error.error)];
+            }
         }
     } else {
-        let error = crate::parse(&doc.text).err()?;
-        Some(diagnostic_value(doc, Path::new(""), Path::new(""), error))
-    }
+        if let Err(error) = crate::parse(&doc.text) {
+            return vec![diagnostic_value(doc, Path::new(""), Path::new(""), error)];
+        }
+        crate::run(&doc.text).ok()
+    };
+    let Some(crate::Value::Score(score)) = evaluated else {
+        return Vec::new();
+    };
+    crate::analysis::score_warnings(&score)
+        .into_iter()
+        .map(|message| {
+            json!({
+                "range": text_range(&doc.text, 0..0),
+                "severity": 2,
+                "source": "carmen",
+                "message": message
+            })
+        })
+        .collect()
 }
 
 fn diagnostic_value(doc: &Document, entry: &Path, origin: &Path, error: CarmenError) -> Value {

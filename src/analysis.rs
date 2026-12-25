@@ -1137,8 +1137,13 @@ fn attr_order(attribute: &Attribute) -> (u8, &str) {
         Attribute::SenzaSord => (22, ""),
         Attribute::PedalDown => (23, ""),
         Attribute::PedalUp => (24, ""),
-        Attribute::Text(label) => (25, label.as_str()),
-        Attribute::Grace { .. } => (26, ""),
+        Attribute::XNotehead => (25, ""),
+        Attribute::Muted => (26, ""),
+        Attribute::StaffUp => (27, ""),
+        Attribute::StaffDown => (28, ""),
+        Attribute::Tie => (29, ""),
+        Attribute::Text(label) => (30, label.as_str()),
+        Attribute::Grace { .. } => (31, ""),
     }
 }
 
@@ -1193,4 +1198,86 @@ fn change_kinds(first: &[&WrittenEvent], second: &[&WrittenEvent]) -> Vec<Change
         }
     }
     kinds
+}
+
+/// Checks a score for common multi-staff alignment and pedal pairing issues.
+pub fn score_warnings(score: &Score) -> Vec<String> {
+    fn check_pedals(events: &[MusicalEvent], label: &str, warnings: &mut Vec<String>) {
+        let mut flat = Vec::new();
+        fn collect<'a>(
+            events: &'a [MusicalEvent],
+            base: Fraction,
+            out: &mut Vec<(Fraction, &'a [Attribute])>,
+        ) {
+            for ev in events {
+                let at = base + ev.offset;
+                if !ev.attributes.is_empty() {
+                    out.push((at, &ev.attributes));
+                }
+                if let EventContent::Sequence(inner) = &ev.content {
+                    collect(inner, at, out);
+                }
+            }
+        }
+        collect(events, Fraction::new(0, 1), &mut flat);
+        flat.sort_by_key(|(at, _)| *at);
+        let mut depth = 0i32;
+        for (_, attrs) in flat {
+            for attr in attrs {
+                match attr {
+                    Attribute::PedalDown => depth += 1,
+                    Attribute::PedalUp => {
+                        if depth == 0 {
+                            warnings.push(format!(
+                                "{label} has pedal_up without a matching pedal_down"
+                            ));
+                        } else {
+                            depth -= 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if depth > 0 {
+            warnings.push(format!("{label} has {depth} unreleased pedal_down"));
+        }
+    }
+
+    let mut warnings = Vec::new();
+    for (timeline, _) in score.timelines() {
+        for part in &timeline.parts {
+            let part_name = part
+                .name
+                .as_deref()
+                .or(part.instrument.as_deref())
+                .unwrap_or("Part");
+            if part.staves.len() > 1 {
+                let lengths: Vec<_> = part
+                    .staves
+                    .iter()
+                    .map(|staff| (staff.number, staff.total_duration()))
+                    .collect();
+                if let Some(&max_dur) = lengths.iter().map(|(_, d)| d).max() {
+                    for (num, dur) in lengths {
+                        if dur != max_dur {
+                            warnings.push(format!(
+                                "{part_name} staff {num} ends at {dur} while longest staff ends at {max_dur}"
+                            ));
+                        }
+                    }
+                }
+            }
+            if !part.events.is_empty() {
+                check_pedals(&part.events, part_name, &mut warnings);
+            }
+            for staff in &part.staves {
+                let label = format!("{part_name} staff {}", staff.number);
+                for voice in &staff.voices {
+                    check_pedals(&voice.events, &label, &mut warnings);
+                }
+            }
+        }
+    }
+    warnings
 }

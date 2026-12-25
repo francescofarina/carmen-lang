@@ -333,6 +333,12 @@ pub enum Dynamic {
     Ff,
     Fff,
     Ffff,
+    Sfz,
+    Sffz,
+    Sfffz,
+    Fp,
+    Sfp,
+    Rfz,
     Velocity(u8), // MIDI velocity 0-127
 }
 
@@ -351,6 +357,12 @@ impl FromStr for Dynamic {
             "ff" => Ok(Dynamic::Ff),
             "fff" => Ok(Dynamic::Fff),
             "ffff" => Ok(Dynamic::Ffff),
+            "sfz" => Ok(Dynamic::Sfz),
+            "sffz" => Ok(Dynamic::Sffz),
+            "sfffz" => Ok(Dynamic::Sfffz),
+            "fp" => Ok(Dynamic::Fp),
+            "sfp" => Ok(Dynamic::Sfp),
+            "rfz" => Ok(Dynamic::Rfz),
             _ => Err(ErrorSource::Argument(format!("Invalid dynamic: {s}"))),
         }
     }
@@ -370,8 +382,27 @@ impl Dynamic {
             Dynamic::Ff => 112,
             Dynamic::Fff => 120,
             Dynamic::Ffff => 127,
+            Dynamic::Sfz => 112,
+            Dynamic::Sffz => 122,
+            Dynamic::Sfffz => 127,
+            Dynamic::Fp => 104,
+            Dynamic::Sfp => 112,
+            Dynamic::Rfz => 108,
             Dynamic::Velocity(v) => *v,
         }
+    }
+
+    /// Dynamic level that carries forward to subsequent events after this marking.
+    pub(crate) fn trailing(self, previous: Self) -> Self {
+        match self {
+            Self::Sfz | Self::Sffz | Self::Sfffz | Self::Rfz => previous,
+            Self::Fp | Self::Sfp => Self::P,
+            other => other,
+        }
+    }
+
+    pub(crate) fn is_fp_drop(self) -> bool {
+        matches!(self, Self::Fp | Self::Sfp)
     }
 }
 
@@ -405,6 +436,11 @@ pub enum Attribute {
     SenzaSord,
     PedalDown,
     PedalUp,
+    XNotehead,
+    Muted,
+    StaffUp,
+    StaffDown,
+    Tie,
     Text(String),
     Grace {
         pitch: Pitch,
@@ -472,6 +508,11 @@ impl FromStr for Attribute {
             "senza_sord" => Ok(Attribute::SenzaSord),
             "pedal_down" => Ok(Attribute::PedalDown),
             "pedal_up" => Ok(Attribute::PedalUp),
+            "x_notehead" => Ok(Attribute::XNotehead),
+            "muted" => Ok(Attribute::Muted),
+            "staff_up" => Ok(Attribute::StaffUp),
+            "staff_down" => Ok(Attribute::StaffDown),
+            "tie" => Ok(Attribute::Tie),
             _ => Err(ErrorSource::Argument(format!("Invalid attribute: {s}"))),
         }
     }
@@ -816,6 +857,7 @@ pub enum MetadataKey {
     Copyright,
     Tempo,
     TimeSignature,
+    Barline,
     Pickup,
     KeySignature,
     Clef,
@@ -828,6 +870,8 @@ pub enum MetadataKey {
     MidiProgram,
     MidiEvent,
     Hairpin,
+    Ottava,
+    TempoRamp,
     Repeat,
     Volta,
     Harmonics,
@@ -847,6 +891,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::Copyright => write!(f, "copyright"),
             MetadataKey::Tempo => write!(f, "tempo"),
             MetadataKey::TimeSignature => write!(f, "time_signature"),
+            MetadataKey::Barline => write!(f, "barline"),
             MetadataKey::Pickup => write!(f, "pickup"),
             MetadataKey::KeySignature => write!(f, "key_signature"),
             MetadataKey::Clef => write!(f, "clef"),
@@ -859,6 +904,8 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::MidiProgram => write!(f, "midi_program"),
             MetadataKey::MidiEvent => write!(f, "midi_event"),
             MetadataKey::Hairpin => write!(f, "hairpin"),
+            MetadataKey::Ottava => write!(f, "ottava"),
+            MetadataKey::TempoRamp => write!(f, "tempo_ramp"),
             MetadataKey::Repeat => write!(f, "repeat"),
             MetadataKey::Volta => write!(f, "volta"),
 
@@ -886,11 +933,15 @@ pub enum MetadataValue {
     SoundFont(Box<crate::soundfont::SoundFontChoice>),
     MidiEvent(Fraction, MidiEvent),
     Hairpin(Fraction, Fraction, bool),
+    Ottava(Fraction, Fraction, i8),
+    TempoRamp(Fraction, Fraction, f64, Option<String>),
     Repeat(Fraction, Fraction, u8),
     Volta(Fraction, Fraction, Fraction),
 
     Page(PaperSize, bool, f64),
     TimeSignature(u32, u32),
+    FreeMeter,
+    Barline(String),
     Pickup(Fraction),
     KeySignature(KeySignature),
     Clef(Clef),
@@ -953,6 +1004,20 @@ impl std::fmt::Display for MetadataValue {
                 };
                 write!(f, "({start}, {end}, \"{kind}\")")
             }
+            MetadataValue::Ottava(start, end, shift) => {
+                let kind = match shift {
+                    2 => "15ma",
+                    1 => "8va",
+                    -1 => "8vb",
+                    -2 => "15mb",
+                    _ => "8va",
+                };
+                write!(f, "({start}, {end}, \"{kind}\")")
+            }
+            MetadataValue::TempoRamp(start, end, target, label) => match label {
+                Some(text) => write!(f, "({start}, {end}, {target}, \"{text}\")"),
+                None => write!(f, "({start}, {end}, {target})"),
+            },
             MetadataValue::Repeat(start, end, plays) => write!(f, "({start}, {end}, {plays})"),
             MetadataValue::Volta(start, middle, end) => write!(f, "({start}, {middle}, {end})"),
 
@@ -977,6 +1042,8 @@ impl std::fmt::Display for MetadataValue {
                 write!(f, "(\"{}\", \"{orientation}\", {points})", paper.name())
             }
             MetadataValue::TimeSignature(num, den) => write!(f, "{num}/{den}"),
+            MetadataValue::FreeMeter => write!(f, "\"free\""),
+            MetadataValue::Barline(kind) => write!(f, "\"{kind}\""),
             MetadataValue::Pickup(length) => write!(f, "{length}"),
             MetadataValue::KeySignature(ks) => write!(f, "{ks}"),
             MetadataValue::Clef(c) => write!(f, "{c}"),

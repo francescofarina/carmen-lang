@@ -550,6 +550,8 @@ Use `@pickup 1/4;` at the start of a timeline for a one-quarter opening
 measure in a longer meter. LilyPond engraves the pickup, and MusicXML labels
 it as measure 0. Studio and Changed Bars count it as the first navigable bar.
 
+For unmeasured passages, use `@time_signature "free";` (or `@time_signature ("free", 1/1);` for a mid-score transition) and return to metered time with `@time_signature ((3, 4), 2/1);`. Place explicit barlines with `@barline "|";`, `"||"`, `"|."`, `"dashed"`, or `"dotted"` (optionally at an offset, e.g. `@barline ("||", 3/2);`).
+
 **3. `key_signature`:**
 Sets the key signature from a quoted tonic and an optional mode. The mode defaults to major.
 
@@ -1570,6 +1572,15 @@ Edit `@midi_event` declarations at the start of a part. Each has a part-relative
 
 Carmen applies channel messages before simultaneous note events on export. Keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
 
+### Importing Audio (Draft)
+
+```sh
+carmen --import-audio take.wav > draft.carmen
+carmen --import-audio --grid 16 --tempo 100 take.mp3 > draft.carmen
+```
+
+Draft an editable grand-staff piano score from a polyphonic audio recording using an 88-key Constant-Q onset detector. WAV files work on all desktop platforms; on macOS, MP3, M4A, AAC, AIFF, and FLAC are decoded via `afconvert`. In Studio, choose **File → Import Audio…**. Always review the draft for pitches, pedaling, and voicing.
+
 ### Auditioning with SoundFonts
 
 Store a SoundFont 2 bank (`.sf2`) beside the Carmen file or in a folder inside
@@ -2008,7 +2019,7 @@ let rebuilt = make_phrase(take(reverse(rhythms), 4), transpose(pitches, 5), dyna
 [filter_tie(line), filter_repeat(line), merge_rests(line), poly, rebuilt];
 ```
 
-Additional phrase and stream transformations include `split_voices()`, `demix_chords()`, `merge_voices()`, `extract_durations()`, `augment()`, `diminish()`, `invert_rhythm()`, `subdivide()`, `metric_shift()`, `retrograde_rhythm()`, `retrograde_pitches()`, and `with_text()`.
+Additional phrase and stream transformations include `split_voices()`, `demix_chords()`, `merge_voices()`, `extract_durations()`, `augment()`, `diminish()`, `invert_rhythm()`, `subdivide()`, `metric_shift()`, `retrograde_rhythm()`, `retrograde_pitches()`, `with_text()`, `total_duration()`, `rest_for()`, `pedal()`, `ottava()`, and `hairpin()`.
 
 ## Scales, Chords, Tonality, Species Counterpoint, and Roman Numerals
 
@@ -2070,5 +2081,5 @@ score "Algorithmic Preview" {
 
 ## Extended Articulations, Drop-Frame Cues, MPE, Bitwig, OSC, LSP, and MCP
 
-Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, and `with_text`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), Bitwig Studio / DAWproject export (`--export dawproject` / `bitwig`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints), and an 8-tool MCP server (`--mcp`).
+Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, `x_notehead`, `muted`, `staff_up`, `staff_down`, `tie`, and `with_text`), scoped spanners (`pedal()`, `ottava()`, `hairpin()`), phrase helpers (`total_duration()`, `rest_for()`), free meter (`@time_signature "free"`) and explicit barlines (`@barline`), sforzando/accent dynamics (`sfz`, `sffz`, `sfffz`, `fp`, `sfp`, `rfz`), ottava brackets (`@ottava (start, end, "8va"|"8vb"|"15ma"|"15mb")`), smooth tempo ramps (`@tempo_ramp (start, end, target_bpm, label?)`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), Bitwig Studio / DAWproject export (`--export dawproject` / `bitwig`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), audio-to-Carmen drafting (`--import-audio`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints, plus multi-staff and pedal warnings), and an 8-tool MCP server (`--mcp`).
 

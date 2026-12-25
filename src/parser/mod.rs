@@ -1536,7 +1536,10 @@ impl Parser {
         let value = match key.as_str() {
             "time_signature" => {
                 let expr = self.expression()?;
-                if matches!(expr.node, Expression::Tuple { .. }) {
+                if matches!(
+                    expr.node,
+                    Expression::Tuple { .. } | Expression::Literal(Literal::String(_))
+                ) {
                     expr
                 } else if let Expression::Binary {
                     left,

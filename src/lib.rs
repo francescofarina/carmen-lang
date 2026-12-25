@@ -14,6 +14,7 @@
 pub mod analysis;
 pub mod ast;
 pub mod audio;
+pub mod audio_import;
 pub mod audition;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
