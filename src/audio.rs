@@ -4,7 +4,10 @@ use crate::core::{MetadataValue, MidiEvent, Part, Score, SynthSettings};
 use crate::errors::Result;
 use crate::exporter::Exporter;
 use crate::performance::{invalid, Performance};
-use crate::soundfont::{project_bank, SampleControl, SampleControlKind, SampleNote, SampleTrack};
+use crate::soundfont::{
+    project_bank, read_bank, SampleControl, SampleControlKind, SampleNote, SampleTrack,
+    SoundFontChoice,
+};
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
@@ -13,6 +16,15 @@ use std::sync::Mutex;
 
 pub const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 8192;
+
+#[derive(Debug, Clone, Default)]
+pub struct AudioRenderOptions<'a> {
+    pub default_soundfont: Option<&'a Path>,
+    pub stereo_width: f32,
+    pub reverb_wet: f32,
+    pub reverb_room: f32,
+    pub enable_sf_effects: bool,
+}
 
 pub(crate) struct WavExporter<'a> {
     pub project: Option<&'a Path>,
@@ -105,6 +117,7 @@ struct Tone {
     level: f64,
     expression: Vec<(i64, f64)>,
     left: bool,
+    pan: Option<f32>,
     envelope: Envelope,
     partials: Vec<(f64, f64)>,
 }
@@ -125,12 +138,235 @@ impl Tone {
     }
 }
 
+struct CombFilter {
+    buffer: Vec<f32>,
+    index: usize,
+    filter_store: f32,
+}
+
+impl CombFilter {
+    fn new(size: usize) -> Self {
+        Self {
+            buffer: vec![0.0; size.max(1)],
+            index: 0,
+            filter_store: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+        self.filter_store = 0.0;
+    }
+
+    fn process(&mut self, input: f32, feedback: f32, damp1: f32, damp2: f32) -> f32 {
+        let output = self.buffer[self.index];
+        self.filter_store = output * damp2 + self.filter_store * damp1;
+        self.buffer[self.index] = input + self.filter_store * feedback;
+        self.index += 1;
+        if self.index >= self.buffer.len() {
+            self.index = 0;
+        }
+        output
+    }
+}
+
+struct AllpassFilter {
+    buffer: Vec<f32>,
+    index: usize,
+}
+
+impl AllpassFilter {
+    fn new(size: usize) -> Self {
+        Self {
+            buffer: vec![0.0; size.max(1)],
+            index: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.buffer.fill(0.0);
+        self.index = 0;
+    }
+
+    fn process(&mut self, input: f32) -> f32 {
+        let buf_out = self.buffer[self.index];
+        let output = -input + buf_out;
+        self.buffer[self.index] = input + buf_out * 0.5;
+        self.index += 1;
+        if self.index >= self.buffer.len() {
+            self.index = 0;
+        }
+        output
+    }
+}
+
+/// Zero-dependency Jezar Freeverb stereo room processor.
+struct StereoReverb {
+    combs_l: [CombFilter; 8],
+    combs_r: [CombFilter; 8],
+    allpasses_l: [AllpassFilter; 4],
+    allpasses_r: [AllpassFilter; 4],
+    feedback: f32,
+    damp1: f32,
+    damp2: f32,
+    wet: f32,
+}
+
+impl StereoReverb {
+    const COMB_TUNING: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+    const ALLPASS_TUNING: [usize; 4] = [556, 441, 341, 225];
+    const STEREO_SPREAD: usize = 23;
+    const FIXED_GAIN: f32 = 0.015;
+    const WET_MAKEUP: f32 = 2.0;
+
+    fn new(sample_rate: u32, room: f32, wet: f32) -> Self {
+        let scale = sample_rate as f64 / 44_100.0;
+        let scaled = |len: usize| ((len as f64 * scale).round() as usize).max(1);
+        let spread = scaled(Self::STEREO_SPREAD);
+        let room = if room.is_finite() { room } else { 0.55 };
+        let wet = if wet.is_finite() { wet } else { 0.0 };
+        let clamped_room = room.clamp(0.3, 0.88);
+        let feedback = 0.70 + 0.28 * clamped_room;
+        let damp1 = 0.25;
+        Self {
+            combs_l: Self::COMB_TUNING.map(|n| CombFilter::new(scaled(n))),
+            combs_r: Self::COMB_TUNING.map(|n| CombFilter::new(scaled(n) + spread)),
+            allpasses_l: Self::ALLPASS_TUNING.map(|n| AllpassFilter::new(scaled(n))),
+            allpasses_r: Self::ALLPASS_TUNING.map(|n| AllpassFilter::new(scaled(n) + spread)),
+            feedback,
+            damp1,
+            damp2: 1.0 - damp1,
+            wet: wet.clamp(0.0, 1.0),
+        }
+    }
+
+    fn reset(&mut self) {
+        for comb in &mut self.combs_l {
+            comb.reset();
+        }
+        for comb in &mut self.combs_r {
+            comb.reset();
+        }
+        for ap in &mut self.allpasses_l {
+            ap.reset();
+        }
+        for ap in &mut self.allpasses_r {
+            ap.reset();
+        }
+    }
+
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let dry_gain = 1.0 - self.wet * 0.35;
+        let wet_gain = self.wet * Self::WET_MAKEUP;
+        let feedback = self.feedback;
+        let damp1 = self.damp1;
+        let damp2 = self.damp2;
+        for (l, r) in left.iter_mut().zip(right.iter_mut()) {
+            let in_l = *l;
+            let in_r = *r;
+            let input = (in_l + in_r) * Self::FIXED_GAIN;
+            let mut out_l = 0.0;
+            let mut out_r = 0.0;
+            for comb in &mut self.combs_l {
+                out_l += comb.process(input, feedback, damp1, damp2);
+            }
+            for comb in &mut self.combs_r {
+                out_r += comb.process(input, feedback, damp1, damp2);
+            }
+            for ap in &mut self.allpasses_l {
+                out_l = ap.process(out_l);
+            }
+            for ap in &mut self.allpasses_r {
+                out_r = ap.process(out_r);
+            }
+            *l = in_l * dry_gain + out_l * wet_gain;
+            *r = in_r * dry_gain + out_r * wet_gain;
+        }
+    }
+}
+
+struct StereoReverbState {
+    position: usize,
+    verb: StereoReverb,
+}
+
+fn soft_limit(x: f32) -> f32 {
+    const KNEE: f32 = 0.85;
+    let abs = x.abs();
+    if abs <= KNEE {
+        x
+    } else {
+        let excess = abs - KNEE;
+        let head = 1.0 - KNEE;
+        x.signum() * (KNEE + head * (excess / head).tanh())
+    }
+}
+
+fn seat_pan(label: &str) -> Option<f32> {
+    let label = label.to_ascii_lowercase();
+    Some(if label.contains("violin ii") || label.contains("violin 2") {
+        -0.22
+    } else if label.contains("violin") {
+        -0.48
+    } else if label.contains("viola") {
+        0.16
+    } else if label.contains("cello") || label.contains("violoncello") {
+        0.42
+    } else if label.contains("double bass") || label.contains("contrabass") {
+        0.56
+    } else if label.contains("flute") || label.contains("piccolo") {
+        -0.24
+    } else if label.contains("oboe")
+        || label.contains("english horn")
+        || label.contains("cor anglais")
+    {
+        0.18
+    } else if label.contains("clarinet") {
+        -0.14
+    } else if label.contains("bassoon") {
+        0.26
+    } else if label.contains("horn") {
+        -0.34
+    } else if label.contains("trumpet") {
+        0.28
+    } else if label.contains("trombone") || label.contains("tuba") {
+        0.40
+    } else if label.contains("harp") {
+        -0.45
+    } else if label.contains("timpani") || label.contains("perc") || label.contains("drum") {
+        0.08
+    } else if label.contains("piano") || label.contains("organ") || label.contains("harpsichord") {
+        0.0
+    } else {
+        return None;
+    })
+}
+
+fn orchestral_pan(part: &Part, index: usize, total: usize) -> f32 {
+    let pan = part
+        .name
+        .as_deref()
+        .and_then(seat_pan)
+        .or_else(|| part.instrument.as_deref().and_then(seat_pan))
+        .unwrap_or_else(|| {
+            if total > 1 {
+                -0.45 + 0.90 * (index as f32 / (total - 1) as f32)
+            } else {
+                0.0
+            }
+        });
+    pan.clamp(-0.65, 0.65)
+}
+
 /// A prepared audition region. Buffers can be rendered independently and in any order.
 pub struct AudioRender {
     frames: usize,
     tones: Vec<Tone>,
     latest_ends: Vec<i64>,
     sampled: Vec<Mutex<SampleTrack>>,
+    reverb: Option<Mutex<StereoReverbState>>,
+    use_limiter: bool,
 }
 
 impl AudioRender {
@@ -152,6 +388,25 @@ impl AudioRender {
         audible: impl Fn(usize) -> bool,
         project: Option<&Path>,
     ) -> Result<Self> {
+        Self::with_options(
+            score,
+            performance,
+            range,
+            audible,
+            project,
+            &AudioRenderOptions::default(),
+        )
+    }
+
+    /// Render with optional default SoundFont, orchestral panning, and stereo room reverb.
+    pub fn with_options(
+        score: &Score,
+        performance: &Performance,
+        range: Range<f64>,
+        audible: impl Fn(usize) -> bool,
+        project: Option<&Path>,
+        options: &AudioRenderOptions<'_>,
+    ) -> Result<Self> {
         if !range.start.is_finite()
             || !range.end.is_finite()
             || range.start < 0.0
@@ -168,26 +423,89 @@ impl AudioRender {
             return Err(invalid("The audition range has no playable duration"));
         }
         let frames = frames as usize;
+        let width = if options.stereo_width.is_finite() {
+            options.stereo_width.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let reverb_wet = if options.reverb_wet.is_finite() {
+            options.reverb_wet.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let reverb_room = if options.reverb_room.is_finite() {
+            options.reverb_room.clamp(0.3, 0.88)
+        } else {
+            0.55
+        };
         let mut tones = Vec::new();
         let mut sampled = Vec::new();
         let mut banks = HashMap::new();
-        let parts = score.timelines().flat_map(|(timeline, _)| &timeline.parts);
-        for (index, (part, track)) in parts.zip(&performance.tracks).enumerate() {
+        let mut default_bank = None;
+        let parts: Vec<_> = score
+            .timelines()
+            .flat_map(|(timeline, _)| {
+                let count = timeline.parts.len();
+                timeline
+                    .parts
+                    .iter()
+                    .enumerate()
+                    .map(move |(local_index, part)| (part, local_index, count))
+            })
+            .collect();
+        for (index, ((part, local_index, timeline_parts), track)) in
+            parts.into_iter().zip(&performance.tracks).enumerate()
+        {
             if !audible(index) {
                 continue;
             }
             let frame = |time: crate::common::fraction::Fraction| {
                 ((clock.seconds(time.to_f64()) - origin) * rate).round() as i64
             };
+            let stage_pan = orchestral_pan(part, local_index, timeline_parts) * width;
             let default_program = part
                 .instrument
                 .as_deref()
                 .or(part.name.as_deref())
                 .and_then(named_program);
-            let choice = part.soundfont();
+            let explicit_choice = part.soundfont();
+            let has_custom_synth = part
+                .context_changes
+                .iter()
+                .any(|c| matches!(c.value, MetadataValue::Harmonics(_) | MetadataValue::Synth(_)));
+            let default_sf_path = if explicit_choice.is_none() && !has_custom_synth {
+                options.default_soundfont
+            } else {
+                None
+            };
+            let use_sampled = explicit_choice.is_some() || default_sf_path.is_some();
+            let base_program = track
+                .programs
+                .iter()
+                .rev()
+                .find(|(t, _)| t.to_f64() <= range.start)
+                .map(|(_, &p)| p)
+                .or_else(|| {
+                    track
+                        .notes
+                        .iter()
+                        .find(|n| {
+                            n.sounding_end.to_f64() > range.start && n.start.to_f64() < range.end
+                        })
+                        .and_then(|n| {
+                            track
+                                .programs
+                                .range(..=n.start)
+                                .next_back()
+                                .map(|(_, &p)| p)
+                        })
+                })
+                .or_else(|| part.midi_program().map(|p| p.saturating_sub(1)))
+                .or(default_program)
+                .unwrap_or(0);
             let mut sample_notes = Vec::new();
             let mut sample_controls = Vec::new();
-            if choice.is_some() {
+            if use_sampled {
                 for &(time, event) in &track.midi_events {
                     let t = time.to_f64();
                     if t > range.end || t < range.start - 1.0 {
@@ -202,6 +520,8 @@ impl AudioRender {
                     sample_controls.push(SampleControl { at, kind });
                 }
             }
+            let mut current_pizz = false;
+            let mut pizz_switches: Vec<(i64, bool, u8)> = Vec::new();
             for note in &track.notes {
                 if note.sounding_end.to_f64() <= range.start || note.start.to_f64() >= range.end {
                     continue;
@@ -211,7 +531,7 @@ impl AudioRender {
                 if end <= start {
                     continue;
                 }
-                if choice.is_some() {
+                if use_sampled {
                     sample_notes.push(SampleNote {
                         start,
                         end,
@@ -219,6 +539,18 @@ impl AudioRender {
                         cents: note.pitch.cents(),
                         velocity: note.velocity,
                     });
+                    if default_sf_path.is_some() {
+                        let note_program = track
+                            .programs
+                            .range(..=note.start)
+                            .next_back()
+                            .map(|(_, &p)| p)
+                            .unwrap_or(base_program);
+                        if note.pizzicato != current_pizz {
+                            pizz_switches.push((start, note.pizzicato, note_program));
+                            current_pizz = note.pizzicato;
+                        }
+                    }
                     if !note.expression.is_empty() {
                         let expr_frames: Vec<(i64, f64)> = note
                             .expression
@@ -281,18 +613,93 @@ impl AudioRender {
                         .map(|&(time, gain)| (frame(time), gain))
                         .collect(),
                     left,
+                    pan: (width > 0.0).then_some(stage_pan),
                     envelope,
                     partials,
                 });
             }
-            if let Some(choice) = choice.filter(|_| !sample_notes.is_empty()) {
-                let bank = project_bank(project, choice, &mut banks)?;
-                sampled.push(Mutex::new(SampleTrack::new(
-                    &bank,
-                    choice.clone(),
-                    sample_notes,
-                    sample_controls,
-                )?));
+            if !sample_notes.is_empty() {
+                if let Some(choice) = explicit_choice {
+                    let bank = project_bank(project, choice, &mut banks)?;
+                    sampled.push(Mutex::new(SampleTrack::new_with_options(
+                        &bank,
+                        choice.clone(),
+                        sample_notes,
+                        sample_controls,
+                        options.enable_sf_effects,
+                        stage_pan,
+                        false,
+                    )?));
+                } else if let Some(sf_path) = default_sf_path {
+                    let bank = if let Some(cached) = &default_bank {
+                        cached
+                    } else {
+                        default_bank.insert(read_bank(sf_path)?)
+                    };
+                    let has_bank0_preset = |prog: u8| {
+                        bank.get_presets().iter().any(|p| {
+                            p.get_bank_number() == 0 && p.get_patch_number() == i32::from(prog)
+                        })
+                    };
+                    let fallback_program = if has_bank0_preset(base_program) {
+                        base_program
+                    } else if has_bank0_preset(0) {
+                        0
+                    } else {
+                        bank.get_presets()
+                            .iter()
+                            .find(|p| {
+                                (0..=255).contains(&p.get_bank_number())
+                                    && (0..128).contains(&p.get_patch_number())
+                            })
+                            .map_or(0, |p| p.get_patch_number() as u8)
+                    };
+                    let resolve_program = |prog: u8| {
+                        if has_bank0_preset(prog) {
+                            prog
+                        } else {
+                            fallback_program
+                        }
+                    };
+                    for (time, &prog) in &track.programs {
+                        let t = time.to_f64();
+                        if t > range.end || t < range.start - 1.0 {
+                            continue;
+                        }
+                        sample_controls.push(SampleControl {
+                            at: frame(*time),
+                            kind: SampleControlKind::Program(resolve_program(prog)),
+                        });
+                    }
+                    let has_pizz = has_bank0_preset(45);
+                    if has_pizz {
+                        for (at, to_pizz, arco_program) in pizz_switches {
+                            let target = if to_pizz {
+                                45
+                            } else {
+                                resolve_program(arco_program)
+                            };
+                            sample_controls.push(SampleControl {
+                                at,
+                                kind: SampleControlKind::Program(target),
+                            });
+                        }
+                    }
+                    let choice = SoundFontChoice {
+                        file: sf_path.to_path_buf(),
+                        bank: 0,
+                        program: base_program.saturating_add(1).clamp(1, 128),
+                    };
+                    sampled.push(Mutex::new(SampleTrack::new_with_options(
+                        bank,
+                        choice,
+                        sample_notes,
+                        sample_controls,
+                        options.enable_sf_effects,
+                        stage_pan,
+                        true,
+                    )?));
+                }
             }
         }
         tones.sort_by_key(|tone| tone.start);
@@ -304,11 +711,20 @@ impl AudioRender {
                 latest
             })
             .collect();
+        let reverb = (reverb_wet > 0.0).then(|| {
+            Mutex::new(StereoReverbState {
+                position: 0,
+                verb: StereoReverb::new(SAMPLE_RATE, reverb_room, reverb_wet),
+            })
+        });
+        let use_limiter = reverb_wet > 0.0 || options.default_soundfont.is_some();
         Ok(Self {
             frames,
             tones,
             latest_ends,
             sampled,
+            reverb,
+            use_limiter,
         })
     }
 
@@ -334,6 +750,20 @@ impl AudioRender {
             if tone.start >= last {
                 break;
             }
+            let (l_gain, r_gain) = match tone.pan {
+                None => {
+                    if tone.left {
+                        (1.0, 0.64)
+                    } else {
+                        (0.64, 1.0)
+                    }
+                }
+                Some(pan) => {
+                    let p = (pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
+                    let angle = p * std::f32::consts::FRAC_PI_2;
+                    (angle.cos() * 1.16, angle.sin() * 1.16)
+                }
+            };
             for frame in first.max(tone.start)..last.min(tone.end) {
                 let age = (frame - tone.start) as f64;
                 let tail = (tone.end - frame - 1) as f64;
@@ -355,8 +785,8 @@ impl AudioRender {
                     .sum();
                 let sample = (tone.level * tone.gain_at(frame) * envelope * wave) as f32;
                 let index = (frame - first) as usize;
-                left[index] += sample * if tone.left { 1.0 } else { 0.64 };
-                right[index] += sample * if tone.left { 0.64 } else { 1.0 };
+                left[index] += sample * l_gain;
+                right[index] += sample * r_gain;
             }
         }
         for track in &self.sampled {
@@ -370,8 +800,35 @@ impl AudioRender {
                     self.frames,
                 );
         }
-        for sample in left[..length].iter_mut().chain(&mut right[..length]) {
-            *sample = sample.clamp(-1.0, 1.0);
+        if let Some(reverb) = &self.reverb {
+            let mut state = reverb
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if start != state.position {
+                state.verb.reset();
+                state.position = start;
+            }
+            state.verb.process(&mut left[..length], &mut right[..length]);
+            state.position = start + length;
+            let tail_start = self.frames.saturating_sub(160);
+            let end = start + length;
+            if end > tail_start {
+                for frame in tail_start.max(start)..end {
+                    let edge = (self.frames - frame - 1) as f32 / 160.0;
+                    let idx = frame - start;
+                    left[idx] *= edge;
+                    right[idx] *= edge;
+                }
+            }
+        }
+        if self.use_limiter {
+            for sample in left[..length].iter_mut().chain(&mut right[..length]) {
+                *sample = soft_limit(*sample);
+            }
+        } else {
+            for sample in left[..length].iter_mut().chain(&mut right[..length]) {
+                *sample = sample.clamp(-1.0, 1.0);
+            }
         }
         length
     }
@@ -586,4 +1043,163 @@ fn named_program(instrument: &str) -> Option<u8> {
         "recorder" => 74,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::fraction::Fraction;
+    use crate::core::{ContextChange, Duration, MetadataKey, MusicalEvent, Pitch, Timeline};
+
+    #[test]
+    fn stereo_reverb_creates_stereo_tail_and_resets() {
+        let mut verb = StereoReverb::new(SAMPLE_RATE, 0.55, 0.4);
+        let mut left = vec![0.0_f32; 4096];
+        let mut right = vec![0.0_f32; 4096];
+        left[0] = 1.0;
+        right[0] = 1.0;
+        verb.process(&mut left, &mut right);
+        let tail_l: f32 = left[1000..].iter().map(|s| s * s).sum();
+        let tail_r: f32 = right[1000..].iter().map(|s| s * s).sum();
+        assert!(tail_l > 1e-4, "expected non-silent left reverb tail, got {tail_l}");
+        assert!(tail_r > 1e-4, "expected non-silent right reverb tail, got {tail_r}");
+        let diff: f32 = left[1000..]
+            .iter()
+            .zip(&right[1000..])
+            .map(|(l, r)| (l - r).abs())
+            .sum();
+        assert!(diff > 1e-3, "expected stereo spread between L and R tails");
+
+        let mut left2 = vec![0.0_f32; 4096];
+        let mut right2 = vec![0.0_f32; 4096];
+        left2[0] = 1.0;
+        right2[0] = 1.0;
+        verb.reset();
+        verb.process(&mut left2, &mut right2);
+        assert_eq!(left, left2);
+        assert_eq!(right, right2);
+    }
+
+    #[test]
+    fn with_options_routes_default_sf2_keeps_custom_synth_and_preserves_dry_new() {
+        let sf_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/workspace/audition-test.sf2");
+        assert!(sf_path.is_file());
+
+        let mut ordinary = Part::new(Some("Violin".into()));
+        ordinary.add_event(
+            MusicalEvent::note(Pitch::from_midi(69), Duration::half())
+                .with_offset(Fraction::new(0, 1)),
+        );
+        let mut synth_part = Part::new(Some("Custom".into()));
+        synth_part.add_context_change(ContextChange {
+            key: MetadataKey::Harmonics,
+            value: MetadataValue::Harmonics(vec![0.0, 1.0]),
+            time_offset: Fraction::new(0, 1),
+        });
+        synth_part.add_event(
+            MusicalEvent::note(Pitch::from_midi(69), Duration::half())
+                .with_offset(Fraction::new(0, 1)),
+        );
+
+        let ordinary_score =
+            Score::default().with_timeline(Timeline::default().with_part(ordinary));
+        let ordinary_perf = Performance::from_score(&ordinary_score).unwrap();
+
+        let synth_score =
+            Score::default().with_timeline(Timeline::default().with_part(synth_part));
+        let synth_perf = Performance::from_score(&synth_score).unwrap();
+
+        let dry_a = AudioRender::new(&ordinary_score, &ordinary_perf, 0.0..0.5, |_| true).unwrap();
+        let dry_b = AudioRender::new(&ordinary_score, &ordinary_perf, 0.0..0.5, |_| true).unwrap();
+        let mut l1 = vec![0.0; 4410];
+        let mut r1 = vec![0.0; 4410];
+        let mut l2 = vec![0.0; 4410];
+        let mut r2 = vec![0.0; 4410];
+        dry_a.fill(4410, &mut l1, &mut r1);
+        dry_b.fill(4410, &mut l2, &mut r2);
+        assert_eq!(l1, l2);
+        assert_eq!(r1, r2);
+        assert!(dry_a.reverb.is_none());
+        assert!(!dry_a.use_limiter);
+
+        let sf_opts = AudioRenderOptions {
+            default_soundfont: Some(&sf_path),
+            stereo_width: 0.7,
+            reverb_wet: 0.0,
+            reverb_room: 0.55,
+            enable_sf_effects: false,
+        };
+        let sf_render = AudioRender::with_options(
+            &ordinary_score,
+            &ordinary_perf,
+            0.0..0.5,
+            |_| true,
+            None,
+            &sf_opts,
+        )
+        .unwrap();
+        let mut sf_l = vec![0.0; 4410];
+        let mut sf_r = vec![0.0; 4410];
+        sf_render.fill(4410, &mut sf_l, &mut sf_r);
+        let sf_energy: f32 = sf_l.iter().map(|s| s * s).sum();
+        assert!(sf_energy > 1e-4, "expected default SF2 audio output");
+        assert_ne!(sf_l, l1, "default SF2 render should differ from built-in synth");
+
+        let reverb_opts = AudioRenderOptions {
+            default_soundfont: Some(&sf_path),
+            stereo_width: 0.7,
+            reverb_wet: 0.2,
+            reverb_room: 0.6,
+            enable_sf_effects: false,
+        };
+        let rev_render = AudioRender::with_options(
+            &ordinary_score,
+            &ordinary_perf,
+            0.0..0.5,
+            |_| true,
+            None,
+            &reverb_opts,
+        )
+        .unwrap();
+        let mut rev_l = vec![0.0; 4410];
+        let mut rev_r = vec![0.0; 4410];
+        rev_render.fill(4410, &mut rev_l, &mut rev_r);
+        assert_ne!(rev_l, sf_l, "reverb should alter rendered signal");
+
+        // Seeking back to 0 should reset reverb cleanly and produce identical output.
+        let mut rev_l_repeat = vec![0.0; 4410];
+        let mut rev_r_repeat = vec![0.0; 4410];
+        rev_render.fill(0, &mut rev_l, &mut rev_r);
+        rev_render.fill(0, &mut rev_l_repeat, &mut rev_r_repeat);
+        assert_eq!(rev_l, rev_l_repeat);
+        assert_eq!(rev_r, rev_r_repeat);
+
+        // Part with @harmonics [0, 1] must stay on the built-in synth (880 Hz dominant).
+        let synth_render = AudioRender::with_options(
+            &synth_score,
+            &synth_perf,
+            0.0..0.5,
+            |_| true,
+            None,
+            &sf_opts,
+        )
+        .unwrap();
+        assert!(synth_render.sampled.is_empty());
+        let mut s_l = vec![0.0; 4410];
+        let mut s_r = vec![0.0; 4410];
+        synth_render.fill(4410, &mut s_l, &mut s_r);
+        let mag = |freq: f64| {
+            let step = freq * std::f64::consts::TAU / f64::from(SAMPLE_RATE);
+            s_l.iter()
+                .enumerate()
+                .map(|(i, &s)| f64::from(s) * ((4410 + i) as f64 * step).sin())
+                .sum::<f64>()
+                .abs()
+        };
+        assert!(
+            mag(880.0) > mag(440.0) * 10.0,
+            "expected @harmonics [0, 1] to dominate at 880 Hz"
+        );
+    }
 }

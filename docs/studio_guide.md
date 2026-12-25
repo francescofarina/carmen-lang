@@ -23,16 +23,19 @@ twelve parts with shared source files.
 Choose **Carmen Studio → Settings…** (⌘,). Under **Appearance**, set the
 **Color theme** to **System**, **Light**, or **Dark**, and choose the **Source
 text size** used by the score editor and Function Lab. Studio remembers both.
+Under **Audio**, configure **Default Sound** (bundled GeneralUser GS SoundFont
+with 287 General MIDI presets, or built-in synthesis), **Concert Reverb**
+(wet mix and room size), and **Stereo Stage Width**.
 Under **Notation**, set the default heading font or choose a LilyPond
 executable. Use **Use Automatic** to return to automatic LilyPond detection.
 
 ## Editing and playback
 
-Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). You can keep multiple scores open at once: **File → New Score** (⌘N) and **File → Open…** open separate windows (or bring an already-open score forward), and the **Window** menu switches between them. The editor shows line numbers, highlights Carmen syntax, and supports **Edit → Find** (⌘F). Drag the dividers to resize the file browser, source, score or inspector. Use the window toolbar to switch between **Piano Roll** and **Notation**, toggle the **Inspector**, or run and open scores; the **View** menu also toggles panels and focuses the source editor.
+Double-click a `.carmen` source file in Finder or choose **File → Open…** (⌘O). You can keep multiple scores open at once: **File → New Score** (⌘N) and **File → Open…** open separate windows (or bring an already-open score forward), and the **Window** menu switches between them. The editor shows line numbers, highlights Carmen syntax with ligatures, bracket matching, auto-closing pairs, and inline inlay hints (Forte labels and phrase durations), and supports **Edit → Find** (⌘F), comment toggle (**⌘/**), and whole-UI zoom (**⌘+** / **⌘-** / **⌘0**). Live diagnostics highlight errors as you type; press **⌥⌘.** for Quick Actions (missing semicolons, typo replacements, refactors, and formatting) and **⌃⌘J** for Go to Definition (including jumping into `include`d files). Drag the dividers to resize the file browser, source, score or inspector. Use the window toolbar to switch between **Piano Roll** and **Notation**, toggle the **Inspector**, or run and open scores; the **View** menu also toggles panels and focuses the source editor.
 
 Press **⌘K** to open the Command Palette. Type a command or an example name, use **↑** and **↓** to select a result, then press **Return**. Try `function lab` or `instrument study`. Press **Escape** to return to your previous focus. The same commands remain available in the menus.
 
-Type part of a name, for example `with_pi`, then press **Tab**. One match completes the name and several matches open a keyboard-selectable menu. Tab still indents when there’s no match. Use the **Complete Name** button above the editor or **Edit → Complete Name** (⌃⇧Space) to browse from an empty cursor position. Completion includes built-ins, your variables and functions, and declarations from the project’s includes. It works before running the score.
+Type part of a name, for example `with_pi`, then press **Tab**. One match completes the name and several matches open the completion popover. Inline signature help updates the active parameter as you type call arguments. Tab still indents when there’s no match. Use the **Complete Name** button above the editor or **Edit → Complete Name** (⌃⇧Space) to browse from an empty cursor position. Completion includes built-ins, your variables and functions, and declarations from the project’s includes. It works before running the score.
 
 Rest the pointer on a built-in name such as `range` or `with_rhythm` to read its parameters and purpose. You can also place the cursor on the name and choose **Edit → Show Function Help** (⌃⇧K). Studio includes a `carmen` command inside the app bundle at `Contents/MacOS/carmen`. Point an external editor to that executable with `--lsp` for completion, hover help, and syntax diagnostics. [Language server setup](language_manual.md#editor-integration)
 
@@ -59,12 +62,14 @@ Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Orig
 ### Choosing an audition instrument
 
 Use the **Audition output** menu in the transport to send playback to
-**Studio Audio** or a connected MIDI destination. In Studio Audio,
-`@midi_program` selects a built-in timbre and common names such as
-`@instrument "Cello";` select a fallback. Open **Instrument Study** to
-compare the same phrase on piano, pizzicato strings, cello and flute.
-Use MIDI output when you want a DAW or external instrument to receive
-the score’s program and controller data.
+**Studio Audio** or a connected MIDI destination. Studio Audio ships with the
+bundled GeneralUser GS SoundFont (287 General MIDI presets) and applies the
+**Default Sound**, **Concert Reverb** (wet/room), and **Stereo Stage Width**
+settings from **Settings → Audio**. `@midi_program` selects a preset and common
+names such as `@instrument "Cello";` select a fallback. Open **Instrument
+Study** to compare the same phrase on piano, pizzicato strings, cello and flute.
+Use MIDI output when you want a DAW or external instrument to receive the
+score’s program and controller data.
 
 Run the draft, then open **Parts** in the piano-roll inspector and click the
 piano-keys button for a player. Pick a built-in instrument such as Cello or
@@ -72,12 +77,19 @@ Flute directly from the menu, even before the first Save. The choice updates
 the part's opening General MIDI program and preserves its notes, transposition,
 and later program changes.
 
-For a sampled sound, choose **SoundFont Preset…**, open a `.sf2` SoundFont,
+For a custom sampled sound, choose **SoundFont Preset…**, open a `.sf2` SoundFont,
 pick a preset by name, and click **Apply**. If the score is untitled, Studio
 first asks where to save it. It uses an existing bank inside the score folder
 or copies an external bank into `SoundFonts` beside the entry file.
 
-Save the score to keep either choice in its Carmen source. To remove a
+To host a third-party instrument, assign an **AUv3** plug-in to any part from
+the same menu. Studio auto-opens the plug-in's native resizing window, defaults
+to **MIDI Channel 1**, provides per-part **gain/pan** and **articulation
+keyswitches**, and persists the rig in a `.carmen-studio.json` sidecar file
+beside the score. Offline WAV export and aligned delivery stems perform hybrid
+AUv3 + SoundFont bounces.
+
+Save the score to keep SoundFont or program choices in its Carmen source. To remove a
 SoundFont preset, open **SoundFont Preset…** and choose **Use Built-in Sound**.
 The SoundFont preset applies to Studio Audio, WAV exports and delivery stems.
 It stays with that player in the selected movement when you reorder the
@@ -331,7 +343,7 @@ After evaluating a named control with **Audition**, use **Save Trial Source…**
 
 ## Notation and export
 
-Switch to **Notation** to see the displayed take beside the code. Open the **Full Score** menu above the pages and choose a movement, then **All Players** or an individual player. Studio keeps an unambiguous selection by player ID or name after an edit or take change. If it cannot identify the selection, choose a score or player again.
+Switch to **Notation** to see the displayed take beside the code. Open the **Full Score** menu above the pages and choose a movement, then **All Players** or an individual player. Studio keeps an unambiguous selection by player ID or name after an edit or take change. If it cannot identify the selection, choose a score or player again. In the interactive engraved **Verovio** preview, click any note or measure to seek and select it, watch the live playhead highlight during playback, and press **↑** / **↓** to nudge the selected note's pitch directly in source.
 
 The upper **Export** group uses the last successful full-score result of the
 selected take. Choose **Run Score** after editing and check the displayed
@@ -400,6 +412,10 @@ partway through a bar. Some sequencers round the imported loop to a full bar.
 | Settings | ⌘, |
 | Command Palette | ⌘K |
 | Find in Source | ⌘F |
+| Toggle Comment | ⌘/ |
+| Go to Definition | ⌃⌘J |
+| Quick Actions | ⌥⌘. |
+| Zoom In / Out / Reset | ⌘+ / ⌘- / ⌘0 |
 | Complete Name | ⌃⇧Space |
 | Show Function Help | ⌃⇧K |
 | Run Score | ⌘Return |

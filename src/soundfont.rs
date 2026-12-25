@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 const MAX_FONT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_CACHED_BANKS: usize = 6;
 const CHUNK_FRAMES: usize = 1024;
 const BLOCK: usize = 8;
 
@@ -189,8 +190,8 @@ struct CachedBank {
     font: Arc<SoundFont>,
 }
 
-fn read_bank(path: &Path) -> Result<Arc<SoundFont>> {
-    static RECENT_BANK: Mutex<Option<CachedBank>> = Mutex::new(None);
+pub(crate) fn read_bank(path: &Path) -> Result<Arc<SoundFont>> {
+    static RECENT_BANK: Mutex<Vec<CachedBank>> = Mutex::new(Vec::new());
     let failure = |reason: &dyn std::fmt::Display| {
         invalid(format!("SoundFont '{}': {reason}", path.display()))
     };
@@ -204,19 +205,30 @@ fn read_bank(path: &Path) -> Result<Arc<SoundFont>> {
         ));
     }
     let modified = metadata.modified().map_err(|error| failure(&error))?;
-    let mut cache = RECENT_BANK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(bank) = cache
-        .as_ref()
-        .filter(|bank| bank.path == path && bank.len == metadata.len() && bank.modified == modified)
     {
-        return Ok(bank.font.clone());
+        let mut cache = RECENT_BANK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = cache.iter().position(|bank| {
+            bank.path == path && bank.len == metadata.len() && bank.modified == modified
+        }) {
+            let entry = cache.remove(pos);
+            let font = entry.font.clone();
+            cache.push(entry);
+            return Ok(font);
+        }
     }
     let file = File::open(path).map_err(|error| failure(&error))?;
     let mut reader = BufReader::new(file.take(metadata.len()));
     let font = Arc::new(SoundFont::new(&mut reader).map_err(|error| failure(&error))?);
-    *cache = Some(CachedBank {
+    let mut cache = RECENT_BANK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.retain(|bank| bank.path != path);
+    while cache.len() > MAX_CACHED_BANKS - 1 {
+        cache.remove(0);
+    }
+    cache.push(CachedBank {
         path: path.into(),
         len: metadata.len(),
         modified,
@@ -318,26 +330,51 @@ pub(crate) struct SampleTrack {
     origin: i64,
     position: i64,
     next: usize,
+    pan: f32,
     synths: Vec<Synthesizer>,
 }
 
 impl SampleTrack {
-    pub(crate) fn new(
+    pub(crate) fn new_with_options(
         font: &Arc<SoundFont>,
-        choice: SoundFontChoice,
+        mut choice: SoundFontChoice,
         notes: Vec<SampleNote>,
         controls: Vec<SampleControl>,
+        enable_effects: bool,
+        pan: f32,
+        allow_preset_fallback: bool,
     ) -> Result<Self> {
-        if !font.get_presets().iter().any(|p| {
-            p.get_bank_number() == i32::from(choice.bank)
-                && p.get_patch_number() + 1 == i32::from(choice.program)
-        }) {
-            return Err(invalid(format!(
-                "SoundFont '{}' has no bank {}, program {}",
-                choice.file.display(),
-                choice.bank,
-                choice.program
-            )));
+        let has_preset = |bank: u8, program: u8| {
+            font.get_presets().iter().any(|p| {
+                p.get_bank_number() == i32::from(bank)
+                    && p.get_patch_number() + 1 == i32::from(program)
+            })
+        };
+        if !has_preset(choice.bank, choice.program) {
+            if !allow_preset_fallback {
+                return Err(invalid(format!(
+                    "SoundFont '{}' has no bank {}, program {}",
+                    choice.file.display(),
+                    choice.bank,
+                    choice.program
+                )));
+            }
+            if has_preset(0, 1) {
+                choice.bank = 0;
+                choice.program = 1;
+            } else if let Some(preset) = font.get_presets().iter().find(|p| {
+                p.get_bank_number() >= 0
+                    && p.get_bank_number() <= 255
+                    && (0..128).contains(&p.get_patch_number())
+            }) {
+                choice.bank = preset.get_bank_number() as u8;
+                choice.program = (preset.get_patch_number() + 1) as u8;
+            } else {
+                return Err(invalid(format!(
+                    "SoundFont '{}' has no playable presets",
+                    choice.file.display()
+                )));
+            }
         }
         let mut events = Vec::with_capacity(notes.len() * 2 + controls.len());
         let mut channels = Vec::<Channel>::new();
@@ -383,7 +420,7 @@ impl SampleTrack {
         let origin = events.first().map_or(0, |event| event.at.min(0));
         let mut settings = SynthesizerSettings::new(SAMPLE_RATE as i32);
         settings.block_size = BLOCK;
-        settings.enable_reverb_and_chorus = false;
+        settings.enable_reverb_and_chorus = enable_effects;
         let count = channels
             .len()
             .div_ceil(if choice.bank < 128 { 15 } else { 1 });
@@ -397,6 +434,7 @@ impl SampleTrack {
             origin,
             position: origin,
             next: 0,
+            pan: pan.clamp(-1.0, 1.0),
             synths,
         };
         track.reset();
@@ -435,6 +473,15 @@ impl SampleTrack {
         if start < self.position {
             self.reset();
         }
+        let (l_gain, r_gain) = if self.pan.abs() > 1e-4 {
+            let p = (self.pan + 1.0) * 0.5;
+            (
+                ((1.0 - p).sqrt() * std::f32::consts::SQRT_2).min(1.15),
+                (p.sqrt() * std::f32::consts::SQRT_2).min(1.15),
+            )
+        } else {
+            (1.0, 1.0)
+        };
         let mut scratch_l = [0.0; CHUNK_FRAMES];
         let mut scratch_r = [0.0; CHUNK_FRAMES];
         let end = start + left.len() as i64;
@@ -500,12 +547,56 @@ impl SampleTrack {
                     for index in 0..count {
                         let frame = self.position as usize + index;
                         let edge = ((frame + 1).min(frames - frame - 1) as f32 / 160.0).min(1.0);
-                        left[offset + index] += scratch_l[index] * edge;
-                        right[offset + index] += scratch_r[index] * edge;
+                        left[offset + index] += scratch_l[index] * edge * l_gain;
+                        right[offset + index] += scratch_r[index] * edge * r_gain;
                     }
                 }
             }
             self.position += count as i64;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_track_strict_vs_fallback_and_pan() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/workspace/audition-test.sf2");
+        let font = read_bank(&path).unwrap();
+        let missing = SoundFontChoice {
+            file: path.clone(),
+            bank: 0,
+            program: 41,
+        };
+        assert!(SampleTrack::new_with_options(
+            &font,
+            missing.clone(),
+            Vec::new(),
+            Vec::new(),
+            false,
+            0.0,
+            false
+        )
+        .is_err());
+        let note = || SampleNote {
+            start: 0,
+            end: 8820,
+            key: 69,
+            cents: 0,
+            velocity: 100,
+        };
+        let mut track =
+            SampleTrack::new_with_options(&font, missing, vec![note()], Vec::new(), false, -0.5, true)
+                .unwrap();
+        assert_eq!((track.choice.bank, track.choice.program), (0, 1));
+        let mut l = vec![0.0; 2205];
+        let mut r = vec![0.0; 2205];
+        track.mix(0, &mut l, &mut r, 8820);
+        let energy_l: f32 = l.iter().map(|s| s * s).sum();
+        let energy_r: f32 = r.iter().map(|s| s * s).sum();
+        assert!(energy_l > energy_r * 2.0, "expected left pan bias: L={energy_l}, R={energy_r}");
     }
 }
