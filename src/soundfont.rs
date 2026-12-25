@@ -588,15 +588,25 @@ mod tests {
             cents: 0,
             velocity: 100,
         };
-        let mut track =
-            SampleTrack::new_with_options(&font, missing, vec![note()], Vec::new(), false, -0.5, true)
-                .unwrap();
+        let mut track = SampleTrack::new_with_options(
+            &font,
+            missing,
+            vec![note()],
+            Vec::new(),
+            false,
+            -0.5,
+            true,
+        )
+        .unwrap();
         assert_eq!((track.choice.bank, track.choice.program), (0, 1));
         let mut l = vec![0.0; 2205];
         let mut r = vec![0.0; 2205];
         track.mix(0, &mut l, &mut r, 8820);
         let energy_l: f32 = l.iter().map(|s| s * s).sum();
         let energy_r: f32 = r.iter().map(|s| s * s).sum();
-        assert!(energy_l > energy_r * 2.0, "expected left pan bias: L={energy_l}, R={energy_r}");
+        assert!(
+            energy_l > energy_r * 2.0,
+            "expected left pan bias: L={energy_l}, R={energy_r}"
+        );
     }
 }

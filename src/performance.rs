@@ -874,7 +874,10 @@ mod tests {
         add(3, vec![Attribute::Tremolo, Attribute::Staccato]);
         add(4, vec![Attribute::Harmonic, Attribute::Tremolo]);
         add(5, vec![Attribute::Pizzicato, Attribute::Harmonic]);
-        add(6, vec![Attribute::Arco, Attribute::ConSord, Attribute::Marcato]);
+        add(
+            6,
+            vec![Attribute::Arco, Attribute::ConSord, Attribute::Marcato],
+        );
         add(7, vec![Attribute::Staccatissimo, Attribute::Staccato]);
         add(8, vec![Attribute::Marcato, Attribute::Tenuto]);
 

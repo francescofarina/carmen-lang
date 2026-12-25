@@ -305,42 +305,47 @@ fn soft_limit(x: f32) -> f32 {
 
 fn seat_pan(label: &str) -> Option<f32> {
     let label = label.to_ascii_lowercase();
-    Some(if label.contains("violin ii") || label.contains("violin 2") {
-        -0.22
-    } else if label.contains("violin") {
-        -0.48
-    } else if label.contains("viola") {
-        0.16
-    } else if label.contains("cello") || label.contains("violoncello") {
-        0.42
-    } else if label.contains("double bass") || label.contains("contrabass") {
-        0.56
-    } else if label.contains("flute") || label.contains("piccolo") {
-        -0.24
-    } else if label.contains("oboe")
-        || label.contains("english horn")
-        || label.contains("cor anglais")
-    {
-        0.18
-    } else if label.contains("clarinet") {
-        -0.14
-    } else if label.contains("bassoon") {
-        0.26
-    } else if label.contains("horn") {
-        -0.34
-    } else if label.contains("trumpet") {
-        0.28
-    } else if label.contains("trombone") || label.contains("tuba") {
-        0.40
-    } else if label.contains("harp") {
-        -0.45
-    } else if label.contains("timpani") || label.contains("perc") || label.contains("drum") {
-        0.08
-    } else if label.contains("piano") || label.contains("organ") || label.contains("harpsichord") {
-        0.0
-    } else {
-        return None;
-    })
+    Some(
+        if label.contains("violin ii") || label.contains("violin 2") {
+            -0.22
+        } else if label.contains("violin") {
+            -0.48
+        } else if label.contains("viola") {
+            0.16
+        } else if label.contains("cello") || label.contains("violoncello") {
+            0.42
+        } else if label.contains("double bass") || label.contains("contrabass") {
+            0.56
+        } else if label.contains("flute") || label.contains("piccolo") {
+            -0.24
+        } else if label.contains("oboe")
+            || label.contains("english horn")
+            || label.contains("cor anglais")
+        {
+            0.18
+        } else if label.contains("clarinet") {
+            -0.14
+        } else if label.contains("bassoon") {
+            0.26
+        } else if label.contains("horn") {
+            -0.34
+        } else if label.contains("trumpet") {
+            0.28
+        } else if label.contains("trombone") || label.contains("tuba") {
+            0.40
+        } else if label.contains("harp") {
+            -0.45
+        } else if label.contains("timpani") || label.contains("perc") || label.contains("drum") {
+            0.08
+        } else if label.contains("piano")
+            || label.contains("organ")
+            || label.contains("harpsichord")
+        {
+            0.0
+        } else {
+            return None;
+        },
+    )
 }
 
 fn orchestral_pan(part: &Part, index: usize, total: usize) -> f32 {
@@ -469,10 +474,12 @@ impl AudioRender {
                 .or(part.name.as_deref())
                 .and_then(named_program);
             let explicit_choice = part.soundfont();
-            let has_custom_synth = part
-                .context_changes
-                .iter()
-                .any(|c| matches!(c.value, MetadataValue::Harmonics(_) | MetadataValue::Synth(_)));
+            let has_custom_synth = part.context_changes.iter().any(|c| {
+                matches!(
+                    c.value,
+                    MetadataValue::Harmonics(_) | MetadataValue::Synth(_)
+                )
+            });
             let default_sf_path = if explicit_choice.is_none() && !has_custom_synth {
                 options.default_soundfont
             } else {
@@ -808,7 +815,9 @@ impl AudioRender {
                 state.verb.reset();
                 state.position = start;
             }
-            state.verb.process(&mut left[..length], &mut right[..length]);
+            state
+                .verb
+                .process(&mut left[..length], &mut right[..length]);
             state.position = start + length;
             let tail_start = self.frames.saturating_sub(160);
             let end = start + length;
@@ -1061,8 +1070,14 @@ mod tests {
         verb.process(&mut left, &mut right);
         let tail_l: f32 = left[1000..].iter().map(|s| s * s).sum();
         let tail_r: f32 = right[1000..].iter().map(|s| s * s).sum();
-        assert!(tail_l > 1e-4, "expected non-silent left reverb tail, got {tail_l}");
-        assert!(tail_r > 1e-4, "expected non-silent right reverb tail, got {tail_r}");
+        assert!(
+            tail_l > 1e-4,
+            "expected non-silent left reverb tail, got {tail_l}"
+        );
+        assert!(
+            tail_r > 1e-4,
+            "expected non-silent right reverb tail, got {tail_r}"
+        );
         let diff: f32 = left[1000..]
             .iter()
             .zip(&right[1000..])
@@ -1106,8 +1121,7 @@ mod tests {
             Score::default().with_timeline(Timeline::default().with_part(ordinary));
         let ordinary_perf = Performance::from_score(&ordinary_score).unwrap();
 
-        let synth_score =
-            Score::default().with_timeline(Timeline::default().with_part(synth_part));
+        let synth_score = Score::default().with_timeline(Timeline::default().with_part(synth_part));
         let synth_perf = Performance::from_score(&synth_score).unwrap();
 
         let dry_a = AudioRender::new(&ordinary_score, &ordinary_perf, 0.0..0.5, |_| true).unwrap();
@@ -1144,7 +1158,10 @@ mod tests {
         sf_render.fill(4410, &mut sf_l, &mut sf_r);
         let sf_energy: f32 = sf_l.iter().map(|s| s * s).sum();
         assert!(sf_energy > 1e-4, "expected default SF2 audio output");
-        assert_ne!(sf_l, l1, "default SF2 render should differ from built-in synth");
+        assert_ne!(
+            sf_l, l1,
+            "default SF2 render should differ from built-in synth"
+        );
 
         let reverb_opts = AudioRenderOptions {
             default_soundfont: Some(&sf_path),

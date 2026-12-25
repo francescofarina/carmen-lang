@@ -128,7 +128,11 @@ pub fn source_completions_detailed(
         let b_exact_case = b.name.starts_with(prefix);
         b_exact_case
             .cmp(&a_exact_case)
-            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
             .then_with(|| a.name.cmp(&b.name))
     });
     items.truncate(60);
@@ -286,10 +290,7 @@ pub fn source_definition(
 
     let name = identifier_at(source, cursor)?;
     if let Some(range) = find_declaration_range(source, name) {
-        return Some(DefinitionTarget {
-            file: None,
-            range,
-        });
+        return Some(DefinitionTarget { file: None, range });
     }
 
     if let Some(entry_path) = entry.filter(|_| source.contains("include")) {
@@ -366,7 +367,9 @@ pub fn source_code_actions(
             .split_once(':')
             .is_some_and(|(prefix, _)| prefix.ends_with(".carmen"));
         if !is_cross_file
-            && (msg.contains("';'") || msg.contains("Expected ';'") || msg_lower.contains("semicolon"))
+            && (msg.contains("';'")
+                || msg.contains("Expected ';'")
+                || msg_lower.contains("semicolon"))
         {
             let mut target_pos = clamp_char_boundary(source, selection.start);
             let mut line_start = source[..target_pos].rfind('\n').map_or(0, |n| n + 1);
@@ -599,11 +602,7 @@ pub fn source_code_actions_json(
 
 // --- Shared helpers for LSP and IDE ---
 
-fn include_path_at_cursor(
-    source: &str,
-    cursor: usize,
-    entry: Option<&Path>,
-) -> Option<PathBuf> {
+fn include_path_at_cursor(source: &str, cursor: usize, entry: Option<&Path>) -> Option<PathBuf> {
     let base_dir = entry?.parent()?;
     let root = base_dir.canonicalize().ok()?;
     let tokens = crate::tokenize(source).ok()?;
@@ -838,11 +837,11 @@ fn extract_bad_identifier(
     let bad = bad?;
     let sel_start = clamp_char_boundary(source, selection.start);
     let sel_end = clamp_char_boundary(source, selection.end);
-    if sel_start < sel_end && &source[sel_start..sel_end] == bad {
+    if sel_start < sel_end && source[sel_start..sel_end] == *bad {
         return Some((bad, sel_start..sel_end));
     }
     if let Some(range) = super::identifier_range(source, sel_start) {
-        if &source[range.clone()] == bad {
+        if source[range.clone()] == *bad {
             return Some((bad, range));
         }
     }
@@ -1064,9 +1063,18 @@ mod tests {
         let src = "let transpose_local = 1;\nlet x = tr";
         let result = source_completions_detailed(src, src.len(), vec!["trumpet".into()]).unwrap();
         assert_eq!(result.range, (src.len() - 2)..src.len());
-        assert!(result.items.iter().any(|i| i.name == "transpose_local" && i.kind == "binding"));
-        assert!(result.items.iter().any(|i| i.name == "transpose" && i.kind == "function" && i.signature.is_some()));
-        assert!(result.items.iter().any(|i| i.name == "trumpet" && i.kind == "project"));
+        assert!(result
+            .items
+            .iter()
+            .any(|i| i.name == "transpose_local" && i.kind == "binding"));
+        assert!(result
+            .items
+            .iter()
+            .any(|i| i.name == "transpose" && i.kind == "function" && i.signature.is_some()));
+        assert!(result
+            .items
+            .iter()
+            .any(|i| i.name == "trumpet" && i.kind == "project"));
 
         let complete_src = "let xyz = 1;\nxyz";
         let exact = source_completions_detailed(complete_src, complete_src.len(), []).unwrap();
@@ -1077,8 +1085,14 @@ mod tests {
     fn completions_detailed_case_insensitive_and_keyword_dedup() {
         let src = "let sc = 1;\nSC";
         let result = source_completions_detailed(src, src.len(), []).unwrap();
-        assert!(result.items.iter().any(|i| i.name == "score" && i.kind == "keyword"));
-        assert!(result.items.iter().any(|i| i.name == "scale" && i.kind == "function"));
+        assert!(result
+            .items
+            .iter()
+            .any(|i| i.name == "score" && i.kind == "keyword"));
+        assert!(result
+            .items
+            .iter()
+            .any(|i| i.name == "scale" && i.kind == "function"));
         // Case-insensitive match with exact-case priority
         let src2 = "let Scale = 1;\nSc";
         let res2 = source_completions_detailed(src2, src2.len(), []).unwrap();
@@ -1131,7 +1145,10 @@ mod tests {
         let sym_cursor = entry_src.rfind("shared_theme").unwrap() + 2;
         let sym_target =
             source_definition(entry_src, sym_cursor, Some(&entry), &HashMap::new()).unwrap();
-        assert!(sym_target.file.as_ref().is_some_and(|p| p.ends_with("defs.carmen")));
+        assert!(sym_target
+            .file
+            .as_ref()
+            .is_some_and(|p| p.ends_with("defs.carmen")));
         assert_eq!(sym_target.range, 4..16);
 
         let _ = std::fs::remove_dir_all(&temp);
@@ -1141,8 +1158,12 @@ mod tests {
     fn inlay_hints_emit_forte_and_duration() {
         let src = "let pcs = {c4, e4, g4};\nlet phrase = 1/4 [c4, e4];\n";
         let hints = source_inlay_hints(src, None, &HashMap::new());
-        assert!(hints.iter().any(|h| h.kind == "forte" && h.label == ": 3-11"));
-        assert!(hints.iter().any(|h| h.kind == "duration" && h.label == ": 2 beats"));
+        assert!(hints
+            .iter()
+            .any(|h| h.kind == "forte" && h.label == ": 3-11"));
+        assert!(hints
+            .iter()
+            .any(|h| h.kind == "duration" && h.label == ": 2 beats"));
 
         let broken = "let x = [";
         assert!(source_inlay_hints(broken, None, &HashMap::new()).is_empty());
@@ -1189,8 +1210,11 @@ mod tests {
         let multi_src = "let x = 1/4 c4\nlet y = 1/4 e4;";
         let err = crate::parse(multi_src).unwrap_err();
         let err_offset = parser_offset(multi_src, err.span.start);
-        let multi_actions =
-            source_code_actions(multi_src, err_offset..err_offset, Some(&err.source.to_string()));
+        let multi_actions = source_code_actions(
+            multi_src,
+            err_offset..err_offset,
+            Some(&err.source.to_string()),
+        );
         let multi_fix = multi_actions
             .iter()
             .find(|a| a.title == "Insert missing ';'")
@@ -1201,9 +1225,11 @@ mod tests {
         // Skip quickfix when the previous code line already ends with ';' or diagnostic is cross-file.
         let already_semi = "let x = 1/4 c4;\nlet y = 1/4 e4;";
         let line2_pos = already_semi.find("let y").unwrap();
-        assert!(source_code_actions(already_semi, line2_pos..line2_pos, Some("Expected ';'"))
-            .iter()
-            .all(|a| a.title != "Insert missing ';'"));
+        assert!(
+            source_code_actions(already_semi, line2_pos..line2_pos, Some("Expected ';'"))
+                .iter()
+                .all(|a| a.title != "Insert missing ';'")
+        );
         assert!(source_code_actions(
             multi_src,
             err_offset..err_offset,
