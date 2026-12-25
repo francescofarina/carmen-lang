@@ -1,8 +1,7 @@
 //! The stdio transport for Carmen's editor services.
 
-use crate::editor::{source_completions, source_hover};
-use crate::errors::{CarmenError, Position};
-use crate::interpreter::builtins::function_help;
+use crate::editor::{parser_offset, source_completions, source_hover, source_signature_help};
+use crate::errors::CarmenError;
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
 use crate::project::ProjectSource;
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
@@ -211,7 +210,21 @@ fn answer(request: Request, docs: &Documents) -> Response {
             }).collect::<Vec<_>>();
             Some(json!(items))
         } else if method == "textDocument/signatureHelp" {
-            signature_help(&doc.text, cursor)
+            let help = source_signature_help(&doc.text, cursor)?;
+            let parameters: Vec<Value> = help
+                .parameters
+                .into_iter()
+                .map(|param| json!({"label": param}))
+                .collect();
+            Some(json!({
+                "signatures": [{
+                    "label": help.signature,
+                    "documentation": help.summary,
+                    "parameters": parameters,
+                }],
+                "activeSignature": 0,
+                "activeParameter": help.active_parameter,
+            }))
         } else {
             let (range, help) = source_hover(&doc.text, cursor, names())?;
             Some(json!({
@@ -410,105 +423,6 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-fn signature_help(source: &str, cursor: usize) -> Option<Value> {
-    let prefix = source.get(..cursor)?;
-    let mut stack: Vec<(char, Option<&str>, usize)> = Vec::new();
-    let mut chars = prefix.char_indices().peekable();
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_comment = false;
-
-    while let Some((index, ch)) = chars.next() {
-        if in_comment {
-            if ch == '\n' {
-                in_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '/' if chars.peek().is_some_and(|&(_, next)| next == '/') => {
-                chars.next();
-                in_comment = true;
-            }
-            '(' => {
-                let before = prefix[..index].trim_end();
-                let start = before
-                    .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                    .len();
-                let ident = &before[start..];
-                let callee = (!ident.is_empty()
-                    && !ident.starts_with(|c: char| c.is_ascii_digit()))
-                .then_some(ident);
-                stack.push(('(', callee, 0));
-            }
-            '[' | '{' => stack.push((ch, None, 0)),
-            ',' => {
-                if let Some(('(', _, param)) = stack.last_mut() {
-                    *param += 1;
-                }
-            }
-            ')' => {
-                if matches!(stack.last(), Some(('(', _, _))) {
-                    stack.pop();
-                }
-            }
-            ']' => {
-                if matches!(stack.last(), Some(('[', _, _))) {
-                    stack.pop();
-                }
-            }
-            '}' => {
-                if matches!(stack.last(), Some(('{', _, _))) {
-                    stack.pop();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let (_, Some(name), active_param) = stack
-        .iter()
-        .rev()
-        .find(|(delim, callee, _)| *delim == '(' && callee.is_some())?
-    else {
-        return None;
-    };
-    let help = function_help(name)?;
-    let parameters: Vec<Value> = if help.parameters.trim().is_empty() {
-        Vec::new()
-    } else {
-        help.parameters
-            .split(',')
-            .map(|param| json!({"label": param.trim()}))
-            .collect()
-    };
-    let active = if parameters.is_empty() {
-        0
-    } else {
-        (*active_param).min(parameters.len() - 1)
-    };
-    Some(json!({
-        "signatures": [{
-            "label": help.signature(),
-            "documentation": help.summary,
-            "parameters": parameters,
-        }],
-        "activeSignature": 0,
-        "activeParameter": active,
-    }))
-}
-
 fn project_drafts(docs: &Documents) -> Drafts {
     docs.values()
         .filter_map(|doc| Some((doc.path.clone()?, doc.text.clone())))
@@ -625,19 +539,16 @@ fn byte_offset(source: &str, line: u64, column: u64) -> Option<usize> {
     (units == column).then_some(start + text.len())
 }
 
-fn parser_offset(source: &str, position: Position) -> usize {
-    let Some(start) = line_start(source, position.line.saturating_sub(1) as u64) else {
-        return source.len();
-    };
-    let text = source[start..].split('\n').next().unwrap();
-    start
-        + text
-            .char_indices()
-            .nth(position.column.saturating_sub(1))
-            .map_or(text.len(), |(offset, _)| offset)
-}
-
 fn text_range(source: &str, range: Range<usize>) -> Value {
+    let clamp = |offset: usize| {
+        let mut pos = offset.min(source.len());
+        while pos > 0 && !source.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        pos
+    };
+    let start = clamp(range.start);
+    let end = clamp(range.end).max(start);
     let position = |offset| {
         let before = &source[..offset];
         let line_start = before.rfind('\n').map_or(0, |newline| newline + 1);
@@ -646,5 +557,5 @@ fn text_range(source: &str, range: Range<usize>) -> Value {
             "character": before[line_start..].encode_utf16().count()
         })
     };
-    json!({"start": position(range.start), "end": position(range.end)})
+    json!({"start": position(start), "end": position(end)})
 }

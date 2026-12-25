@@ -33,6 +33,36 @@ pub struct PerformanceTrack {
     pub midi_events: Vec<(Fraction, MidiEvent)>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PerformanceArticulation {
+    #[default]
+    Normal,
+    Staccato,
+    Staccatissimo,
+    Tenuto,
+    Marcato,
+    Pizzicato,
+    Tremolo,
+    Harmonic,
+    ConSord,
+}
+
+impl PerformanceArticulation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Staccato => "staccato",
+            Self::Staccatissimo => "staccatissimo",
+            Self::Tenuto => "tenuto",
+            Self::Marcato => "marcato",
+            Self::Pizzicato => "pizzicato",
+            Self::Tremolo => "tremolo",
+            Self::Harmonic => "harmonic",
+            Self::ConSord => "con_sord",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PerformanceNote {
     pub start: Fraction,
@@ -43,8 +73,15 @@ pub struct PerformanceNote {
     pub midi: u8,
     pub velocity: u8,
     pub pizzicato: bool,
+    pub articulation: PerformanceArticulation,
     pub(crate) expression: Vec<(Fraction, f64)>,
     pub source: Option<Box<NoteSource>>,
+}
+
+impl PerformanceNote {
+    pub fn expression_points(&self) -> &[(Fraction, f64)] {
+        &self.expression
+    }
 }
 
 /// An evaluated movement, with whole-note coordinates in the containing performance.
@@ -555,6 +592,7 @@ fn apply_hairpins(
 #[derive(Default, Clone, Copy)]
 struct Attack {
     staccato: bool,
+    tenuto: bool,
     accent: bool,
     marcato: bool,
     staccatissimo: bool,
@@ -583,6 +621,7 @@ fn append_notes(
     for event in events {
         let attack = Attack {
             staccato: inherited.staccato || event.attributes.contains(&Attribute::Staccato),
+            tenuto: inherited.tenuto || event.attributes.contains(&Attribute::Tenuto),
             accent: inherited.accent || event.attributes.contains(&Attribute::Accent),
             marcato: inherited.marcato || event.attributes.contains(&Attribute::Marcato),
             staccatissimo: inherited.staccatissimo
@@ -649,6 +688,25 @@ fn append_notes(
                     } else {
                         end
                     };
+                    let articulation = if style.pizzicato {
+                        PerformanceArticulation::Pizzicato
+                    } else if attack.harmonic {
+                        PerformanceArticulation::Harmonic
+                    } else if attack.tremolo {
+                        PerformanceArticulation::Tremolo
+                    } else if attack.con_sord {
+                        PerformanceArticulation::ConSord
+                    } else if attack.staccatissimo {
+                        PerformanceArticulation::Staccatissimo
+                    } else if attack.staccato {
+                        PerformanceArticulation::Staccato
+                    } else if attack.marcato {
+                        PerformanceArticulation::Marcato
+                    } else if attack.tenuto {
+                        PerformanceArticulation::Tenuto
+                    } else {
+                        PerformanceArticulation::Normal
+                    };
                     notes.push(PerformanceNote {
                         start,
                         end,
@@ -657,6 +715,7 @@ fn append_notes(
                         midi: midi as u8,
                         velocity,
                         pizzicato: style.pizzicato,
+                        articulation,
                         expression: Vec::new(),
                         source: event.source.clone(),
                     });
@@ -793,5 +852,55 @@ fn note_or_event(value: &Value) -> Option<MusicalEvent> {
         Value::MusicalEvent(event) => Some(event.clone()),
         Value::Rest => Some(MusicalEvent::rest(Duration::quarter())),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn articulation_metadata_and_precedence() {
+        let mut part = Part::new(Some("Violin".into()));
+        let mut add = |offset_num: u32, attrs: Vec<Attribute>| {
+            let mut ev = MusicalEvent::note(Pitch::from_midi(69), Duration::quarter())
+                .with_offset(Fraction::new(offset_num, 4));
+            ev.attributes = attrs;
+            part.add_event(ev);
+        };
+        add(0, vec![]);
+        add(1, vec![Attribute::Tenuto]);
+        add(2, vec![Attribute::Staccato, Attribute::Tenuto]);
+        add(3, vec![Attribute::Tremolo, Attribute::Staccato]);
+        add(4, vec![Attribute::Harmonic, Attribute::Tremolo]);
+        add(5, vec![Attribute::Pizzicato, Attribute::Harmonic]);
+        add(
+            6,
+            vec![Attribute::Arco, Attribute::ConSord, Attribute::Marcato],
+        );
+        add(7, vec![Attribute::Staccatissimo, Attribute::Staccato]);
+        add(8, vec![Attribute::Marcato, Attribute::Tenuto]);
+
+        let score = Score::default().with_timeline(Timeline::default().with_part(part));
+        let perf = Performance::from_score(&score).unwrap();
+        let notes = &perf.tracks[0].notes;
+        let at = |num: u32| {
+            notes
+                .iter()
+                .find(|n| n.start == Fraction::new(num, 4))
+                .unwrap()
+        };
+        assert_eq!(at(0).articulation, PerformanceArticulation::Normal);
+        assert_eq!(at(0).articulation.as_str(), "normal");
+        assert_eq!(at(1).articulation, PerformanceArticulation::Tenuto);
+        assert_eq!(at(2).articulation, PerformanceArticulation::Staccato);
+        assert_eq!(at(3).articulation, PerformanceArticulation::Tremolo);
+        assert_eq!(at(4).articulation, PerformanceArticulation::Harmonic);
+        assert_eq!(at(5).articulation, PerformanceArticulation::Pizzicato);
+        assert!(at(5).pizzicato);
+        assert_eq!(at(6).articulation, PerformanceArticulation::ConSord);
+        assert_eq!(at(7).articulation, PerformanceArticulation::Staccatissimo);
+        assert_eq!(at(8).articulation, PerformanceArticulation::Marcato);
+        assert!(at(0).expression_points().is_empty());
     }
 }
