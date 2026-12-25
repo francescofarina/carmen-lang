@@ -261,43 +261,6 @@ pub fn source_indentation(
     Some((range, replacement, caret))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::source_indentation;
-
-    #[test]
-    fn indents_drafts_without_treating_strings_or_comments_as_code() {
-        fn edit(marked: &str, key: char) -> Option<(String, usize)> {
-            let (before, after) = marked.split_once('§').unwrap();
-            let mut source = format!("{before}{after}");
-            let cursor = before.len();
-            let (range, replacement, caret) = source_indentation(&source, cursor..cursor, key)?;
-            let cursor = range.start + caret;
-            source.replace_range(range, &replacement);
-            Some((source, cursor))
-        }
-
-        assert_eq!(
-            edit("    part \"Écho\" {§  };", '\n'),
-            Some((
-                "    part \"Écho\" {\n        \n    };".into(),
-                "    part \"Écho\" {\n        ".len()
-            ))
-        );
-        assert_eq!(edit("\t[§", '\n'), Some(("\t[\n\t\t".into(), 5)));
-        assert_eq!(edit("[c4,§", '\n'), Some(("[c4,\n    ".into(), 9)));
-        assert_eq!(edit("  // {§", '\n'), Some(("  // {\n  ".into(), 9)));
-        assert_eq!(
-            edit("  let text = \"{\";§", '\n'),
-            Some(("  let text = \"{\";\n  ".into(), 20))
-        );
-        assert_eq!(edit("  let text = \"{§", '\n'), None);
-        assert_eq!(edit("{ // §}", '\n'), Some(("{ // \n    }".into(), 10)));
-        assert_eq!(edit("  [\n      §", ']'), Some(("  [\n  ]".into(), 7)));
-        assert_eq!(edit("  [\n      §", '}'), None);
-    }
-}
-
 /// A category used to color Carmen source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyntaxKind {
@@ -412,4 +375,41 @@ pub fn syntax_spans(source: &str) -> Vec<SyntaxSpan> {
         });
     }
     spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::source_indentation;
+
+    #[test]
+    fn indents_drafts_without_treating_strings_or_comments_as_code() {
+        fn edit(marked: &str, key: char) -> Option<(String, usize)> {
+            let (before, after) = marked.split_once('§').unwrap();
+            let mut source = format!("{before}{after}");
+            let cursor = before.len();
+            let (range, replacement, caret) = source_indentation(&source, cursor..cursor, key)?;
+            let cursor = range.start + caret;
+            source.replace_range(range, &replacement);
+            Some((source, cursor))
+        }
+
+        assert_eq!(
+            edit("    part \"Écho\" {§  };", '\n'),
+            Some((
+                "    part \"Écho\" {\n        \n    };".into(),
+                "    part \"Écho\" {\n        ".len()
+            ))
+        );
+        assert_eq!(edit("\t[§", '\n'), Some(("\t[\n\t\t".into(), 5)));
+        assert_eq!(edit("[c4,§", '\n'), Some(("[c4,\n    ".into(), 9)));
+        assert_eq!(edit("  // {§", '\n'), Some(("  // {\n  ".into(), 9)));
+        assert_eq!(
+            edit("  let text = \"{\";§", '\n'),
+            Some(("  let text = \"{\";\n  ".into(), 20))
+        );
+        assert_eq!(edit("  let text = \"{§", '\n'), None);
+        assert_eq!(edit("{ // §}", '\n'), Some(("{ // \n    }".into(), 10)));
+        assert_eq!(edit("  [\n      §", ']'), Some(("  [\n  ]".into(), 7)));
+        assert_eq!(edit("  [\n      §", '}'), None);
+    }
 }
