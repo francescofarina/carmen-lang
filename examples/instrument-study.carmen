@@ -1,0 +1,20 @@
+// Follow the leap to E in each bar. Listen to how long the last A rings.
+let motif = [
+    1/8 d4 mp, 1/8 f4, 1/4 a4,
+    1/8 e5 mf, 1/8 d5, 1/4 a4 p
+];
+
+score "Instrument Study" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Instrument Study" {
+            // Each whole-note offset starts a new bar in 4/4.
+            @midi_program 1; // Piano
+            @midi_event (1, "program", 46); // Pizzicato strings
+            @midi_event (2, "program", 43); // Cello
+            @midi_event (3, "program", 74); // Flute
+            repeat(motif, 4);
+        };
+    };
+};

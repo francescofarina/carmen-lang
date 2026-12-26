@@ -1,6 +1,8 @@
 //! Exact written-score analysis for passage inspection and revision comparison.
 
+mod attack_map;
 mod phrases;
+pub use attack_map::attack_map_svg;
 pub use phrases::{CadenceCandidate, EnsembleBoundary, PhraseSpan};
 
 use crate::common::fraction::Fraction;
@@ -49,7 +51,7 @@ pub struct VoiceAddress {
 
 pub struct VoiceAnalysis {
     pub address: VoiceAddress,
-    /// Distinct attacks, in whole notes. A chord has one attack.
+    /// Distinct attacks in whole notes. A chord counts once if any pitch starts a new note.
     pub attacks: BTreeSet<Fraction>,
     events: Vec<WrittenEvent>,
     sounding_shift: i32,
@@ -462,11 +464,7 @@ impl ScoreAnalysis {
                     written.sort_by_key(|event| {
                         (event.time.start, event.time.end, event.pitches.is_empty())
                     });
-                    let attacks = written
-                        .iter()
-                        .filter(|event| !event.pitches.is_empty())
-                        .map(|event| event.time.start)
-                        .collect();
+                    let attacks = written_attacks(&written);
                     notation.clefs.entry(ZERO).or_insert(Clef::Treble);
                     notation.keys.entry(ZERO).or_insert(KeySignature::Major(0));
                     analysis.voices.push(VoiceAnalysis {
@@ -1057,6 +1055,25 @@ fn compare_notation<T: PartialEq>(
         }
         previous = effective;
     }
+}
+
+fn written_attacks(events: &[WrittenEvent]) -> BTreeSet<Fraction> {
+    let mut attacks = BTreeSet::new();
+    let mut ties = BTreeMap::new();
+    for event in events {
+        let tied = event.attributes.contains(&Attribute::Tie);
+        for &(semitone, _, cents) in &event.pitches {
+            // Match playback ties by sounding pitch, including enharmonic spellings.
+            let pitch = (semitone, cents);
+            if ties.remove(&pitch) != Some(event.time.start) {
+                attacks.insert(event.time.start);
+            }
+            if tied {
+                ties.insert(pitch, event.time.end);
+            }
+        }
+    }
+    attacks
 }
 
 fn collect(

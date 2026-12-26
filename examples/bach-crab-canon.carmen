@@ -1,40 +1,44 @@
-// J. S. Bach, Canon a 2 cancrizans (Crab Canon) from The Musical Offering, BWV 1079 (1747).
-// A single 18-bar subject played forwards by Violin I and in exact retrograde by Violin II.
+// J. S. Bach, Musikalisches Opfer, BWV 1079, Canones diversi, no. 1, bars 1 to 18.
+// Alfred Dörffel, ed., Bach-Gesellschaft Ausgabe 31.2 (1885), p. 8.
+// https://ks15.imslp.org/files/imglnks/usimg/5/55/IMSLP10042-BWV1079-b.pdf#page=8
+// The original single line uses soprano clef. Both violins read at the same pitch in treble clef.
+// The violin scoring and playback tempo are editorial.
 
 let subject = [
-    // Bars 1–9: Royal Theme opening and chromatic descent
     1/2 [c4, eb4],
     1/2 [g4, ab4],
-    1/2 b3, 1/4 ~, 1/4 g4,
-    1/2 [g4, fs4],
-    1/2 [f4, e4],
+    // Bars 3 to 6. The half notes crossing barlines keep their ties in both directions.
+    1/2 b3, 1/4 ~,
+    1/2 [g4, fs4, f4, e4, eb4],
+    1/4 [d4, db4, c4],
+    1/4 [b3, g3, c4, f4],
     1/2 [eb4, d4],
-    1/2 [db4, c4],
-    1/2 [b3, g3],
-    1/4 [c4, d4, eb4, f4],
-    // Bars 10–18: Counterpoint returning in palindrome
-    1/8 [ab4, g4, bb4, g4, f4, d4, eb4, g4],
-    1/8 [d4, c4, b3, d4, eb4, d4, c4, b3],
-    1/8 [f3, g3, ab3, f3, g3, ab3, bb3, g3],
-    1/8 [g3, ab3, b3, g3, c4, bb3, ab3, g3],
-    1/8 [c4, b3, g3, b3, a3, b3, c4, d4],
-    1/8 [eb4, d4, c4, b3, a3, c4, d4, b3],
-    1/8 [eb4, d4, c4, g4, f4, d4, b3, g4],
-    1/8 [c4, d4], 1/4 f4, 1/8 [eb4, d4, c4, b3],
-    1/8 [g4, c5, eb5, g4, c5, eb5, d5, c5]
+    1/2 [c4, eb4],
+    // Bars 10 to 18
+    1/8 [g4, f4, g4, c5, g4, eb4, d4, eb4],
+    1/8 [f4, g4, a4, b4, c5, eb4, f4, g4],
+    1/8 [ab4, d4, eb4, f4, g4, f4, eb4, d4],
+    1/8 [eb4, f4, g4, ab4, bb4, ab4, g4, f4],
+    1/8 [g4, ab4, bb4, c5, db5, bb4, ab4, g4],
+    1/8 [a4, b4, c5, d5, eb5, c5, b4, a4],
+    1/8 [b4, c5, d5, eb5, f5, d5, g4, d5],
+    1/8 [c5, d5, eb5, f5, eb5, d5, c5, b4],
+    1/4 [c5, g4, eb4, c4]
 ];
 
 score "Crab Canon (BWV 1079)" {
-    @composer "Johann Sebastian Bach · BWV 1079";
+    @composer "Johann Sebastian Bach";
     @tempo 92;
-    @time_signature 2/2;
+    @time_signature 4/4;
     @key_signature "C minor";
     timeline {
         part "Violin I" {
+            @midi_program 41;
             @clef "treble";
             subject;
         };
         part "Violin II" {
+            @midi_program 41;
             @clef "treble";
             subject |> retrograde();
         };

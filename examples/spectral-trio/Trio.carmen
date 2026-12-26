@@ -1,7 +1,12 @@
 include "Partials.carmen";
 
+// First listen with staggered at 0. All three players enter on beats 1 and 3.
+// Change the first 0 to 1. The clarinet now enters on beats 1 and 2,
+// then holds its second note across the flute and cello attack on beat 3.
 control staggered(0, 0, 1);
 
+// Each measured partial becomes a line of half notes. Its level sets the
+// dynamics. Listen for the high flute fading faster than the low cello.
 let low = spectral_voice(spectral_frames, 1, 1/2);
 let middle = spectral_voice(spectral_frames, 2, 1/2);
 let high = spectral_voice(spectral_frames, 3, 1/2);

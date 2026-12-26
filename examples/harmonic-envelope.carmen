@@ -1,0 +1,20 @@
+// Listen for the octave emerging above the opening A.
+// Set filtered to 1 to soften that upper tone on the same melody.
+control filtered(0, 0, 1);
+let cutoff = if (filtered == 1) { 420; } else { 0; };
+
+score "Harmonic Envelope" {
+    @tempo 120;
+    @time_signature 4/4;
+    timeline {
+        part "Resonance" {
+            // Each note moves from a strong fundamental to a stronger second harmonic.
+            @harmonics [1, 0.1, 0];
+            @synth (12, 100, 0.85, 140, [0.2, 1, 0.3], cutoff);
+            1/1 a4 mp;
+            1/2 e4; 1/4 [g4, b4];
+            3/8 c5 mf; 1/8 b4; 1/4 [g4, e4];
+            1/1 a3 p;
+        };
+    };
+};

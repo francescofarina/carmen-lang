@@ -1453,6 +1453,77 @@ fn soundfont_presets_follow_the_selected_player_and_keep_tuned_audio_seekable() 
 }
 
 #[test]
+fn ensemble_studies_keep_distinct_players_and_a_shared_ending() {
+    for (source, programs, length) in [
+        (
+            include_str!("../../examples/mallet-trio.carmen"),
+            &[9, 11, 12][..],
+            7.0,
+        ),
+        (
+            include_str!("../../examples/string-quartet.carmen"),
+            &[40, 40, 41, 42],
+            6.0,
+        ),
+        (
+            include_str!("../../examples/wind-quintet.carmen"),
+            &[73, 68, 71, 60, 70],
+            6.0,
+        ),
+    ] {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected a score")
+        };
+        let performance = Performance::from_score(&score).unwrap();
+        assert_eq!(performance.tracks.len(), programs.len());
+        assert_eq!(performance.length.to_f64(), length);
+        for (track, program) in performance.tracks.iter().zip(programs) {
+            assert_eq!(track.programs.values().next(), Some(program));
+            assert_eq!(
+                track.notes.last().unwrap().end,
+                performance.length,
+                "{}",
+                track.name
+            );
+        }
+    }
+}
+
+#[test]
+fn repertoire_preserves_the_written_lengths_and_crab_canon_reversal() {
+    let play = |source| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected a score")
+        };
+        Performance::from_score(&score).unwrap()
+    };
+    // Count in whole notes, including Chopin's pickup and Bach's final half bar.
+    for (source, length) in [
+        (include_str!("../../examples/bach-invention-1.carmen"), 21.5),
+        (
+            include_str!("../../examples/chopin-prelude-op28-no4.carmen"),
+            25.25,
+        ),
+        (
+            include_str!("../../examples/satie-gymnopedie-1.carmen"),
+            29.25,
+        ),
+    ] {
+        assert_eq!(play(source).length.to_f64(), length);
+    }
+    let canon = play(include_str!("../../examples/bach-crab-canon.carmen"));
+    assert_eq!(canon.length.to_f64(), 18.0);
+    let first = &canon.tracks[0].notes;
+    let second = &canon.tracks[1].notes;
+    assert_eq!(first.len(), second.len());
+    for (a, b) in first.iter().zip(second.iter().rev()) {
+        assert_eq!(a.pitch, b.pitch);
+        assert_eq!(a.start + b.end, canon.length);
+        assert_eq!(a.end + b.start, canon.length);
+    }
+}
+
+#[test]
 fn bach_chorale_keeps_the_pickup_repeat_voices_and_fermatas() {
     let Value::Score(score) = run(include_str!("../../examples/bach-bwv-269.carmen")).unwrap()
     else {

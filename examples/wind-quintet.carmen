@@ -1,0 +1,68 @@
+// Estuary. Sound the opening F major ninth from the bottom up.
+// Write the clarinet a tone higher and the horn a fifth higher.
+// Their transposition metadata restores concert pitch in playback.
+let call = [1/4 a4 mp slur_start, 1/8 c5, 1/4 g4, 1/8 f4 slur_end];
+let reply = call |> with_pitches([g4, bb4, f4, d4]);
+let swell = [3/8 f3 p, 3/8 a3, 3/4 bb3];
+
+score "Estuary" {
+    @tempo 90;
+    @time_signature 6/8;
+    timeline {
+        part "Flute" {
+            @midi_program 74;
+            1/2 ~; 1/4 g5 pp;
+            3/8 a5; 3/8 f5;
+            3/4 ~;
+            reply |> transpose(12);
+            3/8 a5 mf; 1/8 [g5, f5, d5];
+            1/4 f5; 1/8 g5; 3/8 d5;
+            3/8 e5; 1/4 g5; 1/8 e5;
+            3/4 f5 p;
+        };
+        part "Oboe" {
+            @midi_program 69;
+            3/8 ~; 3/8 e5 p;
+            3/4 c5;
+            call; 3/4 ~;
+            3/8 c5; 3/8 a4;
+            1/4 bb4; 1/8 a4; 3/8 f4;
+            3/8 g4; 3/8 bb4;
+            3/4 a4 pp;
+        };
+        part "Clarinet in Bb" {
+            @midi_program 72;
+            @transpose_instrument (-1, -2);
+            1/4 ~; 1/2 d5 p;
+            3/8 b4; 3/8 g4;
+            3/4 g4; 3/4 f4;
+            call |> transpose(2);
+            reply |> transpose(2);
+            3/8 e4; 3/8 fs4;
+            3/4 g4 pp;
+        };
+        part "Horn in F" {
+            @midi_program 61;
+            @transpose_instrument (-4, -7);
+            1/8 ~; 1/4 e4 p; 3/8 e4;
+            3/4 c4;
+            3/8 c4; 3/8 e4;
+            3/4 a3;
+            swell |> transpose(7) |> hairpin("crescendo");
+            3/4 d4 mp;
+            3/4 e4 pp;
+        };
+        part "Bassoon" {
+            @midi_program 71;
+            @clef "bass";
+            3/4 f3 p;
+            3/8 d3; 3/8 a2;
+            3/8 f3; 3/8 a2;
+            3/8 bb2; 3/8 c3;
+            3/8 d3; 3/8 f3;
+            3/8 bb2; 3/8 g2;
+            3/8 c3; 1/4 g2; 1/8 c3;
+            3/4 f2 pp;
+        };
+    };
+};

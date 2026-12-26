@@ -1,5 +1,9 @@
 include "Tuning.carmen";
 
+// The flute divides the octave into 19 equal steps from A = 432 Hz.
+// The cello uses 12 equal steps and ends on A = 440 Hz.
+// Listen for the beating as the flute returns to degree 0 over that held A.
+// Change 432 to 440 below and replay the last beat to hear the two parts meet.
 let upper = for (degree in [0, 3, 6, 11, 9, 6, 3, 0]) {
     tuning_pitch(432, degree, scala_steps);
 };

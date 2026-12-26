@@ -1,21 +1,19 @@
-// Frédéric Chopin, Prelude in E minor, Op. 28 No. 4 (1839) — Largo.
-// Showcases dynamic hairpins, @tempo_ramp rubato, chromatic voice leading, and sustain pedal.
+// Frédéric Chopin, Prelude in E minor, Op. 28 No. 4, pickup and mm. 1–25.
+// First German edition, Breitkopf & Härtel, Leipzig, 1839, plate 6088, p. 7.
+// https://ks15.imslp.org/files/imglnks/usimg/9/95/IMSLP85374-PMLP02344-Chopin_Op_28_Breitkopf_6088_first.pdf#page=7
+// Tempo, ramps and opening balance are playback choices. The turn in m. 16
+// stays an ornament. The pianist sets the length of the pause in m. 23.
 
-def pulse_bar(chord_a, chord_b) {
-    [1/8 [chord_a, chord_a, chord_a, chord_a],
-     1/8 [chord_b, chord_b, chord_b, chord_b]] |> pedal();
-};
+// Expand the slashed half notes into four eighth-note attacks.
+def pulse(n, chord) { repeat(1/8 chord, n); };
+let opening = [3/4 b4, 1/4 c5];
 
-def pulse_whole(ch) {
-    (1/8 [ch, ch, ch, ch, ch, ch, ch, ch]) |> pedal();
-};
-
-score "Prelude in E Minor, Op. 28 No. 4" {
-    @composer "Frédéric Chopin · Op. 28 No. 4 (1839)";
+score "Prelude in E minor, Op. 28 No. 4" {
+    @composer "Frédéric Chopin";
     @tempo 56;
-    @tempo_ramp (duration(61, 4), duration(71, 4), 68, "stretto");
-    @tempo_ramp (duration(71, 4), duration(79, 4), 52, "rit.");
-    @tempo_ramp (duration(89, 4), duration(99, 4), 42, "smorzando");
+    @tempo_ramp (duration(61, 4), duration(65, 4), 68, "stretto");
+    @tempo_ramp (duration(69, 4), duration(73, 4), 56, "dim.");
+    @tempo_ramp (duration(84, 4), duration(91, 4), 42, "smorz.");
     @time_signature 2/2;
     @key_signature "E minor";
     timeline {
@@ -25,66 +23,75 @@ score "Prelude in E Minor, Op. 28 No. 4" {
             staff 1 {
                 @clef "treble";
                 @rehearsal "Largo";
-                // Pickup + Bars 1–12
-                1/4 b4 p slur_start;
-                3/4 g5; 1/4 fs5;
-                1/1 fs5;
-                3/4 fs5; 1/4 f5;
-                1/1 e5;
-                3/4 e5; 1/4 d5;
-                3/4 d5; 1/4 c5;
-                3/4 c5; 1/4 b4;
-                3/4 b4; 1/4 a4;
-                (3/4 a4) |> hairpin("diminuendo"); 1/4 g4;
-                1/4 [fs4, g4, a4, fs4];
-                1/1 b4 slur_end;
-                3/4 ~; 1/4 b4 p slur_start;
-                // Bars 13–25: Return, stretto climax, and cadence
-                @rehearsal "Stretto & Cadence";
-                3/4 g5; 1/4 fs5;
-                3/4 fs5; 1/4 f5;
-                3/4 f5; 1/4 e5;
-                (1/4 [e5, f5, e5, ds5]) |> hairpin("crescendo");
-                (1/4 [e5, c6, b5, a5] f) |> hairpin("diminuendo");
-                3/4 a5 mp; 1/4 g5;
-                3/4 g5; 1/4 fs5;
-                3/4 fs5 p; 1/4 e5;
-                3/4 e5 pp; 1/4 d5;
-                1/2 c5; 1/2 b4;
-                1/2 b4 slur_end; 1/2 ~;
-                1/1 (ds4, fs4, b4) pp;
-                1/1 (e4, g4, b4) ppp fermata;
+                3/16 b3 p slur_start; 1/16 b4;
+                // 1–5
+                opening; opening; opening;
+                3/4 b4; 1/4 bb4;
+                3/4 a4; 1/4 b4 slur_end;
+                // 6–12
+                3/4 a4 slur_start; 1/4 b4;
+                3/4 a4; 3/16 b4; 1/16 a4;
+                3/4 a4 slur_end; 1/4 gs4 accent tie;
+                1/4 gs4;
+                [1/8 a4 slur_start, 1/8 b4] |> hairpin("crescendo");
+                (1/8 [d5, c5, e4, a4]) |> hairpin("diminuendo");
+                3/4 fs4 slur_end; 1/4 a4 slur_start;
+                3/4 fs4 slur_end; with_grace(1/4 a4, 1/8 b4, slashed = true);
+                1/8 g4 slur_start; 1/8 fs4;
+                [1/8 c4 accent, 1/8 [b3, ds4, fs4], 1/12 d5] |> hairpin("crescendo");
+                1/12 c5; 1/12 b4 slur_end;
+                // 13–17
+                3/4 b4 slur_start; 1/4 c5; opening; opening;
+                [3/16 b4, 1/16 as4, 1/4 as4 turn] |> hairpin("crescendo");
+                [1/4 g5, 3/16 fs5, 1/16 e5] |> hairpin("diminuendo");
+                1/8 [e5, ds5, c6, ds5] f;
+                (1/8 [ds5, e5, g5, b4]) |> hairpin("diminuendo");
+                // 18–25
+                1/8 [d5, c5]; 1/12 [e5, e4, a4]; 3/8 fs4; 1/8 a4 slur_end;
+                3/4 fs4 p; with_grace(1/4 a4, 1/8 b4, slashed = true);
+                3/4 fs4 tie; 3/16 fs4;
+                [1/16 e4 slur_start, 3/4 e4] |> hairpin("crescendo");
+                1/4 fs4;
+                3/4 e4; 1/4 fs4;
+                1/2 e4 slur_end; 1/2 ~ fermata;
+                1/2 e4 pp slur_start; 1/2 ds4;
+                1/1 e4 fermata slur_end;
             };
             staff 2 {
                 @clef "bass";
                 1/4 ~;
-                // Bars 1–12: Chromatic descending chord pulses
-                pulse_whole((g3, b3, e4)) |> with_dynamics(repeat("p", 8));
-                pulse_bar((fs3, a3, e4), (f3, a3, e4));
-                pulse_bar((f3, a3, d4), (e3, gs3, d4));
-                pulse_bar((e3, g3, d4), (e3, g3, cs4));
-                pulse_bar((e3, g3, c4), (d3, g3, c4));
-                pulse_whole((d3, fs3, c4));
-                pulse_bar((d3, fs3, b3), (c3, fs3, b3));
-                pulse_bar((c3, e3, b3), (c3, e3, a3));
-                pulse_bar((b2, e3, a3), (b2, ds3, a3));
-                pulse_bar((b2, d3, g3), (b2, cs3, g3));
-                pulse_whole((b2, ds3, fs3));
-                pulse_whole((a2, b2, ds3, fs3)) |> with_dynamics(repeat("pp", 8));
-                // Bars 13–25
-                pulse_whole((g3, b3, e4)) |> with_dynamics(repeat("p", 8));
-                pulse_bar((fs3, a3, e4), (f3, a3, e4));
-                pulse_bar((f3, a3, d4), (e3, gs3, d4));
-                pulse_bar((e3, g3, c4), (e3, g3, cs4)) |> hairpin("crescendo");
-                pulse_bar((e3, a3, c4), (ds3, a3, c4)) |> with_dynamics(repeat("f", 8)) |> hairpin("diminuendo");
-                pulse_bar((d3, g3, b3), (c3, g3, b3)) |> with_dynamics(repeat("mp", 8));
-                pulse_bar((c3, e3, a3), (b2, ds3, a3));
-                pulse_bar((b2, e3, g3), (a2, e3, g3)) |> with_dynamics(repeat("p", 8));
-                pulse_bar((a2, c3, fs3), (b2, e3, g3)) |> with_dynamics(repeat("pp", 8));
-                pulse_bar((b2, e3, g3), (b2, ds3, fs3));
-                1/2 (a2, b2, ds3, fs3) pp; 1/2 ~;
-                1/1 (b1, b2, a3) pp;
-                1/1 (e2, b2, g3) ppp fermata;
+                // 1–5
+                pulse(8, (g3, b3, e4)) |> with_dynamics(repeat("pp", 8));
+                pulse(4, (fs3, a3, e4)); pulse(4, (fs3, a3, eb4));
+                pulse(4, (f3, a3, eb4)); pulse(2, (f3, a3, d4)); pulse(2, (f3, gs3, d4));
+                pulse(4, (e3, gs3, d4)); pulse(2, (e3, g3, d4)); pulse(2, (e3, g3, cs4));
+                pulse(4, (e3, g3, c4)); pulse(4, (e3, fs3, c4));
+                // 6–12
+                pulse(4, (e3, fs3, c4)); pulse(4, (ds3, fs3, c4));
+                pulse(8, (d3, fs3, c4));
+                pulse(4, (d3, f3, c4)); pulse(4, (d3, f3, b3));
+                pulse(2, (c3, e3, b3)); pulse(6, (c3, e3, a3));
+                pulse(2, (b2, e3, a3)); pulse(2, (b2, ds3, a3)); pulse(4, (c3, e3, a3));
+                pulse(8, (b2, ds3, a3));
+                1/4 (b2, ds3, a3); 1/4 ~; 1/2 ~;
+                // 13–17
+                pulse(8, (g3, b3, e4));
+                pulse(4, (fs3, a3, e4)); pulse(4, (f3, a3, eb4));
+                pulse(2, (f3, ab3, eb4)); pulse(2, (f3, ab3, d4)); pulse(4, (e3, gs3, d4));
+                pulse(2, (e3, g3, d4)); pulse(2, (e3, g3, cs4));
+                pulse(2, (cs3, e3, as3)); pulse(2, (c3, e3, a3));
+                [1/8 (b1, b2) f, pulse(3, (a3, c4, fs4, a4))] |> pedal();
+                1/8 (g3, b3, ds4, fs4); pulse(3, (g3, b3, e4));
+                // 18–25
+                pulse(2, (a3, c4, e4)); (1/8 [a2, (e3, fs3, c4)]) |> pedal();
+                pulse(2, (b2, e3, b3)); pulse(2, (c3, e3, a3));
+                pulse(4, (b2, e3, b3)) |> with_dynamics(repeat("p", 4)); pulse(4, (c3, e3, a3));
+                pulse(4, (b2, e3, b3)); pulse(2, (b2, ds3, b3)); pulse(2, (b2, ds3, a3));
+                pulse(4, (c3, g3)); pulse(2, (c3, bb3)); pulse(2, (c3, e3, a3));
+                pulse(2, (b2, e3, a3)); pulse(2, (b2, e3, gs3)); pulse(4, (b2, e3, g3));
+                1/2 (bb2, c3, g3); 1/2 ~ fermata;
+                1/2 (b1, b2, e3, fs3, b3) pp; 1/2 (b1, fs2, b2, ds3, fs3, b3);
+                1/1 (e1, e2, e3, g3, b3) fermata;
             };
         };
     };

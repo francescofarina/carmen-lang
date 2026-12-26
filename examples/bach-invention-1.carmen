@@ -1,23 +1,17 @@
-// J. S. Bach, Invention No. 1 in C major, BWV 772 (1723).
-// Showcases user-defined imitation, diatonic inversion, and transposition over a grand staff.
+// J. S. Bach, Invention No. 1 in C major, BWV 772, bars 1 to 22.
+// Carl Ferdinand Becker, ed., Bach-Gesellschaft Ausgabe 3 (1853), p. 1.
+// https://s9.imslp.org/files/imglnks/usimg/1/11/IMSLP00747-BWV0772.pdf
+// Harpsichord and tempo are playback choices. The final arpeggio is played as a block chord.
+// The short upper trills in bars 1, 2, 5, 6 and 8 are omitted. The bass mordent in bar 13 is marked.
 
-let head = [1/16 ~, 1/16 [c4, d, e, f, d, e, c]];
-let tail = 1/8 [g4, c5, b4, c5];
-let subject = [head, tail];
-
-let c_major = scale(c3, "major", 3);
-let g_major = scale(g3, "major", 3);
+let head = [1/16 ~, 1/16 [c4, d4, e4, f4, d4, e4, c4]];
 
 def imitate(phrase, semitones) {
     phrase |> transpose(semitones);
 };
 
-def invert_diatonic(phrase, axis, scale_ref) {
-    phrase |> invert(axis) |> tonality_map(scale_ref);
-};
-
-score "Invention No. 1 in C Major (BWV 772)" {
-    @composer "Johann Sebastian Bach · BWV 772";
+score "Invention No. 1 in C major (BWV 772)" {
+    @composer "Johann Sebastian Bach";
     @tempo 96;
     @time_signature 4/4;
     @key_signature "C";
@@ -26,30 +20,66 @@ score "Invention No. 1 in C Major (BWV 772)" {
             @midi_program 7;
             staff 1 {
                 @clef "treble";
-                @rehearsal "Exposition";
-                subject;
-                imitate(subject, 7);
-                @rehearsal "Inversion Episode";
-                invert_diatonic(head, e4, c_major) |> transpose(12);
-                invert_diatonic(head, d4, c_major) |> transpose(12);
-                invert_diatonic(head, c4, c_major) |> transpose(12);
-                1/8 [c5, d, b4, g4];
-                @rehearsal "Dominant & Return";
-                1/4 g4; 1/8 [g4, a, b, c5, d, b4];
-                imitate(subject, 7);
-                invert_diatonic(subject, e4, c_major) |> transpose(12);
-                1/16 [f4, e, d, c, d, f, e, d]; 1/4 [b4, c5];
+                // Bars 1 to 3
+                head; 1/8 [g4, c5, b4, c5];
+                1/16 [d5, g4, a4, b4, c5, a4, b4, g4]; 1/8 [d5, g5, f5, g5];
+                1/16 [e5, a5, g5, f5, e5, g5, f5, a5, g5, f5, e5, d5, c5, e5, d5, f5];
+                // Bars 4 to 7
+                1/16 [e5, d5, c5, b4, a4, c5, b4, d5, c5, b4, a4, g4, fs4, a4, g4, b4];
+                1/8 [a4, d4]; 3/16 c5; 1/16 [d5, b4, a4, g4, fs4, e4, g4, fs4, a4];
+                1/16 [g4, b4, a4, c5, b4, d5, c5, e5, d5]; 1/32 [b4, c5]; 1/16 [d5, g5]; 1/8 b4; 1/16 [a4, g4];
+                1/8 g4; 1/8 ~; 1/4 ~; imitate(head, 7);
+                // Bars 8 to 11
+                1/8 fs4; 1/8 ~; 1/4 ~; 1/16 ~; 1/16 [a4, b4, c5, d5, b4, c5, a4];
+                1/8 b4; 1/8 ~; 1/4 ~; 1/16 ~; 1/16 [d5, c5, b4, a4, c5, b4, d5];
+                1/8 c5; 1/8 ~; 1/4 ~; 1/16 ~; 1/16 [e5, d5, c5, b4, d5, cs5, e5];
+                1/8 [d5, cs5, d5, e5, f5, a4, b4, cs5];
+                // Bars 12 to 14
+                1/8 [d5, fs4, gs4, a4, b4, c5]; 1/4 d5 tie;
+                1/16 [d5, e4, fs4, gs4, a4, fs4, gs4, e4, e5, d5, c5, e5, d5, c5, b4, d5];
+                1/16 [c5, a5, gs5, b5, a5, e5, f5, d5, gs4, f5, e5, d5]; 1/8 c5; 1/16 [b4, a4];
+                // Bars 15 to 18
+                1/16 [a4, a5, g5, f5, e5, g5, f5, a5]; 1/2 g5 tie;
+                1/16 [g5, e5, f5, g5, a5, f5, g5, e5]; 1/2 f5 tie;
+                1/16 [f5, g5, f5, e5, d5, f5, e5, g5]; 1/2 f5 tie;
+                1/16 [f5, d5, e5, f5, g5, e5, f5, d5]; 1/2 e5 tie;
+                // Bars 19 to 22
+                1/16 [e5, c5, d5, e5, f5, d5, e5, c5, d5, e5, f5, g5, a5, f5, g5, e5];
+                1/16 [f5, g5, a5, b5, c6, a5, b5, g5]; 1/8 [c6, g5, e5]; 1/16 [d5, c5];
+                1/16 [c5, bb4, a4, g4, f4, a4, g4, bb4, a4, b4, c5, e4, d4, c5, f4, b4];
+                1/2 (e4, g4, c5) fermata;
             };
             staff 2 {
                 @clef "bass";
+                // Bars 1 to 3
                 1/2 ~; imitate(head, -12);
-                imitate(tail, -12); imitate(head, -5);
-                1/8 [g3, b, d4, b3, c4, e, g, e];
-                1/8 [f4, a, d, f, g, b3, d4, g3];
-                imitate(subject, -5);
-                1/8 [g3, b, d4, g]; invert_diatonic(head, b3, g_major);
-                1/8 [c4, b3, c4, a3]; invert_diatonic(head, e4, c_major);
-                1/8 [f3, a, g, g2]; 1/2 c3;
+                1/8 [g3, g2]; 1/4 ~; imitate(head, -5);
+                1/8 [c4, b3, c4, d4, e4, g3, a3, b3];
+                // Bars 4 to 7
+                1/8 [c4, e3, fs3, g3, a3, b3]; 1/4 c4 tie;
+                1/16 [c4, d3, e3, fs3, g3, e3, fs3, d3]; 1/8 [g3, b2, c3, d3];
+                1/8 [e3, fs3, g3, e3]; 3/16 b2; 1/16 c3; 1/8 [d3, d2];
+                imitate(head, -17); 1/8 [d3, g3, fs3, g3];
+                // Bars 8 to 11
+                1/16 [a3, d3, e3, fs3, g3, e3, fs3, d3]; 1/8 [a3, d4, c4, d4];
+                1/16 g3; @clef "treble"; 1/16 [g4, f4, e4, d4, f4, e4, g4]; 1/8 [f4, e4, f4, d4];
+                1/16 [e4, a4, g4, f4, e4, g4, f4, a4]; 1/8 [g4, f4, g4, e4];
+                1/16 [f4, bb4, a4, g4, f4, a4, g4, bb4, a4, g4, f4, e4, d4, f4, e4, g4];
+                // Bars 12 to 14
+                1/16 [f4, e4, d4, c4, b3, d4, c4, e4, d4, c4, b3, a3, gs3, b3, a3, c4];
+                @clef "bass";
+                1/8 [b3, e3]; 3/16 d4 mordent; 1/16 [e4, c4, b3, a3, g3, fs3, a3, gs3, b3];
+                1/16 [a3, c4, b3, d4, c4, e4, d4, f4]; 1/8 [e4, a3, e4, e3];
+                // Bars 15 to 18
+                1/8 [a3, a2]; 1/4 ~; 1/16 ~; 1/16 [e4, d4, c4, b3, d4, cs4, e4];
+                1/2 e4 tie; 1/16 [e4, a3, b3, c4, d4, b3, c4, a3];
+                1/2 b3 tie; 1/16 [b3, d4, c4, b3, a3, c4, b3, d4];
+                1/2 c4 tie; 1/16 [c4, g3, a3, bb3, c4, a3, bb3, g3];
+                // Bars 19 to 22
+                1/8 [a3, bb3, a3, g3, f3, d4, c4, bb3];
+                1/8 [a3, f4, e4, d4]; 1/16 [e4, d3, e3, f3, g3, e3, f3, d3];
+                1/8 [e3, c3, d3, e3]; 1/16 [f3, d3, e3, f3]; 1/8 [g3, g2];
+                1/2 (c2, c3) fermata;
             };
         };
     };

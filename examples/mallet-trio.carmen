@@ -1,0 +1,51 @@
+// Seven Steps, for glockenspiel, vibraphone and marimba.
+// Count seven eighths. Move the long beat from the end to the beginning.
+let chime = [1/4 a4 mp, 1/4 c5, 3/8 e5];
+let shifted = chime |> with_rhythm([3/8, 1/4, 1/4]);
+
+def ripple(root, fifth, third, color) {
+    1/8 [root, fifth, third, fifth, color, third, fifth];
+};
+
+score "Seven Steps" {
+    @tempo 140;
+    @time_signature 7/8;
+    @key_signature "D minor";
+    timeline {
+        part "Glockenspiel" {
+            @midi_program 10;
+            @transpose_instrument (14, 24);
+            7/8 ~;
+            1/4 ~; 1/4 a4 pp; 3/8 d5;
+            7/8 ~;
+            3/8 g4; 1/4 [e4, d4];
+            3/8 ~; 1/4 [c5, a4];
+            3/8 ~; 1/4 [d5, c5];
+            1/4 [g4, a4]; 3/8 e5;
+            7/8 d5 p;
+        };
+        part "Vibraphone" {
+            @midi_program 12;
+            chime;
+            chime |> with_pitches([f4, a4, d5]);
+            chime |> with_pitches([a4, c5, g5]);
+            chime |> with_pitches([g4, d5, e5]);
+            shifted;
+            shifted |> with_pitches([f4, a4, d5]);
+            shifted |> with_pitches([e4, g4, cs5]);
+            7/8 (f4, a4, d5) p;
+        };
+        part "Marimba" {
+            @clef "bass";
+            @midi_program 13;
+            ripple(d3, a3, f3, c4);
+            ripple(bb2, f3, d3, a3);
+            ripple(a2, f3, c3, g3);
+            ripple(c3, g3, e3, d4);
+            ripple(d3, a3, f3, c4);
+            ripple(bb2, f3, d3, a3);
+            ripple(a2, e3, cs3, g3);
+            1/8 [d3, a3, f3, a3]; 3/8 (d3, d4) p;
+        };
+    };
+};

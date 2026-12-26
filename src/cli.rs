@@ -596,6 +596,10 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
     )?;
     writeln!(
         out,
+        "  attack-map                  Voice attacks and shared entrances as SVG"
+    )?;
+    writeln!(
+        out,
         "  texture-analysis            Sounding register and voice density by section as CSV"
     )?;
     writeln!(out)?;
@@ -801,7 +805,7 @@ fn export_file(
         "dawproject" | "bitwig" => Some(ExportFormat::Dawproject),
         "musicxml" | "xml" => Some(ExportFormat::MusicXml),
         "wav" => Some(ExportFormat::Wav),
-        "cue-sheet" | "rhythm-analysis" | "texture-analysis" => None,
+        "cue-sheet" | "rhythm-analysis" | "attack-map" | "texture-analysis" => None,
         _ => {
             return Err(ErrorSource::Cli(format!(
                 "Unsupported export format '{format_str}'"
@@ -832,6 +836,11 @@ fn export_file(
             return Err(ErrorSource::Cli(
                 "Use --part with text, LilyPond, MIDI, MusicXML, or WAV".into(),
             ));
+        }
+        if format_name == "attack-map" {
+            let svg =
+                crate::analysis::attack_map_svg(&score, movement).map_err(|error| error.source)?;
+            return write_output(svg.as_bytes(), output_file);
         }
         if format_name == "texture-analysis" {
             if let Some(number) =

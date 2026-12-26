@@ -1637,6 +1637,72 @@ fn rhythm_alignment_preserves_exact_voice_attacks_and_ignores_sustains_and_rests
 }
 
 #[test]
+fn attack_map_groups_exact_starts_and_ignores_rests_and_tie_continuations() {
+    let Value::Score(score) = run(r#"score "A & B" { timeline {
+        part "Keys <left>" {
+            1/8 (c4, e4) tie; 1/8 (c4, e4) tie; 1/8 (c4, g4); 1/8 ~; 1/2 c4;
+        };
+        part "Wind" { 1/8 ~; 1/8 d4; 1/4 f4; 1/2 ~; };
+    }; };"#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let analysis = ScoreAnalysis::from_score(&score).unwrap();
+    assert_eq!(
+        analysis.shared_attacks(0, 1).unwrap(),
+        [Fraction::new(1, 4)]
+    );
+    let svg = carmen_lang::analysis::attack_map_svg(&score, None).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    assert!(svg.contains("A &amp; B"));
+    assert!(svg.contains("Keys &lt;left&gt;"));
+    let attacks: Vec<_> = xml
+        .descendants()
+        .filter_map(|group| {
+            let at = group.attribute("data-position")?;
+            let dots = group
+                .children()
+                .filter(|node| node.has_tag_name("circle"))
+                .count();
+            let joined = group.children().any(|node| node.has_tag_name("path"));
+            Some((at, dots, joined))
+        })
+        .collect();
+    assert_eq!(
+        attacks,
+        [
+            ("0/1", 1, false),
+            ("1/8", 1, false),
+            ("1/4", 2, true),
+            ("1/2", 1, false)
+        ]
+    );
+}
+
+#[test]
+fn cli_attack_map_marks_the_mallet_trios_last_downbeat() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .args(["--export", "attack-map", "examples/mallet-trio.carmen"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let svg = String::from_utf8(output.stdout).unwrap();
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let downbeat = xml
+        .descendants()
+        .find(|node| node.attribute("data-position") == Some("49/8"))
+        .unwrap();
+    assert_eq!(
+        downbeat
+            .children()
+            .filter(|node| node.has_tag_name("circle"))
+            .count(),
+        3
+    );
+    assert!(downbeat.children().any(|node| node.has_tag_name("path")));
+}
+
+#[test]
 fn rhythm_csv_exports_exact_attacks_and_the_selected_passage() {
     let source = include_str!("../fixtures/workspace/interference.carmen");
     let take = |name: &str, source: &str| {

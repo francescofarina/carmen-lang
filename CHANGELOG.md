@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `--export attack-map` to draw an SVG of individual and simultaneous voice entrances.
+- Use an original row for the four-part hocket in [Serial and Set Theory](examples/serial-and-sets.carmen).
+- Add a mallet trio, string quartet and wind quintet to the example scores.
+- Add [Instrument Study](examples/instrument-study.carmen) for MIDI program changes and [Harmonic Envelope](examples/harmonic-envelope.carmen) for comparing dry and filtered audio.
+- Add listening prompts to the Scala duet and spectral trio, plus checks for ensemble timing and repertoire lengths.
+
+### Fixed
+
+- Exclude fully tied continuations from rhythm analysis. A chord still counts as one attack when a new pitch enters.
+- Correct the Crab Canon, Invention No. 1, Prelude in E minor and the opening 39 bars of Gymnopédie No. 1 against the editions cited in each score.
+
 ## [0.18.0](https://github.com/francescofarina/carmen-lang/compare/v0.17.2...v0.18.0) - 2026-12-26
 
 ### Added

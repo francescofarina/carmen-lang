@@ -31,7 +31,7 @@ fn checked(value: Fraction) -> Result<Fraction> {
     value.checked(Span::single(Position::start()))
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.chars().fold(String::new(), |mut escaped, ch| {
         match ch {
             '&' => escaped.push_str("&amp;"),

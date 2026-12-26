@@ -126,6 +126,18 @@ carmen --export cue-sheet --movement 2 your_score.carmen movement-2.cues.csv
 carmen --export text your_score.carmen summary.txt
 ```
 
+### Compare entrances
+
+To see where the three players in [Seven Steps](examples/mallet-trio.carmen) enter together, export an attack map and open the SVG in a browser.
+
+```bash
+carmen --export attack-map examples/mallet-trio.carmen seven-steps.svg
+```
+
+Read each row from left to right. A dot marks one voice starting a note or chord. Red lines connect voices that enter at the same written instant. Rests and fully tied continuations leave a gap. In bar 5, follow the shift in the vibraphone pattern against the marimba’s steady eighth notes.
+
+Hover over a dot for its exact position in whole notes from the movement start. For a single movement, use `--export attack-map --movement 2`. Use `--export rhythm-analysis` for the same attack positions in CSV.
+
 ### Debugging
 
 Carmen provides flags to inspect the compilation process, which is useful for debugging.
@@ -185,6 +197,11 @@ For a complete guide to the language syntax and features, please see the [**Lang
 For the native composition workflow, see the [Studio build README](https://github.com/francescofarina/carmen-mac), the [Studio User Guide](docs/studio_guide.md), and the [Countercurrent walkthrough](docs/studio_first_piece.md).
 
 ## Examples
+
+Explore three chamber scores in the [example collection](examples/README.md).
+Count the changing groups of seven in the [mallet trio](examples/mallet-trio.carmen),
+trace the melody through the [string quartet](examples/string-quartet.carmen),
+or compare the written and sounding pitches of the [wind quintet](examples/wind-quintet.carmen).
 
 [Texture and Form](tests/fixtures/workspace/texture-and-form.carmen) distributes a phrase between two players, assembles an ABA form, and measures section recurrence, voice density, register, pitch and rhythm. Try it in Studio’s Function Lab or follow the [language reference](docs/language_manual.md#building-and-inspecting-texture-and-form).
 
