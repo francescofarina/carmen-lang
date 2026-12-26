@@ -134,12 +134,23 @@ pub(crate) fn render_bars(
             let pitch = f64::from(note.midi) + f64::from(note.pitch.cents()) / 100.0;
             let step = std::f64::consts::TAU * 440.0 * 2.0_f64.powf((pitch - 69.0) / 12.0)
                 / f64::from(RATE);
-            let level = 0.16 * f64::from(note.velocity) / 127.0;
+            let vel = f64::from(note.velocity) / 127.0;
+            // Squared velocity curve (GM2/SF2 standard) matching audio::AudioRender.
+            let level = 0.25 * vel * vel;
             for (offset, sample) in samples[start..end].iter_mut().enumerate() {
                 let age = offset as f64;
                 let remaining = (end - start - offset - 1) as f64;
                 let envelope = (age / 110.0).min(remaining / 500.0).min(1.0);
-                *sample += (age * step).sin() * level * envelope;
+                let mut wave = (age * step).sin();
+                let mut norm = 1.0;
+                for (harmonic, weight) in [(2.0, 0.35), (3.0, 0.18), (4.0, 0.08)] {
+                    let h_step = step * harmonic;
+                    if h_step < std::f64::consts::PI {
+                        wave += (age * h_step).sin() * weight;
+                        norm += weight;
+                    }
+                }
+                *sample += (wave / norm) * level * envelope;
             }
         }
     }
@@ -185,5 +196,42 @@ mod tests {
         }
         let value = render_source("1 + 2;").expect("scalar value");
         assert!(matches!(value, SourceRender::Value(text) if text == "3"));
+    }
+
+    #[test]
+    fn render_source_uses_squared_velocity_curve() {
+        let SourceRender::Audio { wav, .. } = render_source(
+            "score \"D\" { @tempo 120; timeline { part \"Flute\" { 1/2 c5 p; 1/2 c5 f; }; }; };",
+        )
+        .expect("playable score") else {
+            panic!("expected audio preview");
+        };
+        let mut i = 12;
+        let mut data: &[u8] = &[];
+        while i + 8 <= wav.len() {
+            let id = &wav[i..i + 4];
+            let sz = u32::from_le_bytes(wav[i + 4..i + 8].try_into().unwrap()) as usize;
+            if id == b"data" {
+                data = &wav[i + 8..i + 8 + sz];
+                break;
+            }
+            i += 8 + sz + (sz & 1);
+        }
+        let peak = |start: usize, end: usize| {
+            data[start * 2..end * 2]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs())
+                .max()
+                .unwrap_or(0)
+        };
+        let p_peak = f64::from(peak(5_500, 16_500));
+        let f_peak = f64::from(peak(27_500, 38_500));
+        assert!(
+            f_peak > p_peak * 3.5,
+            "expected f/p > 3.5, got {}",
+            f_peak / p_peak
+        );
     }
 }
