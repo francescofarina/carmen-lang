@@ -125,7 +125,7 @@ struct Tone {
 impl Tone {
     fn gain_at(&self, frame: i64) -> f64 {
         let next = self.expression.partition_point(|(at, _)| *at <= frame);
-        match (
+        let ratio = match (
             next.checked_sub(1).and_then(|i| self.expression.get(i)),
             self.expression.get(next),
         ) {
@@ -134,7 +134,9 @@ impl Tone {
             }
             (Some(&(_, gain)), None) => gain,
             _ => 1.0,
-        }
+        };
+        let clamped = ratio.max(0.0);
+        clamped * clamped
     }
 }
 
@@ -698,11 +700,13 @@ impl AudioRender {
                             left,
                         )
                     };
+                let vel = f64::from(note.velocity) / 127.0;
                 tones.push(Tone {
                     start,
                     end,
                     step: std::f64::consts::TAU * hz / rate,
-                    level: f64::from(note.velocity) / 127.0 * 0.18,
+                    // Squared velocity curve (GM2/SF2 standard) so adjacent dynamic marks are perceptibly distinct.
+                    level: vel * vel * 0.25,
                     expression: note
                         .expression
                         .iter()
@@ -1324,5 +1328,30 @@ mod tests {
             mag(880.0) > mag(440.0) * 10.0,
             "expected @harmonics [0, 1] to dominate at 880 Hz"
         );
+    }
+
+    #[test]
+    fn squared_velocity_curve_separates_adjacent_dynamics() {
+        let render_peak = |dynamic: crate::core::Dynamic| {
+            let mut part = Part::new(Some("Flute".into()));
+            part.add_event(
+                MusicalEvent::note(Pitch::from_midi(69), Duration::half())
+                    .with_dynamic(dynamic)
+                    .with_offset(Fraction::new(0, 1)),
+            );
+            let score = Score::default().with_timeline(Timeline::default().with_part(part));
+            let perf = Performance::from_score(&score).unwrap();
+            let render = AudioRender::new(&score, &perf, 0.0..0.5, |_| true).unwrap();
+            let mut left = vec![0.0_f32; 8820];
+            let mut right = vec![0.0_f32; 8820];
+            render.fill(4410, &mut left, &mut right);
+            left.iter().map(|s| s.abs()).fold(0.0_f32, f32::max)
+        };
+        let p = render_peak(crate::core::Dynamic::P);
+        let mp = render_peak(crate::core::Dynamic::Mp);
+        let mf = render_peak(crate::core::Dynamic::Mf);
+        let f = render_peak(crate::core::Dynamic::F);
+        assert!(f > p * 3.5, "expected f/p > 3.5, got {}", f / p);
+        assert!(mf > mp * 1.5, "expected mf/mp > 1.5, got {}", mf / mp);
     }
 }

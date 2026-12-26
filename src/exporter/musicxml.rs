@@ -756,6 +756,7 @@ fn write_voice(
     marks: Option<&BTreeMap<Fraction, String>>,
     staves: &[Staff],
     (meter, is_pickup): ((u32, u32), bool),
+    last_dynamic: &mut Option<(Fraction, Dynamic)>,
 ) -> Result<()> {
     let first =
         voice.partition_point(|event| event.offset + event.duration.fraction <= measure.start);
@@ -923,6 +924,8 @@ fn write_voice(
             &beams[index],
             active_fifths,
             &mut bar_accidentals,
+            &staves[note_staff - 1].wedges,
+            last_dynamic,
         )?;
     }
     move_cursor(out, "forward", ticks(grid, measure.end - cursor));
@@ -1035,27 +1038,50 @@ fn write_piece(
     beams: &[(u8, &'static str)],
     active_fifths: i16,
     bar_accidentals: &mut BTreeMap<(usize, char, i32), i16>,
+    wedges: &BTreeMap<Fraction, Vec<&'static str>>,
+    last_dynamic: &mut Option<(Fraction, Dynamic)>,
 ) -> Result<()> {
     let marking = piece.event.filter(|event| event.offset == piece.at);
     if let Some(dynamic) = marking.and_then(|event| event.dynamic) {
-        let (text, velocity) = match dynamic {
-            Dynamic::Velocity(v) => (String::new(), v),
-            Dynamic::Sfffz => (
-                "<other-dynamics>sfffz</other-dynamics>".to_string(),
-                dynamic.to_velocity(),
-            ),
-            named => (
-                format!("<{}/>", format!("{named:?}").to_ascii_lowercase()),
-                named.to_velocity(),
-            ),
-        };
-        let direction = if text.is_empty() {
-            "<words> </words>".into()
-        } else {
-            format!("<dynamics>{text}</dynamics>")
-        };
-        let velocity = f64::from(velocity) * 100.0 / 90.0;
-        writeln!(out, "<direction><direction-type>{direction}</direction-type><voice>{voice}</voice><staff>{staff}</staff><sound dynamics=\"{velocity}\"/></direction>").unwrap();
+        let is_attack = matches!(
+            dynamic,
+            Dynamic::Sfz
+                | Dynamic::Sffz
+                | Dynamic::Sfffz
+                | Dynamic::Fp
+                | Dynamic::Sfp
+                | Dynamic::Rfz
+        );
+        let wedge_between = last_dynamic.is_some_and(|(prev_at, _)| {
+            wedges.range(prev_at..=piece.at).any(|(&at, kinds)| {
+                (at > prev_at && at <= piece.at)
+                    || (at == prev_at && kinds.iter().any(|k| *k != "stop"))
+            })
+        });
+        let prev_dyn = last_dynamic.map_or(Dynamic::Mp, |(_, d)| d);
+        let should_emit =
+            is_attack || wedge_between || last_dynamic.map(|(_, d)| d) != Some(dynamic);
+        *last_dynamic = Some((piece.at, dynamic.trailing(prev_dyn)));
+        if should_emit {
+            let (text, velocity) = match dynamic {
+                Dynamic::Velocity(v) => (String::new(), v),
+                Dynamic::Sfffz => (
+                    "<other-dynamics>sfffz</other-dynamics>".to_string(),
+                    dynamic.to_velocity(),
+                ),
+                named => (
+                    format!("<{}/>", format!("{named:?}").to_ascii_lowercase()),
+                    named.to_velocity(),
+                ),
+            };
+            let direction = if text.is_empty() {
+                "<words> </words>".into()
+            } else {
+                format!("<dynamics>{text}</dynamics>")
+            };
+            let velocity = f64::from(velocity) * 100.0 / 90.0;
+            writeln!(out, "<direction><direction-type>{direction}</direction-type><voice>{voice}</voice><staff>{staff}</staff><sound dynamics=\"{velocity}\"/></direction>").unwrap();
+        }
     }
     if let Some(event) = marking {
         for attribute in &event.attributes {
@@ -1555,6 +1581,7 @@ impl MusicXmlExporter {
         for (index, (_, staves, transposition)) in parts.iter().enumerate() {
             writeln!(out, "<part id=\"P{}\">", index + 1).unwrap();
             let mut active_meter = (4u32, 4u32);
+            let mut last_dynamics: BTreeMap<usize, (Fraction, Dynamic)> = BTreeMap::new();
             for (bar_index, bar) in measures.iter().enumerate() {
                 if let Some(m) = bar.meter {
                     active_meter = m;
@@ -1655,6 +1682,7 @@ impl MusicXmlExporter {
                             move_cursor(&mut out, "backup", ticks(grid, bar.end - bar.start));
                         }
                         voice_number += 1;
+                        let mut voice_dyn = last_dynamics.get(&voice_number).copied();
                         write_voice(
                             &mut out,
                             events,
@@ -1664,7 +1692,11 @@ impl MusicXmlExporter {
                             (voice == 0).then_some(&marks),
                             staves,
                             (active_meter, is_pickup),
+                            &mut voice_dyn,
                         )?;
+                        if let Some(d) = voice_dyn {
+                            last_dynamics.insert(voice_number, d);
+                        }
                     }
                 }
                 let closes = closings.get(&bar.end);

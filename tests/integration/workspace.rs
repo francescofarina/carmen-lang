@@ -1242,7 +1242,7 @@ fn musicxml_round_trip_preserves_named_dynamics_on_their_voices() {
     let mut xml = Vec::new();
     MusicXmlExporter.export(&score, &mut xml).unwrap();
     let xml = String::from_utf8(xml).unwrap();
-    assert_eq!(xml.matches("<dynamics>").count(), 8);
+    assert_eq!(xml.matches("<dynamics>").count(), 6);
     let imported = import_musicxml(&xml).unwrap();
     assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
     let notes = |source: &_| {
@@ -1260,6 +1260,34 @@ fn musicxml_round_trip_preserves_named_dynamics_on_their_voices() {
             .collect::<Vec<_>>()
     };
     assert_eq!(notes(&score), notes(&evaluate(&imported.source)));
+}
+
+#[test]
+fn musicxml_deduplicates_repeated_dynamics_and_keeps_attacks_and_hairpin_resets() {
+    let export = |source: &str| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!("Expected a score");
+        };
+        let mut xml = Vec::new();
+        MusicXmlExporter.export(&score, &mut xml).unwrap();
+        String::from_utf8(xml).unwrap()
+    };
+
+    let repeated = export(
+        r#"score "Rep" { timeline { part "Flute" { make_phrase(repeat(1/8, 4), [c4, d4, e4, f4], ["p", "p", "f", "f"]); }; }; };"#,
+    );
+    assert_eq!(repeated.matches("<dynamics>").count(), 2);
+    assert_eq!(repeated.matches("<p/>").count(), 1);
+    assert_eq!(repeated.matches("<f/>").count(), 1);
+
+    let attacks =
+        export(r#"score "Atk" { timeline { part "Flute" { 1/4 c4 sfz; 1/4 d4 sfz; }; }; };"#);
+    assert_eq!(attacks.matches("<sfz/>").count(), 2);
+
+    let hairpin_reset = export(
+        r#"score "Hp" { timeline { part "Flute" { @hairpin (0, 1/2, "crescendo"); 1/4 c4 p; 1/4 d4; 1/4 e4 p; }; }; };"#,
+    );
+    assert_eq!(hairpin_reset.matches("<p/>").count(), 2);
 }
 
 #[test]
