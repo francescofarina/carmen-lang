@@ -246,7 +246,7 @@ fn completes_project_bindings_and_variables_in_the_enclosing_scope() {
 
 #[test]
 fn rhythm_study_changes_timing_while_preserving_pitches_and_expression() {
-    let source = include_str!("../../examples/rhythm-study.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/rhythm-study.carmen");
     let Value::Score(score) = run(source).unwrap() else {
         panic!("Expected a score")
     };
@@ -290,7 +290,7 @@ fn dynamics_study_keeps_written_notes_timing_and_articulation() {
     use carmen_lang::exporter::lilypond::LilyPondExporter;
     use carmen_lang::interpreter::builtins::function_completions;
 
-    let source = include_str!("../../examples/dynamics-study.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/dynamics-study.carmen");
     let Value::Score(score) = run_with_source_trace(source).unwrap() else {
         panic!("Expected a score")
     };
@@ -425,7 +425,7 @@ fn named_controls_validate_bounds_and_keep_existing_control_functions() {
 #[test]
 fn included_controls_change_only_the_recipe_that_uses_them() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/controls-study/Study.carmen");
+        .join("tests/fixtures/controls-study/Study.carmen");
     let settings = entry
         .with_file_name("Material")
         .join("Settings.carmen")
@@ -496,7 +496,7 @@ fn included_controls_change_only_the_recipe_that_uses_them() {
 #[test]
 fn cli_trials_use_the_included_control_without_writing_source() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/controls-study/Study.carmen");
+        .join("tests/fixtures/controls-study/Study.carmen");
     let settings = entry.with_file_name("Material").join("Settings.carmen");
     let original = std::fs::read(&settings).unwrap();
     let project = ProjectSource::load(&entry).unwrap();
@@ -719,7 +719,7 @@ fn pitch_study_changes_pitch_groups_with_rhythm_mix_and_source_intact() {
     use carmen_lang::run_with_controls;
     use std::collections::BTreeMap;
 
-    let source = include_str!("../../examples/pitch-study.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/pitch-study.carmen");
     let render = |colour| {
         let Value::Score(score) =
             run_with_controls(source, &BTreeMap::from([("colour".into(), colour)])).unwrap()
@@ -795,7 +795,7 @@ fn pitch_study_changes_pitch_groups_with_rhythm_mix_and_source_intact() {
 #[test]
 fn return_project_resolves_nested_sources_and_keeps_its_150_bars() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/return-project/Return.carmen");
+        .join("tests/fixtures/return-project/Return.carmen");
     let project = ProjectSource::load(&entry).unwrap();
     let Value::Score(score) = run(&project.source).unwrap() else {
         panic!("Expected the Return score");
@@ -1135,8 +1135,15 @@ fn musicxml_preserves_pickup_and_refuses_unsupported_composite_meter() {
         "<beats>4</beats><beat-type>4</beat-type>",
         "<beats>3</beats><beat-type>8</beat-type><beats>2</beats><beat-type>4</beat-type>",
     );
-    let error = import_musicxml(&composite).err().unwrap();
-    assert!(error.contains("Flute, measure 0") && error.contains("Composite"));
+    let composite = import_musicxml(&composite).unwrap();
+    assert!(composite.source.contains("@time_signature 7/8;"));
+    assert!(composite.warnings.iter().any(|warning| {
+        warning.contains("Composite time signature summed to single meter")
+            && warning.contains("Flute, measure 0")
+    }));
+    let invalid_meter = xml.replace("<beats>4</beats>", "<beats>0</beats>");
+    let error = import_musicxml(&invalid_meter).err().unwrap();
+    assert!(error.contains("Flute, measure 0"));
     let irregular = xml
         .replace("number=\"1\"", "number=\"2\"")
         .replace("number=\"0\" implicit=\"yes\"", "number=\"1\"");
@@ -1233,7 +1240,7 @@ fn musicxml_round_trip_preserves_the_part_program() {
 #[test]
 fn musicxml_round_trip_preserves_named_dynamics_on_their_voices() {
     use carmen_lang::musicxml_import::import_musicxml;
-    let source = include_str!("../../examples/dynamics-study.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/dynamics-study.carmen");
     let evaluate = |source| match run(source).unwrap() {
         Value::Score(score) => score,
         _ => panic!("Expected a score"),
@@ -1364,8 +1371,11 @@ fn printable_player_part_keeps_the_conductor_clock_and_tacet_bars() {
 
 #[test]
 fn print_layouts_override_only_the_selected_player_and_preserve_exchange() {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/print-layout.carmen");
-    let source = include_str!("../../examples/print-layout.carmen");
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/workspace/print-layout.carmen"
+    );
+    let source = include_str!("../../tests/fixtures/workspace/print-layout.carmen");
     let Value::Score(score) = run(source).unwrap() else {
         panic!("Expected a score");
     };
@@ -1982,7 +1992,7 @@ fn musicxml_engraves_separate_voices_and_preserves_written_pitch_and_barline_tie
 fn musicxml_graces_hairpin_and_repeat_round_trip_and_play() {
     use carmen_lang::musicxml_import::import_musicxml;
 
-    let source = include_str!("../../examples/gesture-study.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/gesture-study.carmen");
     let Value::Score(score) = run(source).unwrap() else {
         panic!("Expected score")
     };
@@ -2161,7 +2171,7 @@ fn source_trial_changes_only_the_selected_bars_and_voice() {
 #[test]
 fn alternate_endings_and_string_technique_survive_delivery() {
     use carmen_lang::musicxml_import::import_musicxml;
-    let source = include_str!("../../examples/ensemble-expression.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/ensemble-expression.carmen");
     let Value::Score(score) = run(source).unwrap() else {
         panic!("Expected score")
     };
@@ -2253,7 +2263,7 @@ fn spectral_assignment_fits_tuning_range_and_score_length() {
 
 #[test]
 fn rhythm_constraints_rank_different_playable_phrases() {
-    let source = include_str!("../../examples/rhythm-constraints.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/rhythm-constraints.carmen");
     let read = |rank| {
         let source = source.replacen("realization(1,", &format!("realization({rank},"), 1);
         let Value::Score(score) = run(&source).unwrap() else {

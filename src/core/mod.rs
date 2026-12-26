@@ -1178,7 +1178,9 @@ pub struct ContextChange {
 pub enum Clef {
     #[default]
     Treble,
+    Treble8,
     Bass,
+    Bass8,
     Alto,
     Tenor,
 }
@@ -1195,7 +1197,9 @@ impl FromStr for Clef {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s.to_lowercase().as_str() {
             "treble" => Ok(Clef::Treble),
+            "treble_8" => Ok(Clef::Treble8),
             "bass" => Ok(Clef::Bass),
+            "bass_8" => Ok(Clef::Bass8),
             "alto" => Ok(Clef::Alto),
             "tenor" => Ok(Clef::Tenor),
             _ => Err(ErrorSource::Argument(format!("Invalid clef: {s}"))),

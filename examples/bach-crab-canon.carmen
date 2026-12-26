@@ -1,0 +1,42 @@
+// J. S. Bach, Canon a 2 cancrizans (Crab Canon) from The Musical Offering, BWV 1079 (1747).
+// A single 18-bar subject played forwards by Violin I and in exact retrograde by Violin II.
+
+let subject = [
+    // Bars 1–9: Royal Theme opening and chromatic descent
+    1/2 [c4, eb4],
+    1/2 [g4, ab4],
+    1/2 b3, 1/4 ~, 1/4 g4,
+    1/2 [g4, fs4],
+    1/2 [f4, e4],
+    1/2 [eb4, d4],
+    1/2 [db4, c4],
+    1/2 [b3, g3],
+    1/4 [c4, d4, eb4, f4],
+    // Bars 10–18: Counterpoint returning in palindrome
+    1/8 [ab4, g4, bb4, g4, f4, d4, eb4, g4],
+    1/8 [d4, c4, b3, d4, eb4, d4, c4, b3],
+    1/8 [f3, g3, ab3, f3, g3, ab3, bb3, g3],
+    1/8 [g3, ab3, b3, g3, c4, bb3, ab3, g3],
+    1/8 [c4, b3, g3, b3, a3, b3, c4, d4],
+    1/8 [eb4, d4, c4, b3, a3, c4, d4, b3],
+    1/8 [eb4, d4, c4, g4, f4, d4, b3, g4],
+    1/8 [c4, d4], 1/4 f4, 1/8 [eb4, d4, c4, b3],
+    1/8 [g4, c5, eb5, g4, c5, eb5, d5, c5]
+];
+
+score "Crab Canon (BWV 1079)" {
+    @composer "Johann Sebastian Bach · BWV 1079";
+    @tempo 92;
+    @time_signature 2/2;
+    @key_signature "C minor";
+    timeline {
+        part "Violin I" {
+            @clef "treble";
+            subject;
+        };
+        part "Violin II" {
+            @clef "treble";
+            subject |> retrograde();
+        };
+    };
+};

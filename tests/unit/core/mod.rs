@@ -904,7 +904,10 @@ mod clef_tests {
         assert_eq!(Clef::from_str("treble").unwrap(), Clef::Treble);
         assert_eq!(Clef::from_str("TREBLE").unwrap(), Clef::Treble);
         assert_eq!(Clef::from_str("Treble").unwrap(), Clef::Treble);
+        assert_eq!(Clef::from_str("treble_8").unwrap(), Clef::Treble8);
+        assert_eq!(Clef::from_str("TREBLE_8").unwrap(), Clef::Treble8);
         assert_eq!(Clef::from_str("bass").unwrap(), Clef::Bass);
+        assert_eq!(Clef::from_str("bass_8").unwrap(), Clef::Bass8);
         assert_eq!(Clef::from_str("alto").unwrap(), Clef::Alto);
         assert_eq!(Clef::from_str("tenor").unwrap(), Clef::Tenor);
 

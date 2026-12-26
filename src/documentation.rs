@@ -52,7 +52,7 @@ mod tests {
         assert!(language.contains("id=\"editor-integration\""));
         assert!(language.contains("id=\"exporting-scores\""));
         assert!(language.contains(
-            "https://github.com/francescofarina/carmen-lang/blob/main/examples/pitch-study.carmen"
+            "https://github.com/francescofarina/carmen-lang/blob/main/tests/fixtures/workspace/pitch-study.carmen"
         ));
         let studio = render_manual(include_str!("../docs/studio_guide.md"));
         assert!(studio.contains("href=\"language_manual.md#exporting-scores\""));

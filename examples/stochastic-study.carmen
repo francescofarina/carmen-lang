@@ -11,22 +11,21 @@ let tendency_vec = gen_tendency(16, env_low, env_top, seed=7);
 
 let smoothed = vector_smooth(tendency_vec, window=3);
 let bass_pitches = vector_to_pitch(smoothed, c2, g3, dorian_pool);
-let top_rhythm = vector_to_rhythm(wave_ctrl, [1/16, 1/8, 1/8, 1/4]);
 let dyn_arc = vector_to_dynamic(env_top, low="pp", high="ff");
 
-let ca_rows = cellular_automaton(30, [0, 0, 0, 1, 0, 0, 0, 1], 4);
-let ca_rhythm = flatten(map(ca_rows, fn(row) => map(row, fn(cell) => if (cell == 1) { 1/16; } else { 1/16; })));
-let ca_pitches = vector_to_pitch(gaussian(length(flatten(ca_rows)), mean=0.0, std_dev=1.0, seed=5), c4, e5, scale(c4, "pentatonic_minor"));
+let ca_cells = flatten(cellular_automaton(30, [0, 0, 0, 1, 0, 0, 0, 1], 4));
+let ca_pitches = vector_to_pitch(gaussian(length(ca_cells), mean=0.0, std_dev=1.0, seed=5), c4, e5, scale(c4, "pentatonic_minor"));
+let ca_gated = zip_with(ca_cells, ca_pitches, fn(cell, pitch) => if (cell == 1) { pitch; } else { ~; });
 
 let lead_voice = make_phrase(repeat(1/8, 16), markov_pitches, dyn_arc);
 let bass_voice = make_phrase(repeat(1/8, 16), bass_pitches, vector_to_dynamic(wave_ctrl, low="mp", high="f"));
-let perc_voice = make_phrase(take(ca_rhythm, 16), take(ca_pitches, 16), ["mp", "mf"]);
+let perc_voice = make_phrase(repeat(1/16, length(ca_cells)), ca_gated, ["mp", "mf"]);
 
 score "Stochastic Study" {
     @tempo 118;
     @time_signature 4/4;
     timeline {
         part "Flute" { @clef "treble"; lead_voice; perc_voice; };
-        part "Bassoon" { @clef "bass"; bass_voice; retrograde(bass_voice); };
+        part "Bassoon" { @clef "bass"; bass_voice; bass_voice |> retrograde(); };
     };
 };

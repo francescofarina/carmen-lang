@@ -32,7 +32,9 @@ pub(super) fn staff_commands(
     for (time, clef) in clefs {
         let name = match clef {
             Clef::Treble => "treble",
+            Clef::Treble8 => "\"treble_8\"",
             Clef::Bass => "bass",
+            Clef::Bass8 => "\"bass_8\"",
             Clef::Alto => "alto",
             Clef::Tenor => "tenor",
         };

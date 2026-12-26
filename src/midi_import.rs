@@ -46,6 +46,7 @@ struct Part {
 struct Clock {
     tempo: BTreeMap<Fraction, u32>,
     meter: BTreeMap<Fraction, (u32, u32)>,
+    key: BTreeMap<Fraction, (i8, bool)>,
 }
 
 fn setting<T: Copy + PartialEq>(
@@ -95,6 +96,7 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
     let mut clock = Clock {
         tempo: BTreeMap::new(),
         meter: BTreeMap::new(),
+        key: BTreeMap::new(),
     };
     let mut warnings = BTreeSet::new();
     let mut parts = Vec::new();
@@ -143,8 +145,12 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
                     setting(&mut clock.meter, time(tick), (n.into(), 1 << exp), "meters")?;
                 }
                 TrackEventKind::Meta(MetaMessage::EndOfTrack) => finished = true,
-                TrackEventKind::Meta(MetaMessage::KeySignature(..)) => {
-                    warnings.insert("Key signatures were omitted. Review enharmonic spellings before engraving.");
+                TrackEventKind::Meta(MetaMessage::KeySignature(sf, minor)) => {
+                    if (-7..=7).contains(&sf) {
+                        setting(&mut clock.key, time(tick), (sf, minor), "key signatures")?;
+                    } else {
+                        warnings.insert("Unsupported MIDI key signature was omitted.");
+                    }
                 }
                 TrackEventKind::SysEx(_) | TrackEventKind::Escape(_) => {
                     warnings.insert("System-exclusive or escaped MIDI messages were omitted.");
@@ -216,6 +222,23 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
             return Err(format!("Track {track} is missing its MIDI end marker"));
         }
         length = length.max(tick);
+        for material in channels.values_mut() {
+            for (pitch, queue) in std::mem::take(&mut material.pending) {
+                for (start, velocity) in queue {
+                    if tick > start {
+                        material.notes.push(Note {
+                            start,
+                            end: tick,
+                            pitch,
+                            velocity,
+                        });
+                        warnings.insert("Notes without a release were clamped to the track end.");
+                    } else {
+                        warnings.insert("Notes with a zero-tick duration were omitted.");
+                    }
+                }
+            }
+        }
         let count = channels
             .values()
             .filter(|channel| !channel.notes.is_empty())
@@ -226,11 +249,6 @@ pub fn import_midi(bytes: &[u8], title: &str, grid: Option<u16>) -> Result<MidiI
             title
         };
         for (channel, material) in channels {
-            if material.pending.values().any(|notes| !notes.is_empty()) {
-                return Err(format!(
-                    "Track {track}, channel {channel} has a MIDI note without a release"
-                ));
-            }
             if !material.notes.is_empty() {
                 parts.push(Part {
                     track,
@@ -376,6 +394,12 @@ fn clean(name: &str) -> String {
 }
 
 fn write_clock(out: &mut String, clock: Clock) {
+    const MAJOR: [&str; 15] = [
+        "Cb", "Gb", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#",
+    ];
+    const MINOR: [&str; 15] = [
+        "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "C#", "G#", "D#", "A#",
+    ];
     let zero = Fraction::new(0, 1);
     for (at, micros) in clock.tempo {
         let bpm = 60_000_000.0 / f64::from(micros);
@@ -397,6 +421,22 @@ fn write_clock(out: &mut String, clock: Clock) {
             .unwrap();
         }
     }
+    for (at, (sf, minor)) in clock.key {
+        let idx = (sf + 7) as usize;
+        let tonic = if minor { MINOR[idx] } else { MAJOR[idx] };
+        let mode = if minor { "minor" } else { "major" };
+        let label = quote(&format!("{tonic} {mode}"));
+        if at == zero {
+            writeln!(out, "    @key_signature {label};").unwrap();
+        } else {
+            writeln!(
+                out,
+                "    @key_signature ({label}, {});",
+                duration_source(at)
+            )
+            .unwrap();
+        }
+    }
 }
 
 fn literal(time: Fraction) -> bool {
@@ -412,14 +452,6 @@ fn duration_source(time: Fraction) -> String {
         format!("{n}/{d}")
     } else {
         format!("duration({n}, {d})")
-    }
-}
-
-fn event_source(time: Fraction, body: &str) -> String {
-    if literal(time) {
-        format!("{} {body}", duration_source(time))
-    } else {
-        format!("with_rhythm((1/4 {body}), [{}])", duration_source(time))
     }
 }
 
@@ -482,18 +514,105 @@ fn pitch_source(key: u8) -> String {
     }
 }
 
+fn named_dynamic(velocity: u8) -> Option<&'static str> {
+    match velocity {
+        8 => Some("pppp"),
+        16 => Some("ppp"),
+        32 => Some("pp"),
+        48 => Some("p"),
+        64 => Some("mp"),
+        80 => Some("mf"),
+        96 => Some("f"),
+        112 => Some("ff"),
+        120 => Some("fff"),
+        127 => Some("ffff"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DynSpec {
+    None,
+    Named(&'static str),
+    Velocity(u8),
+}
+
+struct VoiceItem {
+    dur: Fraction,
+    pitches: String,
+    dyn_spec: DynSpec,
+    tie: bool,
+}
+
+fn push_voice_items(
+    items: &mut Vec<VoiceItem>,
+    mut dur: Fraction,
+    pitches: &str,
+    dyn_spec: DynSpec,
+    has_non_literal: &mut bool,
+) {
+    if dur.denominator > 128 {
+        *has_non_literal = true;
+        items.push(VoiceItem {
+            dur,
+            pitches: pitches.to_owned(),
+            dyn_spec,
+            tie: false,
+        });
+        return;
+    }
+    let four = Fraction::new(4, 1);
+    let mut first = true;
+    while dur > four {
+        items.push(VoiceItem {
+            dur: four,
+            pitches: pitches.to_owned(),
+            dyn_spec: if first { dyn_spec } else { DynSpec::None },
+            tie: pitches != "~",
+        });
+        dur -= four;
+        first = false;
+    }
+    if dur.numerator > 0 {
+        items.push(VoiceItem {
+            dur,
+            pitches: pitches.to_owned(),
+            dyn_spec: if first { dyn_spec } else { DynSpec::None },
+            tie: false,
+        });
+    }
+}
+
+fn format_voice_item(item: &VoiceItem, use_placeholder: bool) -> String {
+    let dur = if use_placeholder {
+        "1/4".to_owned()
+    } else {
+        format!("{}/{}", item.dur.numerator, item.dur.denominator)
+    };
+    let tie = if item.tie { " tie" } else { "" };
+    match item.dyn_spec {
+        DynSpec::None => format!("{dur} {}{tie}", item.pitches),
+        DynSpec::Named(name) => format!("{dur} {} {name}{tie}", item.pitches),
+        DynSpec::Velocity(vel) => {
+            format!("with_dynamics({dur} {}{tie}, [{vel}])", item.pitches)
+        }
+    }
+}
+
 fn write_voice(out: &mut String, voice: &[Chord], end: u32, denominator: u32, polyphonic: bool) {
-    let indent = if polyphonic { "        " } else { "      " };
-    writeln!(out, "{indent}with_dynamics([").unwrap();
+    let mut items = Vec::new();
+    let mut has_non_literal = false;
+    let mut carrying_vel: u8 = 64; // VoiceStyle starts at Dynamic::Mp (velocity 64).
     let mut cursor = 0;
     for chord in voice {
         if cursor < chord.start {
-            writeln!(
-                out,
-                "{indent}  {},",
-                event_source(Fraction::new(chord.start - cursor, denominator), "~")
-            )
-            .unwrap();
+            push_voice_items(
+                &mut items,
+                Fraction::new(chord.start - cursor, denominator),
+                "~",
+                DynSpec::None,
+                &mut has_non_literal,
+            );
         }
         let pitches = match chord.pitches.as_slice() {
             [pitch] => pitch_source(*pitch),
@@ -507,36 +626,66 @@ fn write_voice(out: &mut String, voice: &[Chord], end: u32, denominator: u32, po
                     .join(", ")
             ),
         };
-        writeln!(
-            out,
-            "{indent}  {},",
-            event_source(
-                Fraction::new(chord.end - chord.start, denominator),
-                &pitches
-            )
-        )
-        .unwrap();
+        let dyn_spec = if chord.velocity == carrying_vel {
+            DynSpec::None
+        } else {
+            carrying_vel = chord.velocity;
+            match named_dynamic(chord.velocity) {
+                Some(name) => DynSpec::Named(name),
+                None => DynSpec::Velocity(chord.velocity),
+            }
+        };
+        push_voice_items(
+            &mut items,
+            Fraction::new(chord.end - chord.start, denominator),
+            &pitches,
+            dyn_spec,
+            &mut has_non_literal,
+        );
         cursor = chord.end;
     }
     if cursor < end {
+        push_voice_items(
+            &mut items,
+            Fraction::new(end - cursor, denominator),
+            "~",
+            DynSpec::None,
+            &mut has_non_literal,
+        );
+    }
+
+    let indent = if polyphonic { "        " } else { "      " };
+    if !polyphonic && !has_non_literal {
+        for item in &items {
+            writeln!(out, "{indent}{};", format_voice_item(item, false)).unwrap();
+        }
+        return;
+    }
+
+    writeln!(out, "{indent}[").unwrap();
+    for item in &items {
         writeln!(
             out,
             "{indent}  {},",
-            event_source(Fraction::new(end - cursor, denominator), "~")
+            format_voice_item(item, has_non_literal)
         )
         .unwrap();
     }
-    let velocities = voice
-        .iter()
-        .map(|chord| chord.velocity.to_string())
-        .collect::<Vec<_>>();
-    writeln!(
-        out,
-        "{indent}], [{}]){}",
-        velocities.join(", "),
-        if polyphonic { ',' } else { ';' }
-    )
-    .unwrap();
+    let suffix = if polyphonic { "," } else { ";" };
+    if has_non_literal {
+        let rhythms = items
+            .iter()
+            .map(|item| duration_source(item.dur))
+            .collect::<Vec<_>>();
+        writeln!(
+            out,
+            "{indent}] |> with_rhythm([{}]){suffix}",
+            rhythms.join(", ")
+        )
+        .unwrap();
+    } else {
+        writeln!(out, "{indent}]{suffix}").unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -615,11 +764,20 @@ mod tests {
             performance(&imported).tracks[0].notes[0].end,
             Fraction::new(1, 16)
         );
-        let hanging = b"\0\x90\x3c\x71\0\xff\x2f\0";
-        let invalid = import_midi(&file(0, &[hanging]), "Sketch", None)
-            .err()
-            .unwrap();
-        assert!(invalid.contains("without a release"));
+        let hanging = b"\0\x90\x3c\x71\x81\x70\xff\x2f\0";
+        let clamped = import_midi(&file(0, &[hanging]), "Sketch", None).unwrap();
+        assert!(
+            clamped
+                .warnings
+                .iter()
+                .any(|w| w.contains("clamped to the track end")),
+            "{:?}",
+            clamped.warnings
+        );
+        assert_eq!(
+            performance(&clamped).tracks[0].notes[0].end,
+            Fraction::new(1, 8)
+        );
         let mut truncated = file(0, &[controlled]);
         truncated.pop();
         assert!(import_midi(&truncated, "Sketch", None).is_err());

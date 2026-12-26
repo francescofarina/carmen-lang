@@ -1,0 +1,99 @@
+// Erik Satie, Gymnopédie No. 1 (1888) — Lent et douloureux (Section I, bars 1–39).
+// Showcases sustain pedal via user-defined accompaniment helper, lyrical phrasing, and hairpins.
+
+def bar_acomp(bass, harmony) {
+    [1/4 bass, 1/2 harmony] |> pedal();
+};
+
+let gmaj7 = (b3, d4, fs4);
+let dmaj7 = (a3, cs4, fs4);
+let bm7   = (fs3, a3, d4);
+let em7   = (g3, b3, d4);
+let am7   = (c4, e4, g4);
+let d9sus = (a3, c4, e4);
+let fmaj7 = (a3, c4, e4);
+let dmin  = (a3, d4, f4);
+
+score "Gymnopédie No. 1" {
+    @composer "Erik Satie (1888)";
+    @tempo 72;
+    @time_signature 3/4;
+    @key_signature "D";
+    timeline {
+        part "Piano" {
+            @instrument "piano";
+            staff 1 {
+                @clef "treble";
+                @rehearsal "Lent et douloureux";
+                // Bars 1–4: Solo accompaniment introduction
+                repeat(3/4 ~, 4);
+                // Bars 5–12: Opening melody
+                1/4 ~; 1/4 fs5 p slur_start; 1/4 a5;
+                1/4 [g5, fs5, cs5];
+                1/4 [b4, cs5, d5];
+                3/4 a4 slur_end;
+                3/4 fs4 pp tie; 3/4 fs4 tie; 3/4 fs4 tie; 3/4 fs4;
+                // Bars 13–21: Varied return and harmonic turn
+                1/4 ~; 1/4 fs5 p slur_start; 1/4 a5;
+                1/4 [g5, fs5, cs5];
+                1/4 [b4, cs5, d5];
+                3/4 a4 slur_end;
+                3/4 cs5 mp slur_start;
+                3/4 fs5 slur_end;
+                3/4 e4 p;
+                [1/4 e4, 1/4 fs4, 1/4 g4] |> hairpin("crescendo");
+                1/4 [a4, b4, cs5];
+                // Bars 22–31: Dorian modal excursion
+                1/4 [c5, b4, a4] mp;
+                1/4 [e5, d5, b4];
+                1/4 [d5, c5, b4];
+                3/4 d5 p tie; 3/4 d5;
+                (1/4 [e5, f5, g5] mp) |> hairpin("crescendo");
+                (1/4 [a5, c5, d5]) |> hairpin("diminuendo");
+                1/4 [e5, d5, b4] p;
+                3/4 d5 tie; 3/4 d5;
+                // Bars 32–39: Closing phrase and cadence in D minor
+                1/4 ~; 1/4 f5 p slur_start; 1/4 a5;
+                1/4 [g5, f5, c5];
+                1/4 [bb4, c5, d5];
+                3/4 a4 slur_end;
+                (3/4 g4 pp) |> hairpin("diminuendo");
+                3/4 f4 tie; 3/4 f4;
+                3/4 d4;
+            };
+            staff 2 {
+                @clef "bass";
+                // Bars 1–16: Gmaj7 — Dmaj7 ostinato
+                bar_acomp(g2, gmaj7) |> with_dynamics(["p", "pp"]);
+                bar_acomp(d2, dmaj7);
+                repeat([bar_acomp(g2, gmaj7), bar_acomp(d2, dmaj7)], 7);
+                // Bars 17–21: Bm7 — Em7 — Am7 — D9sus4
+                bar_acomp(b2, bm7);
+                bar_acomp(e2, em7);
+                bar_acomp(e2, em7);
+                bar_acomp(a2, am7);
+                bar_acomp(d2, d9sus);
+                // Bars 22–31: Am7 — D9sus4 — Fmaj7 — Em7 — Am7 — D9sus4
+                bar_acomp(a2, am7);
+                bar_acomp(d2, d9sus);
+                bar_acomp(a2, am7);
+                bar_acomp(d2, d9sus);
+                bar_acomp(d2, d9sus);
+                bar_acomp(f2, fmaj7);
+                bar_acomp(b2, bm7);
+                bar_acomp(e2, em7);
+                bar_acomp(a2, am7);
+                bar_acomp(d2, d9sus);
+                // Bars 32–39: Cadential descent to D minor
+                bar_acomp(g2, (bb3, d4, f4)) |> with_dynamics(["pp", "pp"]);
+                bar_acomp(c3, (g3, bb3, e4));
+                bar_acomp(f2, (a3, c4, e4));
+                bar_acomp(bb2, (d3, f3, a3));
+                bar_acomp(e2, (g3, b3, d4));
+                bar_acomp(a2, (e3, g3, c4));
+                bar_acomp(a2, (e3, g3, cs4));
+                bar_acomp(d2, dmin);
+            };
+        };
+    };
+};
