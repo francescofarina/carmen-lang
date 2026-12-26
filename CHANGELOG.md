@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.2](https://github.com/francescofarina/carmen-lang/compare/v0.17.1...v0.17.2) - 2026-12-26
+
+### Fixed
+
+- use squared velocity curve for dynamics and deduplicate MusicXML dynamic marks ([#97](https://github.com/francescofarina/carmen-lang/pull/97))
+
 ## [0.17.1](https://github.com/francescofarina/carmen-lang/compare/v0.17.0...v0.17.1) - 2026-12-26
 
 ### Fixed
