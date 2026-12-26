@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0](https://github.com/francescofarina/carmen-lang/compare/v0.16.0...v0.17.0) - 2026-12-26
+
+### Added
+
+- composer ergonomics, expressive playback, free meter, ties, and audio import ([#93](https://github.com/francescofarina/carmen-lang/pull/93))
+
 ## [0.16.0](https://github.com/francescofarina/carmen-lang/compare/v0.15.5...v0.16.0) - 2026-12-25
 
 ### Added
