@@ -6,6 +6,7 @@
 //! computations.
 
 use super::{semitone_count, Value};
+use crate::common::fraction::Fraction;
 use crate::core::traits::{Invert as CoreInvert, Transpose as CoreTranspose};
 use crate::core::*;
 use crate::errors::{AddSpan, ErrorSource, Result, Span};
@@ -1154,6 +1155,31 @@ impl BuiltinRegistry {
             "Attach a text expression marking (e.g. \"dolce\", \"espressivo\") to an event or first note of a phrase.",
         );
         registry.register(
+            Box::new(TotalDuration),
+            "phrase",
+            "Return the total duration of an event, phrase, voice, staff, part, or timeline.",
+        );
+        registry.register(
+            Box::new(RestFor),
+            "phrase",
+            "Return a single rest matching the total duration of the given phrase or section.",
+        );
+        registry.register(
+            Box::new(Pedal),
+            "phrase",
+            "Wrap a phrase with pedal_down on its first sounding event and pedal_up on its last.",
+        );
+        registry.register(
+            Box::new(Ottava),
+            "phrase, kind",
+            "Scope an ottava spanner (\"8va\", \"8vb\", \"15ma\", \"15mb\") to the duration of a phrase.",
+        );
+        registry.register(
+            Box::new(Hairpin),
+            "phrase, kind",
+            "Scope a dynamic hairpin (\"crescendo\" or \"diminuendo\") to the duration of a phrase.",
+        );
+        registry.register(
             Box::new(voicing::VoiceLead),
             "from, target, low, high",
             "Voice a target chord within a register while minimizing total semitone motion.",
@@ -1437,5 +1463,217 @@ impl BuiltinFunction for WithText {
                 "with_text expects a timed event or nonempty phrase",
             )),
         }
+    }
+}
+
+struct TotalDuration;
+
+impl BuiltinFunction for TotalDuration {
+    fn name(&self) -> &'static str {
+        "total_duration"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([target], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument("Use total_duration(phrase)".into()).with_span(*span));
+        };
+        let dur = super::value_duration(target, *span)?;
+        Ok(Value::Duration(Duration::from_fraction(
+            dur.numerator,
+            dur.denominator,
+        )))
+    }
+}
+
+struct RestFor;
+
+impl BuiltinFunction for RestFor {
+    fn name(&self) -> &'static str {
+        "rest_for"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([target], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument("Use rest_for(phrase)".into()).with_span(*span));
+        };
+        let dur = super::value_duration(target, *span)?;
+        if dur.numerator == 0 {
+            return Err(
+                ErrorSource::Argument("rest_for expects a positive duration".into())
+                    .with_span(*span),
+            );
+        }
+        Ok(Value::MusicalEvent(MusicalEvent::rest(
+            Duration::from_fraction(dur.numerator, dur.denominator),
+        )))
+    }
+}
+
+fn attach_pedal(value: &Value, span: Span) -> Result<Value> {
+    fn find_edges(
+        value: &Value,
+        seen: &mut usize,
+        first: &mut Option<usize>,
+        last: &mut Option<usize>,
+    ) {
+        match value {
+            Value::MusicalEvent(ev) => {
+                if !matches!(ev.content, EventContent::Rest) {
+                    let idx = *seen;
+                    *seen += 1;
+                    if first.is_none() {
+                        *first = Some(idx);
+                    }
+                    *last = Some(idx);
+                }
+            }
+            Value::List(items) => {
+                for item in items {
+                    find_edges(item, seen, first, last);
+                }
+            }
+            Value::Scoped { value, .. } => find_edges(value, seen, first, last),
+            _ => {}
+        }
+    }
+    fn rewrite(value: &Value, seen: &mut usize, first: usize, last: usize, span: Span) -> Value {
+        match value {
+            Value::MusicalEvent(ev) => {
+                let mut cloned = ev.clone();
+                if !matches!(ev.content, EventContent::Rest) {
+                    let idx = *seen;
+                    *seen += 1;
+                    if idx == first {
+                        cloned.add_attribute(Attribute::PedalDown);
+                        mark_transformed(&mut cloned.source, span);
+                    }
+                    if idx == last {
+                        cloned.add_attribute(Attribute::PedalUp);
+                        mark_transformed(&mut cloned.source, span);
+                    }
+                }
+                Value::MusicalEvent(cloned)
+            }
+            Value::List(items) => Value::List(
+                items
+                    .iter()
+                    .map(|item| rewrite(item, seen, first, last, span))
+                    .collect(),
+            ),
+            Value::Scoped { changes, value } => Value::Scoped {
+                changes: changes.clone(),
+                value: Box::new(rewrite(value, seen, first, last, span)),
+            },
+            other => other.clone(),
+        }
+    }
+    let (mut seen, mut first, mut last) = (0, None, None);
+    find_edges(value, &mut seen, &mut first, &mut last);
+    let (Some(first), Some(last)) = (first, last) else {
+        return Err(ErrorSource::Argument(
+            "pedal expects a phrase with at least one sounding note".into(),
+        )
+        .with_span(span));
+    };
+    let mut seen = 0;
+    Ok(rewrite(value, &mut seen, first, last, span))
+}
+
+struct Pedal;
+
+impl BuiltinFunction for Pedal {
+    fn name(&self) -> &'static str {
+        "pedal"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([target], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument("Use pedal(phrase)".into()).with_span(*span));
+        };
+        attach_pedal(target, *span)
+    }
+}
+
+struct Ottava;
+
+impl BuiltinFunction for Ottava {
+    fn name(&self) -> &'static str {
+        "ottava"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([target, Value::String(kind)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "Use ottava(phrase, \"8va\"|\"8vb\"|\"15ma\"|\"15mb\")".into(),
+            )
+            .with_span(*span));
+        };
+        let octaves = match kind.as_str() {
+            "8va" => 1,
+            "8vb" => -1,
+            "15ma" => 2,
+            "15mb" => -2,
+            _ => {
+                return Err(ErrorSource::Argument(
+                    "ottava expects \"8va\", \"8vb\", \"15ma\", or \"15mb\"".into(),
+                )
+                .with_span(*span))
+            }
+        };
+        let dur = super::value_duration(target, *span)?;
+        if dur.numerator == 0 {
+            return Err(
+                ErrorSource::Argument("ottava expects a nonempty phrase".into()).with_span(*span),
+            );
+        }
+        Ok(Value::Scoped {
+            changes: vec![ContextChange {
+                key: MetadataKey::Ottava,
+                value: MetadataValue::Ottava(Fraction::new(0, 1), dur, octaves),
+                time_offset: Fraction::new(0, 1),
+            }],
+            value: Box::new(target.clone()),
+        })
+    }
+}
+
+struct Hairpin;
+
+impl BuiltinFunction for Hairpin {
+    fn name(&self) -> &'static str {
+        "hairpin"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([target, Value::String(kind)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "Use hairpin(phrase, \"crescendo\"|\"diminuendo\")".into(),
+            )
+            .with_span(*span));
+        };
+        let crescendo = match kind.as_str() {
+            "crescendo" => true,
+            "diminuendo" => false,
+            _ => {
+                return Err(ErrorSource::Argument(
+                    "hairpin expects \"crescendo\" or \"diminuendo\"".into(),
+                )
+                .with_span(*span))
+            }
+        };
+        let dur = super::value_duration(target, *span)?;
+        if dur.numerator == 0 {
+            return Err(
+                ErrorSource::Argument("hairpin expects a nonempty phrase".into()).with_span(*span),
+            );
+        }
+        Ok(Value::Scoped {
+            changes: vec![ContextChange {
+                key: MetadataKey::Hairpin,
+                value: MetadataValue::Hairpin(Fraction::new(0, 1), dur, crescendo),
+                time_offset: Fraction::new(0, 1),
+            }],
+            value: Box::new(target.clone()),
+        })
     }
 }

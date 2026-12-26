@@ -63,6 +63,7 @@ struct Staff {
     clefs: BTreeMap<Fraction, Clef>,
     keys: BTreeMap<Fraction, (i16, &'static str)>,
     wedges: BTreeMap<Fraction, Vec<&'static str>>,
+    ottavas: BTreeMap<Fraction, Vec<(&'static str, &'static str, u8)>>,
 }
 
 impl Staff {
@@ -79,7 +80,7 @@ impl Staff {
             keys: written_keys,
         } = StaffNotation::from_context(context.clone())?;
         let mut wedges = BTreeMap::<_, Vec<_>>::new();
-        for (range, crescendo) in crate::core::context::hairpins(context, length)? {
+        for (range, crescendo) in crate::core::context::hairpins(context.clone(), length)? {
             include_denominator(grid, range.start)?;
             include_denominator(grid, range.end)?;
             wedges.entry(range.start).or_default().push(if crescendo {
@@ -88,6 +89,26 @@ impl Staff {
                 "diminuendo"
             });
             wedges.entry(range.end).or_default().push("stop");
+        }
+        let mut ottavas = BTreeMap::<_, Vec<_>>::new();
+        for (range, octaves) in crate::core::context::ottavas(context, length)? {
+            include_denominator(grid, range.start)?;
+            include_denominator(grid, range.end)?;
+            let (placement, shift_type, size) = match octaves {
+                1 => ("above", "down", 8),
+                -1 => ("below", "up", 8),
+                2 => ("above", "down", 15),
+                -2 => ("below", "up", 15),
+                _ => continue,
+            };
+            ottavas
+                .entry(range.end)
+                .or_default()
+                .insert(0, (placement, "stop", size));
+            ottavas
+                .entry(range.start)
+                .or_default()
+                .push((placement, shift_type, size));
         }
 
         clefs.entry(ZERO).or_insert(Clef::Treble);
@@ -146,6 +167,7 @@ impl Staff {
             clefs,
             keys,
             wedges,
+            ottavas,
         })
     }
 }
@@ -732,7 +754,7 @@ fn write_voice(
     (staff, voice_number): (usize, usize),
     grid: u32,
     marks: Option<&BTreeMap<Fraction, String>>,
-    keys: &BTreeMap<Fraction, (i16, &str)>,
+    staves: &[Staff],
     (meter, is_pickup): ((u32, u32), bool),
 ) -> Result<()> {
     let first =
@@ -783,6 +805,15 @@ fn write_voice(
             )?;
             spell(&mut line, start, cursor, Some(event), marks)?;
         }
+        if !matches!(event.content, EventContent::Rest)
+            && event.attributes.contains(&Attribute::Tie)
+        {
+            if let Some(last) = line.last_mut() {
+                if last.event.is_some_and(|e| std::ptr::eq(e, event)) {
+                    last.tie_out = true;
+                }
+            }
+        }
     }
     if marks.is_some() {
         queue_rest(
@@ -830,30 +861,62 @@ fn write_voice(
         }
     }
     let beams = compute_beams(&line, &tuplet_groups, measure, meter, is_pickup);
-    let mut active_fifths = keys
-        .range(..=measure.start)
-        .next_back()
-        .map_or(0, |(_, (fifths, _))| *fifths);
     let mut bar_accidentals = BTreeMap::new();
+    let explicit_tie_in = |event: &MusicalEvent| -> bool {
+        if matches!(event.content, EventContent::Rest) {
+            return false;
+        }
+        let target_pitches: Vec<_> = match &event.content {
+            EventContent::Note(p) => vec![p.sounding_semitone()],
+            EventContent::Chord(c) => c.pitches.iter().map(|p| p.sounding_semitone()).collect(),
+            EventContent::Rest | EventContent::Sequence(_) => return false,
+        };
+        voice.iter().any(|prev| {
+            prev.attributes.contains(&Attribute::Tie)
+                && prev.offset + prev.duration.fraction == event.offset
+                && match &prev.content {
+                    EventContent::Note(p) => target_pitches.contains(&p.sounding_semitone()),
+                    EventContent::Chord(c) => c
+                        .pitches
+                        .iter()
+                        .any(|p| target_pitches.contains(&p.sounding_semitone())),
+                    EventContent::Rest | EventContent::Sequence(_) => false,
+                }
+        })
+    };
     cursor = measure.start;
-    for (index, piece) in line.iter().enumerate() {
+    for (index, piece) in line.iter_mut().enumerate() {
+        if let Some(event) = piece.event {
+            if piece.at == event.offset && explicit_tie_in(event) {
+                piece.tie_in = true;
+            }
+        }
         move_cursor(out, "forward", ticks(grid, piece.at - cursor));
         if let Some(marking) = marks.and_then(|marks| marks.get(&piece.at)) {
             out.push_str(marking);
         }
-        let next_fifths = keys
+        let note_staff = match piece.event {
+            Some(event) if !matches!(event.content, EventContent::Rest) => {
+                if event.attributes.contains(&Attribute::StaffUp) && staff > 1 {
+                    staff - 1
+                } else if event.attributes.contains(&Attribute::StaffDown) && staff < staves.len() {
+                    staff + 1
+                } else {
+                    staff
+                }
+            }
+            _ => staff,
+        };
+        let active_fifths = staves[note_staff - 1]
+            .keys
             .range(..=piece.at)
             .next_back()
             .map_or(0, |(_, (fifths, _))| *fifths);
-        if next_fifths != active_fifths {
-            active_fifths = next_fifths;
-            bar_accidentals.clear();
-        }
         cursor = checked(piece.at + piece.duration)?;
         write_piece(
             out,
             piece,
-            staff,
+            note_staff,
             voice_number,
             grid,
             brackets[index],
@@ -917,17 +980,18 @@ fn musicxml_accidental(total_cents: i16) -> Option<&'static str> {
 }
 
 fn note_accidental(
+    staff: usize,
     pitch: &crate::core::Pitch,
     tie_in: bool,
     active_fifths: i16,
-    bar_accidentals: &mut BTreeMap<(char, i32), i16>,
+    bar_accidentals: &mut BTreeMap<(usize, char, i32), i16>,
 ) -> Option<&'static str> {
     if tie_in {
         return None;
     }
     let (step, alter, octave) = pitch.written();
     let step = step.to_ascii_uppercase();
-    let key = (step, i32::from(octave));
+    let key = (staff, step, i32::from(octave));
     let total_cents = i16::from(alter) * 100 + pitch.cents();
     let expected = bar_accidentals
         .get(&key)
@@ -970,12 +1034,16 @@ fn write_piece(
     bracket: (bool, bool),
     beams: &[(u8, &'static str)],
     active_fifths: i16,
-    bar_accidentals: &mut BTreeMap<(char, i32), i16>,
+    bar_accidentals: &mut BTreeMap<(usize, char, i32), i16>,
 ) -> Result<()> {
     let marking = piece.event.filter(|event| event.offset == piece.at);
     if let Some(dynamic) = marking.and_then(|event| event.dynamic) {
         let (text, velocity) = match dynamic {
             Dynamic::Velocity(v) => (String::new(), v),
+            Dynamic::Sfffz => (
+                "<other-dynamics>sfffz</other-dynamics>".to_string(),
+                dynamic.to_velocity(),
+            ),
             named => (
                 format!("<{}/>", format!("{named:?}").to_ascii_lowercase()),
                 named.to_velocity(),
@@ -1012,7 +1080,7 @@ fn write_piece(
                     out.push_str("<dot/>");
                 }
                 if let Some(accidental) =
-                    note_accidental(&pitch, false, active_fifths, bar_accidentals)
+                    note_accidental(staff, &pitch, false, active_fifths, bar_accidentals)
                 {
                     write!(out, "<accidental>{accidental}</accidental>").unwrap();
                 }
@@ -1090,13 +1158,20 @@ fn write_piece(
         }
         if let Some(pitch) = pitches.get(index) {
             if let Some(accidental) =
-                note_accidental(pitch, piece.tie_in, active_fifths, bar_accidentals)
+                note_accidental(staff, pitch, piece.tie_in, active_fifths, bar_accidentals)
             {
                 write!(out, "<accidental>{accidental}</accidental>").unwrap();
             }
         }
         if let Some(info) = piece.tuplet {
             write!(out, "<time-modification><actual-notes>{}</actual-notes><normal-notes>{}</normal-notes><normal-type>{}</normal-type></time-modification>", info.tuplet_number, info.normal_number, piece.kind).unwrap();
+        }
+        if !pitches.is_empty()
+            && piece
+                .event
+                .is_some_and(|event| event.attributes.contains(&Attribute::XNotehead))
+        {
+            out.push_str("<notehead>x</notehead>");
         }
         write!(out, "<staff>{staff}</staff>").unwrap();
         if index == 0 {
@@ -1140,6 +1215,7 @@ fn write_piece(
                         }
                         Attribute::Harmonic => technical.push_str("<harmonic/>"),
                         Attribute::SnapPizz => technical.push_str("<snap-pizzicato/>"),
+                        Attribute::Muted => technical.push_str("<stopped/>"),
                         Attribute::Glissando => out.push_str("<glissando type=\"start\"/>"),
                         Attribute::PedalDown
                         | Attribute::PedalUp
@@ -1148,6 +1224,10 @@ fn write_piece(
                         | Attribute::SulTasto
                         | Attribute::ConSord
                         | Attribute::SenzaSord
+                        | Attribute::XNotehead
+                        | Attribute::StaffUp
+                        | Attribute::StaffDown
+                        | Attribute::Tie
                         | Attribute::Text(_)
                         | Attribute::Pizzicato
                         | Attribute::Arco
@@ -1307,17 +1387,84 @@ impl MusicXmlExporter {
             return Err(invalid(format!("Invalid tempo at {at} whole notes")));
         }
         let length = checked(timeline.total_duration())?;
+        let ramps = crate::core::context::tempo_ramps(timeline, &global, length)?;
         let rehearsal = rehearsal_marks(timeline, &global)?;
         if length == ZERO || timeline.parts.is_empty() {
             return Err(invalid("MusicXML needs a score with timed material"));
         }
         let pickup = timeline_pickup(timeline, &global, &meter)?;
-        let measures = measures(
-            length,
-            &meter,
-            pickup,
-            "MusicXML export is limited to 10,000 measures",
-        )?;
+        let free_spans = crate::core::context::free_meter_spans(timeline, &global, length);
+        let explicit_barlines = crate::core::context::barlines(timeline, &global);
+        let mut hidden_barlines = std::collections::BTreeSet::new();
+        let measures = if free_spans.is_empty() {
+            measures(
+                length,
+                &meter,
+                pickup,
+                "MusicXML export is limited to 10,000 measures",
+            )?
+        } else {
+            let base = measures(
+                length,
+                &meter,
+                pickup,
+                "MusicXML export is limited to 10,000 measures",
+            )?;
+            let mut out = Vec::new();
+            let mut cursor = ZERO;
+            let cap = Fraction::new(4, 1);
+            while cursor < length {
+                if out.len() >= 10_000 {
+                    return Err(invalid("MusicXML export is limited to 10,000 measures"));
+                }
+                if let Some(free) = free_spans
+                    .iter()
+                    .find(|r| r.start <= cursor && cursor < r.end)
+                {
+                    let explicit_next = explicit_barlines
+                        .range((
+                            std::ops::Bound::Excluded(cursor),
+                            std::ops::Bound::Excluded(free.end),
+                        ))
+                        .next()
+                        .map(|(&at, _)| at);
+                    let capped = checked(cursor + cap)?.min(free.end);
+                    let next = explicit_next.map_or(capped, |at| at.min(capped));
+                    if explicit_next != Some(next) && next < free.end {
+                        hidden_barlines.insert(next);
+                    }
+                    out.push(Measure {
+                        start: cursor,
+                        end: next,
+                        partial: true,
+                        meter: None,
+                    });
+                    cursor = next;
+                } else {
+                    let next_free = free_spans
+                        .iter()
+                        .find(|r| r.start > cursor)
+                        .map(|r| r.start);
+                    let base_bar = base.iter().find(|b| b.start <= cursor && cursor < b.end);
+                    let next = base_bar
+                        .map_or(length, |b| b.end)
+                        .min(next_free.unwrap_or(length));
+                    let meter_at = meter
+                        .get(&cursor)
+                        .copied()
+                        .or_else(|| base_bar.filter(|b| b.start == cursor).and_then(|b| b.meter));
+                    let partial = base_bar.is_some_and(|b| b.partial || next < b.end);
+                    out.push(Measure {
+                        start: cursor,
+                        end: next,
+                        partial,
+                        meter: meter_at,
+                    });
+                    cursor = next;
+                }
+            }
+            out
+        };
         let repeats = crate::core::context::repeat_ranges(&global, length, &meter, pickup)?;
         let voltas = crate::core::context::volta_ranges(&global, &repeats, length, &meter, pickup)?;
         let mut starts = BTreeMap::new();
@@ -1341,6 +1488,10 @@ impl MusicXmlExporter {
         }
         for &at in tempo.keys().chain(rehearsal.keys()) {
             include_denominator(&mut grid, at)?;
+        }
+        for (range, _, _) in &ramps {
+            include_denominator(&mut grid, range.start)?;
+            include_denominator(&mut grid, range.end)?;
         }
         let parts: Vec<_> = timeline
             .parts
@@ -1438,9 +1589,53 @@ impl MusicXmlExporter {
                             writeln!(out, "<direction placement=\"below\"><direction-type><wedge type=\"{kind}\"/></direction-type><offset>{}</offset><staff>{}</staff></direction>", ticks(grid, at - bar.start), staff + 1).unwrap();
                         }
                     }
+                    let ottavas = data.ottavas.range(bar.start..bar.end).chain(
+                        data.ottavas
+                            .get_key_value(&bar.end)
+                            .filter(|_| bar.end == length),
+                    );
+                    for (&at, events) in ottavas {
+                        for &(placement, kind, size) in events {
+                            writeln!(out, "<direction placement=\"{placement}\"><direction-type><octave-shift type=\"{kind}\" size=\"{size}\"/></direction-type><offset>{}</offset><staff>{}</staff></direction>", ticks(grid, at - bar.start), staff + 1).unwrap();
+                        }
+                    }
                 }
 
                 if index == 0 {
+                    for &(ref range, target_bpm, ref label) in &ramps {
+                        if range.start >= bar.start && range.start < bar.end {
+                            let start_bpm = tempo
+                                .range(..=range.start)
+                                .next_back()
+                                .map_or(120.0, |(_, &bpm)| bpm);
+                            let text = label.clone().unwrap_or_else(|| {
+                                if target_bpm < start_bpm {
+                                    "rit.".to_string()
+                                } else if target_bpm > start_bpm {
+                                    "accel.".to_string()
+                                } else {
+                                    String::new()
+                                }
+                            });
+                            writeln!(
+                                out,
+                                "<direction placement=\"above\"><direction-type><words font-style=\"italic\">{}</words></direction-type><direction-type><dashes type=\"start\"/></direction-type><offset>{}</offset></direction>",
+                                escape(&text),
+                                ticks(grid, range.start - bar.start)
+                            )
+                            .unwrap();
+                        }
+                        if (range.end >= bar.start && range.end < bar.end)
+                            || (range.end == bar.end && bar.end == length)
+                        {
+                            writeln!(
+                                out,
+                                "<direction placement=\"above\"><direction-type><dashes type=\"stop\"/></direction-type><offset>{}</offset><sound tempo=\"{target_bpm}\"/></direction>",
+                                ticks(grid, range.end - bar.start)
+                            )
+                            .unwrap();
+                        }
+                    }
                     for (&at, labels) in rehearsal.range(bar.start..bar.end) {
                         for label in labels {
                             writeln!(out, "<direction placement=\"above\"><direction-type><rehearsal>{}</rehearsal></direction-type><offset>{}</offset></direction>", escape(label), ticks(grid, at - bar.start)).unwrap();
@@ -1467,16 +1662,35 @@ impl MusicXmlExporter {
                             (staff + 1, voice_number),
                             grid,
                             (voice == 0).then_some(&marks),
-                            &staff_data.keys,
+                            staves,
                             (active_meter, is_pickup),
                         )?;
                     }
                 }
                 let closes = closings.get(&bar.end);
-                if closes.is_some() || bar.end == length || ends.contains_key(&bar.end) {
+                let explicit_bar = explicit_barlines.get(&bar.end);
+                let hidden_bar = hidden_barlines.contains(&bar.end);
+                if closes.is_some()
+                    || explicit_bar.is_some()
+                    || hidden_bar
+                    || bar.end == length
+                    || ends.contains_key(&bar.end)
+                {
                     out.push_str("<barline location=\"right\">");
-                    if closes.is_some() || bar.end == length {
+                    if let Some(kind) = explicit_bar {
+                        let style = match kind.as_str() {
+                            "|" => "regular",
+                            "||" => "light-light",
+                            "|." => "light-heavy",
+                            "dashed" => "dashed",
+                            "dotted" => "dotted",
+                            _ => "regular",
+                        };
+                        write!(out, "<bar-style>{style}</bar-style>").unwrap();
+                    } else if closes.is_some() || bar.end == length {
                         out.push_str("<bar-style>light-heavy</bar-style>");
+                    } else if hidden_bar {
+                        out.push_str("<bar-style>none</bar-style>");
                     }
                     if let Some(number) = ends.get(&bar.end) {
                         write!(out, "<ending number=\"{number}\" type=\"stop\"/>").unwrap();

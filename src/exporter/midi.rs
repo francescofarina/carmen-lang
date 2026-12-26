@@ -227,10 +227,12 @@ impl MidiExporter {
             if player.is_some_and(|selected| selected != index) {
                 continue;
             }
-            let mut by_pitch = [[0; 128]; 16];
-            let mut events = Vec::with_capacity(part.notes.len() * 2 + part.programs.len());
-            let base_cents = part
-                .notes
+            let mut active_pitch: [[Option<(u64, usize, usize)>; 128]; 16] = [[None; 128]; 16];
+            let mut events: Vec<(u64, u8, u8, u8, u8)> =
+                Vec::with_capacity(part.notes.len() * 2 + part.programs.len());
+            let mut ordered_notes: Vec<_> = part.notes.iter().collect();
+            ordered_notes.sort_by_key(|note| (note.start, note.midi));
+            let base_cents = ordered_notes
                 .iter()
                 .filter(|note| {
                     clip.is_none()
@@ -245,7 +247,7 @@ impl MidiExporter {
                 ));
             }
             let mut channels = BTreeMap::from([(base_cents, channel)]);
-            for note in &part.notes {
+            for note in ordered_notes {
                 let start = ticks(note.start);
                 let written_end = ticks(note.end);
                 let end = ticks(note.sounding_end).max(start + 1).min(written_end);
@@ -273,17 +275,27 @@ impl MidiExporter {
                         })?)
                     }
                 };
-                let previous_end = &mut by_pitch[note_channel as usize][note.midi as usize];
-                if *previous_end > start {
-                    return Err(invalid(format!(
-                        "Overlapping {} notes in {} need separate MIDI parts",
-                        note.pitch.to_note_name(),
-                        part.name
-                    )));
+                if let Some((prev_start, prev_on, prev_off)) =
+                    active_pitch[note_channel as usize][note.midi as usize]
+                {
+                    let prev_end = events[prev_off].0;
+                    if prev_end > start {
+                        if prev_start == start {
+                            // Merge exact simultaneous unisons into one note event.
+                            events[prev_off].0 = prev_end.max(end);
+                            events[prev_on].4 = events[prev_on].4.max(note.velocity);
+                            continue;
+                        }
+                        // NoteOff sorts before NoteOn (priority 0 < 2), so clipping re-articulates cleanly.
+                        events[prev_off].0 = start;
+                    }
                 }
-                *previous_end = end;
+                let on_idx = events.len();
                 events.push((start, 2, note_channel, note.midi, note.velocity));
+                let off_idx = events.len();
                 events.push((end, 0, note_channel, note.midi, 0));
+                active_pitch[note_channel as usize][note.midi as usize] =
+                    Some((start, on_idx, off_idx));
             }
             if channels.keys().any(|&cents| cents != 0)
                 && part.midi_events.iter().any(|(_, event)| {

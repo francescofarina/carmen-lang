@@ -512,6 +512,9 @@ impl AudioRender {
                 .unwrap_or(0);
             let mut sample_notes = Vec::new();
             let mut sample_controls = Vec::new();
+            let mut pedal_spans: Vec<(i64, i64)> = Vec::new();
+            let mut starts_by_pitch: std::collections::HashMap<u8, Vec<i64>> =
+                std::collections::HashMap::new();
             if use_sampled {
                 for &(time, event) in &track.midi_events {
                     let t = time.to_f64();
@@ -526,6 +529,36 @@ impl AudioRender {
                     };
                     sample_controls.push(SampleControl { at, kind });
                 }
+            } else {
+                let mut down_at: Option<i64> = None;
+                for &(time, event) in &track.midi_events {
+                    if let MidiEvent::Control(64, val) = event {
+                        let at = frame(time);
+                        if val >= 64 {
+                            if down_at.is_none() {
+                                down_at = Some(at);
+                            }
+                        } else if let Some(start) = down_at.take() {
+                            if at > start {
+                                pedal_spans.push((start, at));
+                            }
+                        }
+                    }
+                }
+                if let Some(start) = down_at {
+                    pedal_spans.push((start, i64::MAX));
+                }
+                if !pedal_spans.is_empty() {
+                    for note in &track.notes {
+                        starts_by_pitch
+                            .entry(note.midi)
+                            .or_default()
+                            .push(frame(note.start));
+                    }
+                    for starts in starts_by_pitch.values_mut() {
+                        starts.sort_unstable();
+                    }
+                }
             }
             let mut current_pizz = false;
             let mut pizz_switches: Vec<(i64, bool, u8)> = Vec::new();
@@ -534,9 +567,25 @@ impl AudioRender {
                     continue;
                 }
                 let start = frame(note.start);
-                let end = frame(note.sounding_end);
+                let mut end = frame(note.sounding_end);
                 if end <= start {
                     continue;
+                }
+                if !use_sampled && !pedal_spans.is_empty() {
+                    if let Some(&(_, pedal_up)) = pedal_spans
+                        .iter()
+                        .find(|&&(down, up)| start >= down && start < up)
+                    {
+                        let next_same = starts_by_pitch
+                            .get(&note.midi)
+                            .and_then(|v| v.iter().copied().find(|&s| s > start))
+                            .unwrap_or(i64::MAX);
+                        let cap = start + (4.5 * rate) as i64;
+                        let extended = pedal_up.min(next_same).min(cap);
+                        if extended > end {
+                            end = extended;
+                        }
+                    }
                 }
                 if use_sampled {
                     sample_notes.push(SampleNote {
@@ -557,6 +606,16 @@ impl AudioRender {
                             pizz_switches.push((start, note.pizzicato, note_program));
                             current_pizz = note.pizzicato;
                         }
+                    }
+                    if note.articulation == crate::performance::PerformanceArticulation::Muted {
+                        sample_controls.push(SampleControl {
+                            at: start.max(0),
+                            kind: SampleControlKind::Control(74, 28),
+                        });
+                        sample_controls.push(SampleControl {
+                            at: end.max(0),
+                            kind: SampleControlKind::Control(74, 64),
+                        });
                     }
                     if !note.expression.is_empty() {
                         let expr_frames: Vec<(i64, f64)> = note
@@ -603,12 +662,42 @@ impl AudioRender {
                 let pitch = f64::from(note.midi) + f64::from(note.pitch.cents()) / 100.0;
                 let hz = 440.0 * 2.0_f64.powf((pitch - 69.0) / 12.0);
                 let left = index % 2 == 0;
-                let (envelope, partials) = instrument(
-                    part,
-                    if note.pizzicato { Some(45) } else { program },
-                    hz,
-                    left,
-                );
+                let (envelope, partials) =
+                    if note.articulation == crate::performance::PerformanceArticulation::Muted {
+                        let frames = |ms: f64| ms * f64::from(SAMPLE_RATE) / 1000.0;
+                        let amps = [1.0, 0.35, 0.45, 0.12, 0.05];
+                        let norm = amps.iter().map(|v| v * v).sum::<f64>().sqrt();
+                        let partials = amps
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &amp)| {
+                                let freq = (i + 1) as f64 * hz;
+                                let gain = if freq >= f64::from(SAMPLE_RATE) / 2.0 {
+                                    0.0
+                                } else {
+                                    1.0 / (freq / 950.0).hypot(1.0)
+                                };
+                                let level = amp / norm * gain;
+                                (level, level)
+                            })
+                            .collect();
+                        (
+                            Envelope {
+                                attack: frames(2.0),
+                                decay: frames(65.0),
+                                sustain: 0.04,
+                                release: frames(25.0),
+                            },
+                            partials,
+                        )
+                    } else {
+                        instrument(
+                            part,
+                            if note.pizzicato { Some(45) } else { program },
+                            hz,
+                            left,
+                        )
+                    };
                 tones.push(Tone {
                     start,
                     end,
@@ -906,9 +995,18 @@ fn instrument(
             _ => None,
         });
     let fallback = [1.0, if left { 0.25 } else { 0.4 }];
+    let is_default_piano =
+        matches!(program, Some(0..=3)) && harmonics.is_none() && settings.is_none();
+    let piano_decay = (480.0 * (440.0 / hz).powf(0.35)).clamp(260.0, 950.0);
     let (attack, decay, sustain, release, default) = match program {
         // Program bytes are zero-based. The shape is attack, decay, sustain, release and partial amplitudes.
-        Some(0..=3) => (3.0, 450.0, 0.24, 38.0, &[1.0, 0.63, 0.27, 0.15, 0.06][..]),
+        Some(0..=3) => (
+            2.0,
+            piano_decay,
+            0.14,
+            65.0,
+            &[1.0, 0.58, 0.30, 0.16, 0.08, 0.04][..],
+        ),
         Some(4..=7) => (2.0, 310.0, 0.26, 24.0, &[1.0, 0.14, 0.46, 0.07, 0.20][..]),
         Some(8..=15) => (
             1.5,
@@ -978,9 +1076,11 @@ fn instrument(
         },
     );
     let from = harmonics.unwrap_or(default);
+    const PIANO_END: [f64; 6] = [0.95, 0.22, 0.05, 0.01, 0.0, 0.0];
     let target = settings
         .filter(|settings| !settings.target.is_empty())
-        .map(|settings| settings.target.as_slice());
+        .map(|settings| settings.target.as_slice())
+        .or_else(|| is_default_piano.then_some(&PIANO_END[..]));
     let normal = if harmonics.is_some() {
         from.iter().sum::<f64>().max(1.0)
     } else if program.is_some() {
@@ -993,8 +1093,14 @@ fn instrument(
     } else {
         1.0
     };
-    let target_normal = target.map_or(normal, |target| target.iter().sum::<f64>().max(1.0));
-    let cutoff = settings.map_or(0.0, |settings| settings.lowpass_hz);
+    let target_normal = if is_default_piano {
+        normal
+    } else {
+        target.map_or(normal, |target| target.iter().sum::<f64>().max(1.0))
+    };
+    let cutoff = settings.map_or(if is_default_piano { 3200.0 } else { 0.0 }, |settings| {
+        settings.lowpass_hz
+    });
     let partials = (0..from.len().max(target.map_or(0, <[f64]>::len)))
         .map(|index| {
             let frequency = (index + 1) as f64 * hz;

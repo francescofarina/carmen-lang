@@ -401,6 +401,85 @@ pub(crate) fn hairpins<'a>(
     Ok(result)
 }
 
+pub(crate) fn ottavas<'a>(
+    context: impl Iterator<Item = (&'a ContextChange, Fraction)>,
+    length: Fraction,
+) -> Result<Vec<(Range<Fraction>, i8)>> {
+    let span = Span::single(Position::start());
+    let mut result = Vec::new();
+    for (change, shift) in context {
+        if let MetadataValue::Ottava(start, end, octaves) = change.value {
+            let base = (change.time_offset + shift).checked(span)?;
+            let range = (base + start).checked(span)?..(base + end).checked(span)?;
+            if range.end > length || range.start >= range.end {
+                return Err(crate::performance::invalid(
+                    "An ottava must lie within its movement",
+                ));
+            }
+            result.push((range, octaves));
+        }
+    }
+    result.sort_by_key(|(range, _)| range.start);
+    if result
+        .windows(2)
+        .any(|pair| pair[0].0.end > pair[1].0.start)
+    {
+        return Err(crate::performance::invalid(
+            "Ottavas on the same staff cannot overlap",
+        ));
+    }
+    Ok(result)
+}
+
+pub(crate) type TempoRampSpan = (Range<Fraction>, f64, Option<String>);
+
+pub(crate) fn tempo_ramps(
+    timeline: &Timeline,
+    context: &[ContextChange],
+    length: Fraction,
+) -> Result<Vec<TempoRampSpan>> {
+    let span = Span::single(Position::start());
+    let zero = Fraction::new(0, 1);
+    let mut result = Vec::new();
+    let mut collect = |changes: &[ContextChange], shift: Fraction| -> Result<()> {
+        for change in changes {
+            if let MetadataValue::TempoRamp(start, end, target_bpm, label) = &change.value {
+                let base = (change.time_offset + shift).checked(span)?;
+                let range = (base + *start).checked(span)?..(base + *end).checked(span)?;
+                if range.end > length || range.start >= range.end {
+                    return Err(crate::performance::invalid(
+                        "A tempo ramp must lie within its movement",
+                    ));
+                }
+                if !target_bpm.is_finite() || *target_bpm <= 0.0 {
+                    return Err(crate::performance::invalid(format!(
+                        "Tempo ramp target must be positive and finite, got {target_bpm} BPM"
+                    )));
+                }
+                result.push((range, *target_bpm, label.clone()));
+            }
+        }
+        Ok(())
+    };
+    collect(context, zero)?;
+    for part in &timeline.parts {
+        collect(&part.context_changes, part.offset)?;
+        for staff in &part.staves {
+            collect(&staff.context_changes, part.offset)?;
+        }
+    }
+    result.sort_by_key(|(range, _, _)| range.start);
+    if result
+        .windows(2)
+        .any(|pair| pair[0].0.end > pair[1].0.start)
+    {
+        return Err(crate::performance::invalid(
+            "Tempo ramps cannot overlap in the same movement",
+        ));
+    }
+    Ok(result)
+}
+
 pub(crate) fn repeat_ranges(
     context: &[ContextChange],
     length: Fraction,
@@ -500,4 +579,90 @@ pub(crate) fn volta_ranges(
         }
     }
     Ok(result)
+}
+
+pub(crate) fn free_meter_spans(
+    timeline: &Timeline,
+    context: &[ContextChange],
+    length: Fraction,
+) -> Vec<Range<Fraction>> {
+    let span = Span::single(Position::start());
+    let mut events = BTreeMap::new();
+    let mut collect = |changes: &[ContextChange], shift: Fraction| {
+        for change in changes {
+            if change.key == MetadataKey::TimeSignature {
+                let Ok(at) = (change.time_offset + shift).checked(span) else {
+                    continue;
+                };
+                match change.value {
+                    MetadataValue::FreeMeter => {
+                        events.insert(at, true);
+                    }
+                    MetadataValue::TimeSignature(..) => {
+                        events.insert(at, false);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    };
+    let zero = Fraction::new(0, 1);
+    collect(context, zero);
+    for part in &timeline.parts {
+        collect(&part.context_changes, part.offset);
+        for staff in &part.staves {
+            collect(&staff.context_changes, part.offset);
+        }
+    }
+    let mut spans = Vec::new();
+    let mut active_start: Option<Fraction> = None;
+    for (at, is_free) in events {
+        if at >= length {
+            break;
+        }
+        match (active_start, is_free) {
+            (None, true) => active_start = Some(at),
+            (Some(start), false) => {
+                if at > start {
+                    spans.push(start..at);
+                }
+                active_start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = active_start {
+        if length > start {
+            spans.push(start..length);
+        }
+    }
+    spans
+}
+
+pub(crate) fn barlines(
+    timeline: &Timeline,
+    context: &[ContextChange],
+) -> BTreeMap<Fraction, String> {
+    let span = Span::single(Position::start());
+    let mut out = BTreeMap::new();
+    let mut collect = |changes: &[ContextChange], shift: Fraction| {
+        for change in changes {
+            if let (MetadataKey::Barline, MetadataValue::Barline(kind)) =
+                (&change.key, &change.value)
+            {
+                if let Ok(at) = (change.time_offset + shift).checked(span) {
+                    out.insert(at, kind.clone());
+                }
+            }
+        }
+    };
+    let zero = Fraction::new(0, 1);
+    collect(context, zero);
+    for part in &timeline.parts {
+        collect(&part.context_changes, part.offset);
+        for staff in &part.staves {
+            collect(&staff.context_changes, part.offset);
+        }
+    }
+    out
 }

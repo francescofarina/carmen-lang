@@ -386,6 +386,40 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                 .map_err(|_| ErrorSource::Cli("Expected an integer MIDI grid size".into()))?;
             import_midi(input, Some(steps))
         }
+        [_, flag, rest @ ..] if flag == "--import-audio" => {
+            let mut grid: Option<u16> = None;
+            let mut tempo: Option<f64> = None;
+            let mut idx = 0;
+            while idx + 1 < rest.len() {
+                match rest[idx].as_str() {
+                    "--grid" => {
+                        grid = Some(rest[idx + 1].parse().map_err(|_| {
+                            ErrorSource::Cli("Expected an integer audio grid size".into())
+                        })?);
+                        idx += 2;
+                    }
+                    "--tempo" => {
+                        tempo = Some(rest[idx + 1].parse().map_err(|_| {
+                            ErrorSource::Cli("Expected a numeric tempo in BPM".into())
+                        })?);
+                        idx += 2;
+                    }
+                    _ => break,
+                }
+            }
+            let [input] = &rest[idx..] else {
+                return Err(ErrorSource::Cli(
+                    "Use --import-audio [--grid <steps>] [--tempo <bpm>] <file>".into(),
+                ));
+            };
+            let imported = crate::audio_import::import_audio_file(Path::new(input), grid, tempo)
+                .map_err(|error| ErrorSource::Cli(format!("{input}: {error}")))?;
+            for warning in imported.warnings {
+                eprintln!("Audio import: {warning}");
+            }
+            print!("{}", imported.source);
+            Ok(())
+        }
         [_, flag, input] if flag == "--parse" => parse_file(input),
         [_, flag, input] if flag == "--tokenize" => tokenize_file(input),
         [_, flag, input, output @ ..] if flag == "--inspect" && output.len() <= 1 => {
@@ -474,6 +508,10 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
     writeln!(
         out,
         "  --import-midi [--grid <steps>] <file>  Convert MIDI to Carmen source (stdout)"
+    )?;
+    writeln!(
+        out,
+        "  --import-audio [--grid <steps>] [--tempo <bpm>] <file>  Draft Carmen from audio (stdout)"
     )?;
     writeln!(
         out,

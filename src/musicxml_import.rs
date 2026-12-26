@@ -728,9 +728,15 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                             "detached-legato" => Some("portato"),
                             "trill-mark" => Some("trill"),
                             "snap-pizzicato" => Some("snap_pizz"),
+                            "stopped" => Some("muted"),
                             _ => None,
                         };
-                        let resolved = mapped.unwrap_or(symbol);
+                        let text = if name == "dynamics" && symbol == "other-dynamics" {
+                            mark.text().map(str::trim).unwrap_or(symbol)
+                        } else {
+                            mapped.unwrap_or(symbol)
+                        };
+                        let resolved = text;
                         let supported = if name == "dynamics" {
                             Dynamic::from_str(resolved).is_ok()
                         } else {
@@ -767,6 +773,14 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                 ),
             }
         }
+    }
+    if matches!(
+        child(note, "notehead")
+            .and_then(|node| node.text())
+            .map(str::trim),
+        Some("x" | "cross")
+    ) {
+        markings.push("x_notehead".into());
     }
     match note.attribute("pizzicato") {
         Some("yes") => markings.push("pizzicato".into()),
@@ -955,7 +969,14 @@ fn read_direction<'a>(
 
             "dynamics" => {
                 let mut marks = direction.children().filter(Node::is_element);
-                let name = marks.next().map(|mark| mark.tag_name().name());
+                let name = marks.next().map(|mark| {
+                    let tag = mark.tag_name().name();
+                    if tag == "other-dynamics" {
+                        mark.text().map(str::trim).unwrap_or(tag)
+                    } else {
+                        tag
+                    }
+                });
                 if let (Some(name), None) = (name, marks.next()) {
                     if Dynamic::from_str(name).is_ok() {
                         dynamics.push(DirectionDynamic {
