@@ -1281,13 +1281,21 @@ fn key_element(staff: usize, (fifths, mode): (i16, &str)) -> String {
 }
 
 fn clef_element(staff: usize, clef: Clef) -> String {
-    let (sign, line) = match clef {
-        Clef::Treble => ("G", 2),
-        Clef::Bass => ("F", 4),
-        Clef::Alto => ("C", 3),
-        Clef::Tenor => ("C", 4),
+    let (sign, line, octave_change) = match clef {
+        Clef::Treble => ("G", 2, None),
+        Clef::Treble8 => ("G", 2, Some(-1)),
+        Clef::Bass => ("F", 4, None),
+        Clef::Bass8 => ("F", 4, Some(-1)),
+        Clef::Alto => ("C", 3, None),
+        Clef::Tenor => ("C", 4, None),
     };
-    format!("<clef number=\"{staff}\"><sign>{sign}</sign><line>{line}</line></clef>")
+    if let Some(oct) = octave_change {
+        format!(
+            "<clef number=\"{staff}\"><sign>{sign}</sign><line>{line}</line><clef-octave-change>{oct}</clef-octave-change></clef>"
+        )
+    } else {
+        format!("<clef number=\"{staff}\"><sign>{sign}</sign><line>{line}</line></clef>")
+    }
 }
 
 fn write_initial_context(

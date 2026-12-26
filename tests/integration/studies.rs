@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn quartet_rules_check_and_revise_only_unlocked_inner_parts() {
-    let source = include_str!("../../examples/quartet-revision.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/quartet-revision.carmen");
     let play = |revision| {
         let Value::Score(score) =
             run_with_controls(source, &BTreeMap::from([("revision".into(), revision)])).unwrap()
@@ -241,7 +241,7 @@ fn reusable_tunings_and_composition_material_have_stable_values() {
 fn texture_and_form_study_preserves_attacks_and_realizes_the_return() {
     use carmen_lang::{common::fraction::Fraction, run_with_source_trace};
 
-    let source = include_str!("../../examples/texture-and-form.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/texture-and-form.carmen");
     let Value::Score(score) = run_with_source_trace(source).unwrap() else {
         panic!("Expected score");
     };
@@ -391,7 +391,7 @@ fn form_can_reorder_cues_but_cannot_duplicate_a_picture_anchor() {
 
 #[test]
 fn phrase_and_cadence_study_detects_boundaries_and_resolutions() {
-    let source = include_str!("../../examples/phrases-and-cadences.carmen")
+    let source = include_str!("../../tests/fixtures/workspace/phrases-and-cadences.carmen")
         .strip_suffix("piece;\n")
         .unwrap();
     let expected = r#"[[1, "0/1", "1/4", "1/2", "perfect authentic"],
@@ -488,7 +488,7 @@ fn orchestration_balances_eligible_players_and_reports_an_unplayable_attack() {
 #[test]
 fn independent_orchestration_reassigns_held_notes_and_preserves_all_timing() {
     use carmen_lang::common::fraction::Fraction;
-    let source = include_str!("../../examples/overlapping-lines.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/overlapping-lines.carmen");
     let Value::Score(score) = run(source).unwrap() else {
         panic!("Expected score");
     };
@@ -525,7 +525,7 @@ fn independent_orchestration_reassigns_held_notes_and_preserves_all_timing() {
 
 #[test]
 fn tonal_analysis_distinguishes_declared_keys_local_evidence_and_key_changes() {
-    let source = include_str!("../../examples/overlapping-lines.carmen")
+    let source = include_str!("../../tests/fixtures/workspace/overlapping-lines.carmen")
         .strip_suffix("piece;\n")
         .unwrap();
     let expected = r#"[[1, "0/1", "1/4", "1/2", "perfect authentic", "C major", "declared"],
@@ -599,8 +599,10 @@ fn compressed_musicxml_uses_the_declared_partwise_score() {
         "carmen-compressed-score-{}.mxl",
         std::process::id()
     ));
-    let Value::Score(score) = run(include_str!("../../examples/quartet-revision.carmen")).unwrap()
-    else {
+    let Value::Score(score) = run(include_str!(
+        "../../tests/fixtures/workspace/quartet-revision.carmen"
+    ))
+    .unwrap() else {
         panic!("Expected quartet")
     };
     let mut xml = Vec::new();
@@ -636,7 +638,7 @@ fn compressed_musicxml_uses_the_declared_partwise_score() {
 #[test]
 fn project_experiments_keep_comments_and_work_with_include_bindings() {
     let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("examples/controls-study/Study.carmen");
+        .join("tests/fixtures/controls-study/Study.carmen");
     let project = carmen_lang::project::ProjectSource::load(&entry).unwrap();
     let source = carmen_lang::editor::experiment_source(
         &project.source,
@@ -671,7 +673,7 @@ fn counterpoint_honors_fixed_notes_and_rejects_parallel_fifths() {
 
 #[test]
 fn harmonize_ranks_complete_alternatives_while_preserving_the_bass_and_cadence() {
-    let source = include_str!("../../examples/harmony-study.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/harmony-study.carmen");
     let mut solutions = Vec::new();
     let mut costs = Vec::new();
     for alternative in 1..=4 {
@@ -1089,7 +1091,7 @@ fn scala_duet_keeps_independent_references_and_exact_cent_spelling() {
 fn constrain_an_imported_quartet_without_rewriting_unselected_notes() {
     let Value::Score(original) = run(&format!(
         "{}\noriginal;",
-        include_str!("../../examples/scoped-quartet/Original.carmen")
+        include_str!("../../tests/fixtures/scoped-quartet/Original.carmen")
     ))
     .unwrap() else {
         panic!("Expected the quartet")
@@ -1098,7 +1100,7 @@ fn constrain_an_imported_quartet_without_rewriting_unselected_notes() {
     MusicXmlExporter {}.export(&original, &mut xml).unwrap();
     let editable =
         carmen_lang::musicxml_import::import_musicxml(&String::from_utf8(xml).unwrap()).unwrap();
-    let (_, revision) = include_str!("../../examples/scoped-quartet/Revise.carmen")
+    let (_, revision) = include_str!("../../tests/fixtures/scoped-quartet/Revise.carmen")
         .split_once('\n')
         .unwrap();
     let project = format!("let original = {}\n{revision}", editable.source);
@@ -1332,7 +1334,7 @@ fn combine_weighted_choices_sieves_and_symbolic_rewrites() {
     assert!(!draw(71).to_string().contains("c4"));
     assert!(run("weighted_choices([c4], [0], 1, 2);").is_err());
     assert!(run(r#"rewrite_symbols(["A"], [["A", ["A", "A"]]], 20);"#).is_err());
-    let draft = include_str!("../../examples/recurrence-study.carmen");
+    let draft = include_str!("../../tests/fixtures/workspace/recurrence-study.carmen");
     let take = |seed| {
         let Value::Score(score) =
             run_with_controls(draft, &BTreeMap::from([("seed".into(), seed)])).unwrap()
@@ -1580,7 +1582,10 @@ fn audition_uses_instrument_names_and_programs_at_each_attack() {
     assert!(run(&assigned.replace("\"Solo\", 74", "\"Unmatched\", 74")).is_err());
     assert!(run(&assigned.replace("\"Solo\", 74", "\"Solo\", 129")).is_err());
     assert_eq!(
-        render(include_str!("../../examples/instrument-study.carmen")).frame_count(),
+        render(include_str!(
+            "../../tests/fixtures/workspace/instrument-study.carmen"
+        ))
+        .frame_count(),
         rate * 5
     );
 }
@@ -1588,7 +1593,7 @@ fn audition_uses_instrument_names_and_programs_at_each_attack() {
 #[test]
 fn synth_changes_partial_strength_and_preserves_audio_alignment() {
     use carmen_lang::audio::{AudioRender, SAMPLE_RATE};
-    let source = include_str!("../../examples/harmonic-envelope.carmen");
+    let source = include_str!("../../tests/fixtures/workspace/harmonic-envelope.carmen");
     let render = |filtered| {
         let Value::Score(score) =
             run_with_controls(source, &BTreeMap::from([("filtered".into(), filtered)])).unwrap()

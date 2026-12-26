@@ -496,8 +496,8 @@ mod tests {
 
     #[test]
     fn expansion_counts_each_visit_to_include_only_source() {
-        let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/return-project/Return.carmen");
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/return-project/Return.carmen");
         let sections = entry
             .with_file_name("Material")
             .join("Sections.carmen")
@@ -520,8 +520,8 @@ mod tests {
 
     #[test]
     fn outline_keeps_nested_links_and_reports_missing_and_cyclic_sources() {
-        let entry =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/return-project/Return.carmen");
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/return-project/Return.carmen");
         let sections = entry
             .with_file_name("Material")
             .join("Sections.carmen")

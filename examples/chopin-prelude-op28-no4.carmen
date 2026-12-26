@@ -1,0 +1,91 @@
+// Frédéric Chopin, Prelude in E minor, Op. 28 No. 4 (1839) — Largo.
+// Showcases dynamic hairpins, @tempo_ramp rubato, chromatic voice leading, and sustain pedal.
+
+def pulse_bar(chord_a, chord_b) {
+    [1/8 [chord_a, chord_a, chord_a, chord_a],
+     1/8 [chord_b, chord_b, chord_b, chord_b]] |> pedal();
+};
+
+def pulse_whole(ch) {
+    (1/8 [ch, ch, ch, ch, ch, ch, ch, ch]) |> pedal();
+};
+
+score "Prelude in E Minor, Op. 28 No. 4" {
+    @composer "Frédéric Chopin · Op. 28 No. 4 (1839)";
+    @tempo 56;
+    @tempo_ramp (duration(61, 4), duration(71, 4), 68, "stretto");
+    @tempo_ramp (duration(71, 4), duration(79, 4), 52, "rit.");
+    @tempo_ramp (duration(89, 4), duration(99, 4), 42, "smorzando");
+    @time_signature 2/2;
+    @key_signature "E minor";
+    timeline {
+        @pickup 1/4;
+        part "Piano" {
+            @instrument "piano";
+            staff 1 {
+                @clef "treble";
+                @rehearsal "Largo";
+                // Pickup + Bars 1–12
+                1/4 b4 p slur_start;
+                3/4 g5; 1/4 fs5;
+                1/1 fs5;
+                3/4 fs5; 1/4 f5;
+                1/1 e5;
+                3/4 e5; 1/4 d5;
+                3/4 d5; 1/4 c5;
+                3/4 c5; 1/4 b4;
+                3/4 b4; 1/4 a4;
+                (3/4 a4) |> hairpin("diminuendo"); 1/4 g4;
+                1/4 [fs4, g4, a4, fs4];
+                1/1 b4 slur_end;
+                3/4 ~; 1/4 b4 p slur_start;
+                // Bars 13–25: Return, stretto climax, and cadence
+                @rehearsal "Stretto & Cadence";
+                3/4 g5; 1/4 fs5;
+                3/4 fs5; 1/4 f5;
+                3/4 f5; 1/4 e5;
+                (1/4 [e5, f5, e5, ds5]) |> hairpin("crescendo");
+                (1/4 [e5, c6, b5, a5] f) |> hairpin("diminuendo");
+                3/4 a5 mp; 1/4 g5;
+                3/4 g5; 1/4 fs5;
+                3/4 fs5 p; 1/4 e5;
+                3/4 e5 pp; 1/4 d5;
+                1/2 c5; 1/2 b4;
+                1/2 b4 slur_end; 1/2 ~;
+                1/1 (ds4, fs4, b4) pp;
+                1/1 (e4, g4, b4) ppp fermata;
+            };
+            staff 2 {
+                @clef "bass";
+                1/4 ~;
+                // Bars 1–12: Chromatic descending chord pulses
+                pulse_whole((g3, b3, e4)) |> with_dynamics(repeat("p", 8));
+                pulse_bar((fs3, a3, e4), (f3, a3, e4));
+                pulse_bar((f3, a3, d4), (e3, gs3, d4));
+                pulse_bar((e3, g3, d4), (e3, g3, cs4));
+                pulse_bar((e3, g3, c4), (d3, g3, c4));
+                pulse_whole((d3, fs3, c4));
+                pulse_bar((d3, fs3, b3), (c3, fs3, b3));
+                pulse_bar((c3, e3, b3), (c3, e3, a3));
+                pulse_bar((b2, e3, a3), (b2, ds3, a3));
+                pulse_bar((b2, d3, g3), (b2, cs3, g3));
+                pulse_whole((b2, ds3, fs3));
+                pulse_whole((a2, b2, ds3, fs3)) |> with_dynamics(repeat("pp", 8));
+                // Bars 13–25
+                pulse_whole((g3, b3, e4)) |> with_dynamics(repeat("p", 8));
+                pulse_bar((fs3, a3, e4), (f3, a3, e4));
+                pulse_bar((f3, a3, d4), (e3, gs3, d4));
+                pulse_bar((e3, g3, c4), (e3, g3, cs4)) |> hairpin("crescendo");
+                pulse_bar((e3, a3, c4), (ds3, a3, c4)) |> with_dynamics(repeat("f", 8)) |> hairpin("diminuendo");
+                pulse_bar((d3, g3, b3), (c3, g3, b3)) |> with_dynamics(repeat("mp", 8));
+                pulse_bar((c3, e3, a3), (b2, ds3, a3));
+                pulse_bar((b2, e3, g3), (a2, e3, g3)) |> with_dynamics(repeat("p", 8));
+                pulse_bar((a2, c3, fs3), (b2, e3, g3)) |> with_dynamics(repeat("pp", 8));
+                pulse_bar((b2, e3, g3), (b2, ds3, fs3));
+                1/2 (a2, b2, ds3, fs3) pp; 1/2 ~;
+                1/1 (b1, b2, a3) pp;
+                1/1 (e2, b2, g3) ppp fermata;
+            };
+        };
+    };
+};

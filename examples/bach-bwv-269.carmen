@@ -9,44 +9,34 @@ let soprano_opening = [
     3/8 b4, 1/8 a4, 1/4 g4,
     3/8 g4, 1/8 a4, 1/4 b4,
     1/2 a4 fermata, 1/4 b4,
-    1/2 d5, 1/4 c5,
-    1/4 b4, 1/2 a4,
+    1/2 d5, 1/4 [c5, b4],
+    1/2 a4,
     1/2 g4 fermata
 ];
 let alto_opening = [
-    1/4 d4,
-    1/4 d4, 1/4 e4, 1/4 d4,
+    1/4 [d4, d, e, d],
     1/2 d4, 1/4 b3,
-    1/8 e4, 1/8 d4, 1/8 e4, 1/8 fs4, 1/4 g4,
-    1/2 fs4 fermata, 1/4 g4,
-    1/4 d4, 1/4 e4, 1/4 fs4,
+    1/8 [e4, d, e, fs], 1/4 g4,
+    1/2 fs4 fermata, 1/4 [g4, d, e, fs],
     1/2 g4, 1/4 fs4,
     1/2 d4 fermata
 ];
 let tenor_opening = [
-    1/4 b3,
-    1/4 b3, 1/8 c4, 1/8 b3, 1/4 a3,
-    1/4 g3, 1/4 fs3, 1/4 g3,
-    1/8 c4, 1/8 b3, 1/4 c4, 1/4 d4,
-    1/2 d4 fermata, 1/4 d4,
-    1/4 a3, 1/4 b3, 1/4 c4,
-    1/4 d4, 1/4 e4, 1/8 d4, 1/8 c4,
+    1/4 [b3, b], 1/8 [c4, b3], 1/4 [a3, g, fs, g],
+    1/8 [c4, b3], 1/4 [c4, d],
+    1/2 d4 fermata, 1/4 [d4, a3, b, c4, d, e],
+    1/8 [d4, c],
     1/2 b3 fermata
 ];
 let bass_opening = [
-    1/4 g2,
-    1/4 g3, 1/4 e3, 1/4 fs3,
-    1/4 g3, 1/4 d3, 1/4 e3,
-    1/4 c3, 1/8 b2, 1/8 a2, 1/4 g2,
-    1/2 d3 fermata, 1/4 g2,
-    1/4 fs2, 1/4 g2, 1/4 a2,
-    1/4 b2, 1/4 c3, 1/4 d3,
+    1/4 [g2, g3, e, fs, g, d, e, c],
+    1/8 [b2, a], 1/4 g2,
+    1/2 d3 fermata, 1/4 [g2, fs, g, a, b, c3, d],
     1/2 g2 fermata
 ];
 
 let soprano_continuation = [
-    1/4 b4,
-    1/4 b4, 1/4 c5, 1/4 d5,
+    1/4 [b4, b, c5, d],
     3/8 d5, 1/8 c5, 1/4 b4,
     1/2 a4 fermata, 1/4 g4,
     1/2 b4, 1/4 c5,
@@ -57,58 +47,51 @@ let soprano_continuation = [
     1/2 b4, 1/4 a4,
     3/8 g4, 1/8 a4, 1/4 b4,
     1/2 a4 fermata, 1/4 b4,
-    1/2 d5, 1/4 c5,
-    1/4 b4, 1/2 a4,
+    1/2 d5, 1/4 [c5, b4],
+    1/2 a4,
     1/2 g4 fermata
 ];
 let alto_continuation = [
-    3/8 g4, 1/8 fs4, 1/8 e4, 1/8 fs4, 3/8 g4,
-    1/8 a4, 1/8 g4, 1/8 fs4, 1/4 g4,
-    1/2 fs4 fermata, 1/4 e4,
-    1/4 e4, 1/8 fs4, 1/8 g4, 1/4 a4,
-    1/4 a4, 3/8 g4, 1/8 fs4,
+    3/8 g4, 1/8 [fs4, e, fs], 3/8 g4,
+    1/8 [a4, g, fs], 1/4 g4,
+    1/2 fs4 fermata, 1/4 [e4, e], 1/8 [fs4, g], 1/4 [a4, a],
+    3/8 g4, 1/8 fs4,
     1/2 g4, 1/4 f4,
     1/2 e4 fermata, 1/4 g4,
     3/8 a4, 1/8 g4, 1/4 fs4,
     1/2 g4, 3/8 fs4,
-    1/8 e4, 1/8 e4, 1/8 fs4, 1/4 g4,
+    1/8 [e4, e, fs], 1/4 g4,
     1/2 fs4 fermata, 1/4 g4,
-    1/2 a4, 1/8 g4, 1/8 fs4,
+    1/2 a4, 1/8 [g4, fs],
     1/2 g4, 1/4 fs4,
     1/2 d4 fermata
 ];
 let tenor_continuation = [
-    1/4 d4,
-    1/4 d4, 1/4 c4, 1/8 b3, 1/8 a3,
-    1/8 b3, 1/8 c4, 1/4 d4, 1/4 d4,
-    1/2 d4 fermata, 1/4 b3,
-    1/4 g3, 1/4 b3, 1/4 e4,
+    1/4 [d4, d, c], 1/8 [b3, a, b, c4], 1/4 [d4, d],
+    1/2 d4 fermata, 1/4 [b3, g, b, e4],
     1/2 d4, 1/4 d4,
     3/4 d4,
     1/2 c4 fermata, 1/4 d4,
-    1/8 d4, 1/8 c4, 1/4 b3, 1/4 c4,
-    1/2 d4, 1/8 d4, 1/8 c4,
-    1/4 b3, 1/4 c4, 1/4 d4,
+    1/8 [d4, c], 1/4 [b3, c4],
+    1/2 d4, 1/8 [d4, c],
+    1/4 [b3, c4, d],
     1/2 d4 fermata, 1/4 d4,
     1/2 d4, 1/4 e4,
-    1/2 e4, 1/8 d4, 1/8 c4,
+    1/2 e4, 1/8 [d4, c],
     1/2 b3 fermata
 ];
 let bass_continuation = [
-    1/4 g2,
-    1/4 g2, 1/4 a2, 1/4 b2,
+    1/4 [g2, g, a, b],
     3/8 b2, 1/8 a2, 1/4 g2,
     1/2 d3 fermata, 1/2 e3,
-    1/4 d3, 1/4 c3,
+    1/4 [d3, c],
     3/8 b2, 1/8 c3, 1/4 d3,
-    1/8 g2, 1/8 a2, 1/4 b2, 1/4 g2,
-    1/2 c3 fermata, 1/4 g2,
-    1/4 fs2, 1/4 g2, 1/4 a2,
-    1/4 b2, 1/4 g2, 1/4 d3,
-    1/8 e3, 1/8 d3, 1/8 c3, 1/8 b2, 1/8 a2, 1/8 g2,
+    1/8 [g2, a], 1/4 [b2, g],
+    1/2 c3 fermata, 1/4 [g2, fs, g, a, b, g, d3],
+    1/8 [e3, d, c, b2, a, g],
     1/2 d3 fermata, 1/2 g3,
     1/4 fs3, 3/8 e3,
-    1/8 d3, 1/4 c3, 1/4 d3,
+    1/8 d3, 1/4 [c3, d],
     1/2 g2 fermata
 ];
 

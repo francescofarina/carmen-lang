@@ -175,7 +175,7 @@ fn failed_export_preserves_the_existing_file() {
 fn failed_rhythm_csv_write_preserves_the_existing_file() {
     let directory = RenderDirectory::new();
     let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/return-project/Return.carmen");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/return-project/Return.carmen");
     let output = directory.0.join("score.csv");
     fs::write(&output, "previous export").unwrap();
 
@@ -354,7 +354,10 @@ fn rendered_corpus_preserves_notes_and_context() {
             (67, half + quarter, quarter)
         ]
     );
-    let bach = directory.render(&root.join("examples/example.carmen"), "bach");
+    let bach = directory.render(
+        &root.join("tests/fixtures/score_fidelity/bwv_147_excerpt.carmen"),
+        "bach",
+    );
     assert_eq!(bach.notes.len(), 79);
 
     let opening = render("export_regressions");

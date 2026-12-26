@@ -1632,7 +1632,10 @@ impl Interpreter {
         let mut time_offset = self.current_time_offset;
         if matches!(
             metadata_key,
-            MetadataKey::Tempo | MetadataKey::TimeSignature | MetadataKey::Barline
+            MetadataKey::Tempo
+                | MetadataKey::TimeSignature
+                | MetadataKey::Barline
+                | MetadataKey::KeySignature
         ) {
             if let Value::Tuple(values) = &mut evaluated_value {
                 if let [_, Value::Duration(position)] = values.as_slice() {

@@ -299,7 +299,7 @@ offset. With no program yet in effect, playback looks for a common name such
 as Piano, Cello, Clarinet or Flute in `@instrument`, or in the part name when
 `@instrument` is absent. These name matches are for audio only. Write
 `@midi_program` to assign the program in MIDI exports. The same phrase plays
-four times with different sounds in [Instrument Study](../examples/instrument-study.carmen).
+four times with different sounds in [Instrument Study](../tests/fixtures/workspace/instrument-study.carmen).
 
 Use [programmable synthesis](#programmable-synthesis) or [a sampled
 SoundFont](#auditioning-with-soundfonts) to choose a more specific sound for audio.
@@ -682,14 +682,14 @@ out-of-range value at its declaration. Studio can audition and edit controls
 in the entry file or a nested include. Put the controls in one file and the
 functions that use them in another to share a recipe across scores.
 
-The runnable [Controls Study](../examples/controls-study/Study.carmen) includes
+The runnable [Controls Study](../tests/fixtures/controls-study/Study.carmen) includes
 pitch, pulse and call-and-response recipes. Change `answer_interval` from
 `7` to `3` and listen for the same pulse under a lower answer. Change
 `pulse_subdivision` from `2` to `3` and hear a different rhythm under the same
 melody.
 
 ```sh
-carmen --export midi examples/controls-study/Study.carmen controls-study.mid
+carmen --export midi tests/fixtures/controls-study/Study.carmen controls-study.mid
 ```
 
 ### Conditions
@@ -810,17 +810,17 @@ let rhythm = [1/8 c4 p staccato, 1/8 ~, 1/4 (e4, g4) mf, 1/2 c5];
 let revised = rhythm |> with_pitches([d4, (f4, ab4), db5]);
 ```
 
-Use the [Pitch Study](../examples/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
+Use the [Pitch Study](../tests/fixtures/workspace/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
 
 ```sh
-carmen --set colour=0 --export midi examples/pitch-study.carmen original.mid
-carmen --set colour=1 --export midi examples/pitch-study.carmen revised.mid
-carmen --set colour=0 --export rhythm-analysis examples/pitch-study.carmen original.csv
-carmen --set colour=1 --export rhythm-analysis examples/pitch-study.carmen revised.csv
+carmen --set colour=0 --export midi tests/fixtures/workspace/pitch-study.carmen original.mid
+carmen --set colour=1 --export midi tests/fixtures/workspace/pitch-study.carmen revised.mid
+carmen --set colour=0 --export rhythm-analysis tests/fixtures/workspace/pitch-study.carmen original.csv
+carmen --set colour=1 --export rhythm-analysis tests/fixtures/workspace/pitch-study.carmen revised.csv
 diff original.csv revised.csv
 ```
 
-- `with_rhythm(phrase, durations)` changes the exact duration of each note, chord, or rest in order and recalculates the onsets. Give one positive duration per event, including rests. It keeps pitch spelling, dynamics, and articulations. See the [three-section Rhythm Study](../examples/rhythm-study.carmen) for a variation against an unchanged pulse.
+- `with_rhythm(phrase, durations)` changes the exact duration of each note, chord, or rest in order and recalculates the onsets. Give one positive duration per event, including rests. It keeps pitch spelling, dynamics, and articulations. See the [three-section Rhythm Study](../tests/fixtures/workspace/rhythm-study.carmen) for a variation against an unchanged pulse.
 - `duration(numerator, denominator)` creates an exact fraction of a whole note from two positive integers. Use it in a `with_rhythm` duration list or as a position for a shared change. It can express fractions outside the literal notation, such as `duration(127, 1920)` from a MIDI performance.
 
 ```carmen
@@ -828,7 +828,7 @@ let theme = [1/4 c4 p, 1/4 (eb4, g4) accent, 1/4 ~, 1/4 f4];
 let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
 ```
 
-- `with_dynamics(phrase, markings)` replaces a phrase’s dynamic markings while keeping its pitches, durations, rests and articulations. Supply one marking per note or chord. A chord shares one marking and rests consume none. Use quoted names such as `"p"`, `"mf"` and `"f"`, or integers from 1 to 127 for exact playback velocities. The last marking carries forward in the part until the next marking. See the [three-section Dynamics Study](../examples/dynamics-study.carmen) for an answer that grows louder against an unchanged pulse.
+- `with_dynamics(phrase, markings)` replaces a phrase’s dynamic markings while keeping its pitches, durations, rests and articulations. Supply one marking per note or chord. A chord shares one marking and rests consume none. Use quoted names such as `"p"`, `"mf"` and `"f"`, or integers from 1 to 127 for exact playback velocities. The last marking carries forward in the part until the next marking. See the [three-section Dynamics Study](../tests/fixtures/workspace/dynamics-study.carmen) for an answer that grows louder against an unchanged pulse.
 
 ```carmen
 let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
@@ -931,7 +931,7 @@ let voices = harmonize(chords, ranges, fixed=fixed);
 
 Use `~` to leave a voice or whole bar free. Set `max_leap` from 1 to 24 semitones, with 7 as the default. Set `spacing` to three maximum intervals in semitones between adjacent voices, with `[19, 12, 12]` as the default. Voices remain in strict pitch order and avoid parallel fifths and octaves between any pair of parts. The solver ranks complete solutions by total semitone motion across all four voices. Set `alternative` to 2, 3, or 4 to audition the next available solutions. The search supports up to 64 bars and reports the first blocked bar with the range, harmony, spacing, or movement rule involved. Narrow the ranges or add fixed notes if the search reaches its work limit.
 
-Open [Harmony Study](../examples/harmony-study.carmen) with `carmen --try harmonize` or choose `harmonize` in Studio’s **Function Lab**. In the Lab, change the first value in `control solution(1, 1, 4)` and run again. The eight-bar progression keeps its bass and cadence pitches locked in all four alternatives.
+Open [Harmony Study](../tests/fixtures/workspace/harmony-study.carmen) with `carmen --try harmonize` or choose `harmonize` in Studio’s **Function Lab**. In the Lab, change the first value in `control solution(1, 1, 4)` and run again. The eight-bar progression keeps its bass and cadence pitches locked in all four alternatives.
 
 For tonal part writing, start by fixing the bass and the notes that
 establish the cadence. Check leading-tone resolution and doubling by ear
@@ -974,7 +974,7 @@ Use `cell == ~` to test for a rest. Pitch equality compares sounding pitch with 
 
 Use `profile_grid(written)` to derive starting ranges and movement limits from authored notes. Each column reports `[lowest_pitch, highest_pitch, largest_leap_in_semitones, sounded_cells]`. It measures leaps between consecutive sounding cells and skips rests. You can reuse those values in another rule or adjust them before solving.
 
-Use [Quartet Revision](../examples/quartet-revision.carmen) via `carmen --try solve_grid` or Studio’s **Function Lab**. Set `revision` to `0` to hear the written quartet. In alternatives `1` through `4`, only the inner parts in bars 5–12 may change. The rule asks for thirds and sixths above the bass on downbeats and the preference favours small inner-voice motion. `original_issues` shows the steps that fail the downbeat rule.
+Use [Quartet Revision](../tests/fixtures/workspace/quartet-revision.carmen) via `carmen --try solve_grid` or Studio’s **Function Lab**. Set `revision` to `0` to hear the written quartet. In alternatives `1` through `4`, only the inner parts in bars 5–12 may change. The rule asks for thirds and sixths above the bass on downbeats and the preference favours small inner-voice motion. `original_issues` shows the steps that fail the downbeat rule.
 
 ### Rules across a passage
 
@@ -1014,7 +1014,7 @@ rest.
 
 *The last two cells make one quarter-note E4. Only the attack consumes a pitch.*
 
-The [Rhythm Constraints study](../examples/rhythm-constraints.carmen)
+The [Rhythm Constraints study](../tests/fixtures/workspace/rhythm-constraints.carmen)
 locks the cello, requires three viola attacks, and fixes the last attack.
 Change `realization` to compare alternatives over the same pulse.
 
@@ -1022,7 +1022,7 @@ Change `realization` to compare alternatives over the same pulse.
 
 Use `score_pitch_grid(score, voices, first_bar, last_bar, movement_number=1)` to read the pitches of voices with shared written attacks. It produces one row per attack and one column per selected voice, in the order you supplied. Select a part by name or player ID. For a part with several voices, use `[player, staff_number, voice_number]`, with a one-based voice number. Bar numbers are inclusive and local to the chosen movement.
 
-In [A Quartet Revision](../examples/scoped-quartet/Revise.carmen), read bar 2, give only two notes new pitch options, and rank the solutions. `with_score_pitch_grid(score, voices, first_bar, last_bar, pitches, movement_number=1)` substitutes the result at those attacks. Each voice must have single notes at the selected attack positions, and the selection must contain the full duration of each selected note. Rests, written expression, and unselected music carry through to the revised score.
+In [A Quartet Revision](../tests/fixtures/scoped-quartet/Revise.carmen), read bar 2, give only two notes new pitch options, and rank the solutions. `with_score_pitch_grid(score, voices, first_bar, last_bar, pitches, movement_number=1)` substitutes the result at those attacks. Each voice must have single notes at the selected attack positions, and the selection must contain the full duration of each selected note. Rests, written expression, and unselected music carry through to the revised score.
 
 ```sh
 carmen --eval Revise.carmen 'original_issues;'
@@ -1030,7 +1030,7 @@ carmen --set realization=0 --export lilypond Revise.carmen Original.ly
 carmen --set realization=2 --export lilypond Revise.carmen Revised.ly
 ```
 
-To revise an imported work, save the output of `--import-musicxml` and bind its score with `let original = score …` as in [the quartet source](../examples/scoped-quartet/Original.carmen). Run `check_grid` on the original rows to see which constraints they fail, then use `solve_grid` with the freedoms you choose. The cited step numbers count the selected attacks, starting at one.
+To revise an imported work, save the output of `--import-musicxml` and bind its score with `let original = score …` as in [the quartet source](../tests/fixtures/scoped-quartet/Original.carmen). Run `check_grid` on the original rows to see which constraints they fail, then use `solve_grid` with the freedoms you choose. The cited step numbers count the selected attacks, starting at one.
 
 ### Revise independently timed voices
 
@@ -1177,7 +1177,7 @@ for each. Compare the sound of those changes while keeping the classes
 and their order fixed.
 [Open Music Theory, Basics of Twelve-Tone Theory](https://human.libretexts.org/Bookshelves/Music/Music_Theory/Open_Music_Theory_2e_%28Gotham_et_al.%29/09%3A_Twelve-Tone_Music/9.01%3A_Basics_of_Twelve-Tone_Theory)
 
-Try [Recurrence Study](../examples/recurrence-study.carmen) with `carmen --try recurrence` or in Studio’s Function Lab. A sieve places the flute attacks, a symbolic rewrite sets their register, and seeded weights select the pitches. Change the seed to hear different pitches over the same rhythm and cello line.
+Try [Recurrence Study](../tests/fixtures/workspace/recurrence-study.carmen) with `carmen --try recurrence` or in Studio’s Function Lab. A sieve places the flute attacks, a symbolic rewrite sets their register, and seeded weights select the pitches. Change the seed to hear different pitches over the same rhythm and cello line.
 
 ```carmen
 let rhythm = euclidean(3, 8);
@@ -1339,9 +1339,9 @@ it. Keep the files under the entry file's directory, and move the entire folder
 together. Includes require a file-backed entry and report errors against the
 original included filename and line.
 
-The [150-bar Return example](../examples/return-project/Return.carmen) keeps
+The [150-bar Return example](../tests/fixtures/return-project/Return.carmen) keeps
 the form in its entry file. It includes a section file that in turn includes
-the phrase definitions. Run `carmen examples/return-project/Return.carmen`
+the phrase definitions. Run `carmen tests/fixtures/return-project/Return.carmen`
 from the repository to try it.
 
 Carmen Studio's **Project Files** sidebar can display those links in include
@@ -1511,7 +1511,7 @@ score "Gesture" {
 };
 ```
 
-The [Gesture Study](../examples/gesture-study.carmen) repeats the first
+The [Gesture Study](../tests/fixtures/workspace/gesture-study.carmen) repeats the first
 bar three times. The grace precedes the C on each pass and the attacks
 grow louder. `@hairpin (start, end, kind)` takes whole-note offsets and
 `"crescendo"` or `"diminuendo"`. Put it in a part to shape every staff
@@ -1545,7 +1545,7 @@ Carmen's MIDI output switches to General MIDI pizzicato and restores the
 written program on return. Use separate parts for simultaneous
 independent techniques. SoundFont audition uses the chosen preset.
 
-Open [Two Endings](../examples/ensemble-expression.carmen) for a held
+Open [Two Endings](../tests/fixtures/workspace/ensemble-expression.carmen) for a held
 cello crescendo, a first ending played pizzicato, and a bowed second
 ending. Export its PDF, MusicXML, MIDI and WAV to hear and see the
 difference between the two passes.
@@ -1583,7 +1583,7 @@ In Studio, choose **File → Import MIDI…** and pick **Original Timing** or a 
 
 #### Edit MIDI expression
 
-Edit `@midi_event` declarations at the start of a part. Each has a part-relative offset in whole notes, then a message. Use `"cc"` with a controller and value from 0 to 127, `"bend"` with a signed MIDI bend from −8192 to +8191, or `"program"` with a General MIDI program from 1 to 128. For example, `@midi_event (1/8, "cc", 11, 96);` sets expression at an eighth-note offset. Sustain works through CC 64 and written note durations still follow the key releases. [Pedal and Bend](../examples/expressive-midi.carmen)
+Edit `@midi_event` declarations at the start of a part. Each has a part-relative offset in whole notes, then a message. Use `"cc"` with a controller and value from 0 to 127, `"bend"` with a signed MIDI bend from −8192 to +8191, or `"program"` with a General MIDI program from 1 to 128. For example, `@midi_event (1/8, "cc", 11, 96);` sets expression at an eighth-note offset. Sustain works through CC 64 and written note durations still follow the key releases. [Pedal and Bend](../tests/fixtures/workspace/expressive-midi.carmen)
 
 Carmen applies channel messages before simultaneous note events on export. Keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
 
@@ -1711,11 +1711,11 @@ score "Changing colour" {
 };
 ```
 
-Render the dry and filtered takes of [Harmonic Envelope](../examples/harmonic-envelope.carmen) from the same score. Studio playback, Studio WAV delivery, and CLI WAV export use the same renderer. MIDI playback uses the receiving instrument.
+Render the dry and filtered takes of [Harmonic Envelope](../tests/fixtures/workspace/harmonic-envelope.carmen) from the same score. Studio playback, Studio WAV delivery, and CLI WAV export use the same renderer. MIDI playback uses the receiving instrument.
 
 ```sh
-carmen --export wav harmonic-envelope.carmen Dry.wav
-carmen --set filtered=1 --export wav harmonic-envelope.carmen Filtered.wav
+carmen --export wav tests/fixtures/workspace/harmonic-envelope.carmen Dry.wav
+carmen --set filtered=1 --export wav tests/fixtures/workspace/harmonic-envelope.carmen Filtered.wav
 ```
 
 ### Print layouts for scores and parts
@@ -1732,11 +1732,11 @@ score "Reading Session" {
 };
 ```
 
-For text, LilyPond, MIDI, MusicXML or WAV export, `--part N` selects a player by its one-based position in the movement. Supply `--movement M` when the score has multiple movements. The isolated part keeps the shared meter, tempo, rehearsal marks, and silence through the end of the movement. The [Reading Session example](../examples/print-layout.carmen) has an A3 full score, an A4 flute part, and a Letter cello part.
+For text, LilyPond, MIDI, MusicXML or WAV export, `--part N` selects a player by its one-based position in the movement. Supply `--movement M` when the score has multiple movements. The isolated part keeps the shared meter, tempo, rehearsal marks, and silence through the end of the movement. The [Reading Session example](../tests/fixtures/workspace/print-layout.carmen) has an A3 full score, an A4 flute part, and a Letter cello part.
 
 ```bash
-carmen --export lilypond examples/print-layout.carmen score.ly
-carmen --export lilypond --part 2 examples/print-layout.carmen cello.ly
+carmen --export lilypond tests/fixtures/workspace/print-layout.carmen score.ly
+carmen --export lilypond --part 2 tests/fixtures/workspace/print-layout.carmen cello.ly
 ```
 
 ### Heading fonts for scores and parts
@@ -1799,7 +1799,7 @@ pitches. An entirely silent section has a row with empty part fields.
 ### Building and inspecting texture and form
 
 Open **Texture and Form** in Studio’s **Function Lab** or run the
-[example score](../examples/texture-and-form.carmen). `hocket(phrase, routes, voices)`
+[example score](../tests/fixtures/workspace/texture-and-form.carmen). `hocket(phrase, routes, voices)`
 splits a timed phrase into one list of events per voice. Supply one one-based
 voice number per pitched attack. A chord stays together and a rest uses no
 route. Every lane keeps the phrase’s duration, and each routed attack keeps its
@@ -1828,7 +1828,7 @@ by number when selecting one occurrence. Picture cue IDs must stay unique.
 
 In Function Lab, change the last line to `returns;` or `density;` and run.
 On the CLI use
-`carmen --eval examples/texture-and-form.carmen 'returns;'`. These functions
+`carmen --eval tests/fixtures/workspace/texture-and-form.carmen 'returns;'`. These functions
 return ordinary lists that you can use in further composition:
 
 | Function | Each row |
@@ -1892,9 +1892,9 @@ outer pitches. Undeclared keys and sonorities with cent offsets yield no
 candidate for that transition. Both functions use written score time and
 exact whole-note fractions.
 
-In Studio, open the [Phrases and Cadences study](../examples/phrases-and-cadences.carmen)
+In Studio, open the [Phrases and Cadences study](../tests/fixtures/workspace/phrases-and-cadences.carmen)
 or choose **Analysis → Phrases and Cadences** on an evaluated score. On the CLI,
-run `carmen --eval examples/phrases-and-cadences.carmen 'cadences;'`.
+run `carmen --eval tests/fixtures/workspace/phrases-and-cadences.carmen 'cadences;'`.
 
 ### Independent layers and local keys
 
@@ -1937,13 +1937,13 @@ close. A voice that keeps sounding across the boundary counts as active even
 when it does not close. The start marks the earliest beginning of the closing
 phrases and can be used with the latest ending for audition.
 
-The [Overlapping Lines study](../examples/overlapping-lines.carmen) combines
+The [Overlapping Lines study](../tests/fixtures/workspace/overlapping-lines.carmen) combines
 all three operations. Evaluate `tonality;` or `endings;` to inspect its results.
 
 ### Trialling named controls and preparing a revised handoff
 
 ```sh
-carmen --set answer_interval=3 --export midi examples/controls-study/Study.carmen answer-3.mid
+carmen --set answer_interval=3 --export midi tests/fixtures/controls-study/Study.carmen answer-3.mid
 carmen --compare-cues approved.carmen revised.carmen > cue-comparison.csv
 carmen --midi-clip --player "Flute" 3/16 9/16 revised.carmen flute.mid
 ```

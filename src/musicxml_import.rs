@@ -43,12 +43,106 @@ struct Event {
     graces: Vec<(String, String, bool)>,
 }
 
-struct DirectionDynamic<'a> {
-    at: Time,
-    staff: Option<&'a str>,
-    voice: Option<&'a str>,
-    name: &'a str,
+struct RawEvent {
+    m_idx: usize,
+    staff: u32,
+    voice: String,
+    start: Time,
+    end: Time,
+    pitches: Vec<String>,
+    ties: Vec<Tie>,
+    markings: Vec<String>,
+    graces: Vec<(String, String, bool)>,
+}
+
+struct RawDynamic {
+    m_idx: usize,
+    offset: Time,
+    staff: Option<String>,
+    voice: Option<String>,
+    name: String,
     location: String,
+}
+
+struct RawPedal {
+    m_idx: usize,
+    offset: Time,
+    staff: u32,
+    voice: Option<String>,
+    kind: String,
+}
+
+struct RawWedge {
+    m_idx: usize,
+    offset: Time,
+    staff: u32,
+    number: String,
+    kind: Option<String>,
+    location: String,
+}
+
+struct RawChange {
+    m_idx: usize,
+    staff: u32,
+    offset: Time,
+    kind: String,
+    argument: String,
+    location: String,
+}
+
+struct RawGlobalChange {
+    m_idx: usize,
+    offset: Time,
+    kind: String,
+    argument: String,
+    location: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum EndingKind {
+    Start,
+    Stop,
+    Discontinue,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RawEnding {
+    boundary: usize,
+    numbers: Vec<u8>,
+    kind: EndingKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct RawRepeat {
+    boundary: usize,
+    forward: bool,
+    plays: u8,
+}
+
+struct MeasureMeta {
+    length: Time,
+    pickup: bool,
+    dacapo: bool,
+    dalsegno: Option<String>,
+    segno: Option<String>,
+    coda: Option<String>,
+    tocoda: Option<String>,
+    fine: bool,
+}
+
+impl Default for MeasureMeta {
+    fn default() -> Self {
+        Self {
+            length: ZERO,
+            pickup: false,
+            dacapo: false,
+            dalsegno: None,
+            segno: None,
+            coda: None,
+            tocoda: None,
+            fine: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -60,15 +154,21 @@ struct Tie {
 struct Part {
     name: String,
     midi_program: Option<u8>,
-    length: Time,
-    measures: Vec<Time>,
-    pickup: bool,
+    measures: Vec<MeasureMeta>,
     transposition: Option<(i32, i32)>,
+    raw_events: Vec<RawEvent>,
+    raw_changes: Vec<RawChange>,
+    raw_global: Vec<RawGlobalChange>,
+    raw_dynamics: Vec<RawDynamic>,
+    raw_pedals: Vec<RawPedal>,
+    raw_wedges: Vec<RawWedge>,
+    raw_endings: Vec<RawEnding>,
+    raw_repeats: Vec<RawRepeat>,
+    mid_measure_repeat: bool,
+    malformed_repeats: bool,
     staves: BTreeMap<u32, Staff>,
     changes: BTreeMap<u32, Changes>,
-    complex_repeats: bool,
-    endings: BTreeSet<(Time, u8, bool)>,
-    repeats: Vec<(Time, Time, u8)>,
+    midi_events: Vec<(Time, String)>,
 }
 
 fn child<'a>(node: Xml<'a>, name: &str) -> Option<Xml<'a>> {
@@ -141,43 +241,104 @@ fn change(
     Ok(())
 }
 
-fn read_part(
-    node: Xml<'_>,
-    name: &str,
-    global: &mut Changes,
-    warnings: &mut Warnings,
-) -> Result<Part> {
+fn parse_plus_u32(raw: &str) -> Option<(u32, usize)> {
+    let mut sum = 0u32;
+    let mut terms = 0usize;
+    for term in raw.split('+') {
+        let value = term.trim().parse::<u32>().ok().filter(|&n| n > 0)?;
+        sum = sum.checked_add(value)?;
+        terms += 1;
+    }
+    (terms > 0).then_some((sum, terms))
+}
+
+fn read_sound(
+    sound: Xml<'_>,
+    m_idx: usize,
+    offset: Time,
+    meta: &mut MeasureMeta,
+    raw_global: &mut Vec<RawGlobalChange>,
+    location: &str,
+) -> bool {
+    let mut recognized = false;
+    if let Some(tempo) = sound_tempo(sound) {
+        raw_global.push(RawGlobalChange {
+            m_idx,
+            offset,
+            kind: "tempo".into(),
+            argument: tempo.to_string(),
+            location: location.to_owned(),
+        });
+        recognized = true;
+    }
+    if sound.attribute("dacapo") == Some("yes") {
+        meta.dacapo = true;
+        recognized = true;
+    }
+    if let Some(ds) = sound.attribute("dalsegno") {
+        meta.dalsegno = Some(ds.trim().to_owned());
+        recognized = true;
+    }
+    if let Some(segno) = sound.attribute("segno") {
+        meta.segno = Some(segno.trim().to_owned());
+        recognized = true;
+    }
+    if let Some(coda) = sound.attribute("coda") {
+        meta.coda = Some(coda.trim().to_owned());
+        recognized = true;
+    }
+    if let Some(tocoda) = sound.attribute("tocoda") {
+        meta.tocoda = Some(tocoda.trim().to_owned());
+        recognized = true;
+    }
+    if sound.attribute("fine") == Some("yes") {
+        meta.fine = true;
+        recognized = true;
+    }
+    recognized
+}
+
+fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part> {
     let mut part = Part {
         name: name.into(),
         midi_program: None,
-        length: ZERO,
         measures: Vec::new(),
-        pickup: false,
         transposition: None,
+        raw_events: Vec::new(),
+        raw_changes: Vec::new(),
+        raw_global: Vec::new(),
+        raw_dynamics: Vec::new(),
+        raw_pedals: Vec::new(),
+        raw_wedges: Vec::new(),
+        raw_endings: Vec::new(),
+        raw_repeats: Vec::new(),
+        mid_measure_repeat: false,
+        malformed_repeats: false,
         staves: BTreeMap::new(),
         changes: BTreeMap::new(),
-        complex_repeats: false,
-        endings: BTreeSet::new(),
-        repeats: Vec::new(),
+        midi_events: Vec::new(),
     };
     let mut divisions = 0;
-    let mut dynamics = Vec::new();
-    let mut wedge_marks = Vec::new();
-    let mut repeat_start = None;
-    let mut repeat_origin = ZERO;
-
+    let mut running_length = ZERO;
     let mut graces: BTreeMap<_, Vec<_>> = BTreeMap::new();
+
     for measure in node.children().filter(|node| node.has_tag_name("measure")) {
+        let m_idx = part.measures.len();
         let location = format!(
             "{name}, measure {}",
             measure.attribute("number").unwrap_or("?")
         );
+        let mut meta = MeasureMeta {
+            pickup: m_idx == 0
+                && (measure.attribute("implicit") == Some("yes")
+                    || measure.attribute("number") == Some("0")),
+            ..Default::default()
+        };
         let mut cursor = ZERO;
         let mut furthest = ZERO;
-        let mut previous = None;
+        let mut previous: Option<(u32, String, Time)> = None;
         for element in measure.children().filter(Node::is_element) {
-            let at =
-                limited(part.length + cursor).map_err(|error| format!("{location}: {error}"))?;
+            let at = cursor;
             let parsed: Result<()> = (|| {
                 match element.tag_name().name() {
                     "attributes" => {
@@ -192,34 +353,85 @@ fn read_part(
                             .children()
                             .filter(|child| child.has_tag_name("time"));
                         if let Some(time) = times.next() {
-                            let meter = value(time, "beats").zip(value(time, "beat-type")).filter(
-                                |(a, b)| {
-                                    times.next().is_none()
-                                        && time
-                                            .children()
-                                            .filter(|node| node.has_tag_name("beats"))
-                                            .count()
-                                            == 1
-                                        && time
-                                            .children()
-                                            .filter(|node| node.has_tag_name("beat-type"))
-                                            .count()
-                                            == 1
-                                        && [a, b]
-                                            .iter()
-                                            .all(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
-                                },
-                            );
-                            if let Some((beats, beat)) = meter {
-                                change(
-                                    global,
-                                    at,
-                                    "time_signature",
-                                    format!("{beats}/{beat}"),
-                                    &location,
-                                )?;
-                            } else {
+                            if times.next().is_some() {
                                 return Err("Composite or unmeasured time signature cannot be imported without changing the bar grid".into());
+                            }
+                            let beats_nodes: Vec<_> = time
+                                .children()
+                                .filter(|n| n.has_tag_name("beats"))
+                                .collect();
+                            let beat_type_nodes: Vec<_> = time
+                                .children()
+                                .filter(|n| n.has_tag_name("beat-type"))
+                                .collect();
+                            let unmeasured = child(time, "senza-measure").is_some()
+                                || time.attribute("symbol") == Some("senza-measure")
+                                || (beats_nodes.is_empty() && beat_type_nodes.is_empty());
+                            if unmeasured {
+                                part.raw_global.push(RawGlobalChange {
+                                    m_idx,
+                                    offset: at,
+                                    kind: "time_signature".into(),
+                                    argument: quote("free"),
+                                    location: location.clone(),
+                                });
+                                warn(
+                                    warnings,
+                                    "Unmeasured time signature imported as free meter",
+                                    &location,
+                                );
+                            } else {
+                                if beats_nodes.is_empty()
+                                    || (beat_type_nodes.len() != beats_nodes.len()
+                                        && beat_type_nodes.len() != 1)
+                                {
+                                    return Err("Composite or unmeasured time signature cannot be imported without changing the bar grid".into());
+                                }
+                                let parsed_beats: Vec<_> = beats_nodes
+                                    .iter()
+                                    .filter_map(|n| n.text().and_then(parse_plus_u32))
+                                    .collect();
+                                let parsed_types: Vec<_> = beat_type_nodes
+                                    .iter()
+                                    .filter_map(|n| {
+                                        n.text()
+                                            .and_then(|t| t.trim().parse::<u32>().ok())
+                                            .filter(|&v| v > 0)
+                                    })
+                                    .collect();
+                                if parsed_beats.len() != beats_nodes.len()
+                                    || parsed_types.len() != beat_type_nodes.len()
+                                {
+                                    return Err("Composite or unmeasured time signature cannot be imported without changing the bar grid".into());
+                                }
+                                let (num, den, composite) = if parsed_beats.len() == 1 {
+                                    let (num, terms) = parsed_beats[0];
+                                    (num, parsed_types[0], terms > 1)
+                                } else {
+                                    let mut total = ZERO;
+                                    for (idx, (b, _)) in parsed_beats.iter().enumerate() {
+                                        let bt = parsed_types
+                                            .get(idx)
+                                            .copied()
+                                            .unwrap_or(parsed_types[0]);
+                                        total = limited(total + Time::new(*b, bt))?;
+                                    }
+                                    (total.numerator, total.denominator, true)
+                                };
+                                if composite {
+                                    warn(
+                                        warnings,
+                                        "Composite time signature summed to single meter",
+                                        &location,
+                                    );
+                                }
+                                part.raw_global.push(RawGlobalChange {
+                                    m_idx,
+                                    offset: at,
+                                    kind: "time_signature".into(),
+                                    argument: format!("{num}/{den}"),
+                                    location: location.clone(),
+                                });
                             }
                         }
                         for clef in element.children().filter(|node| node.has_tag_name("clef")) {
@@ -228,25 +440,27 @@ fn read_part(
                                 .unwrap_or("1")
                                 .parse::<u32>()
                                 .map_err(|_| "Invalid clef staff")?;
-                            let name = match (
-                                value(clef, "sign"),
-                                value(clef, "line"),
-                                child(clef, "clef-octave-change"),
-                            ) {
-                                (Some("G"), Some("2"), None) => Some("treble"),
-                                (Some("F"), Some("4"), None) => Some("bass"),
-                                (Some("C"), Some("3"), None) => Some("alto"),
-                                (Some("C"), Some("4"), None) => Some("tenor"),
-                                _ => None,
-                            };
+                            let octave_change =
+                                value(clef, "clef-octave-change").filter(|v| *v != "0");
+                            let name =
+                                match (value(clef, "sign"), value(clef, "line"), octave_change) {
+                                    (Some("G"), Some("2"), None) => Some("treble"),
+                                    (Some("G"), Some("2"), Some("-1")) => Some("treble_8"),
+                                    (Some("F"), Some("4"), None) => Some("bass"),
+                                    (Some("F"), Some("4"), Some("-1")) => Some("bass_8"),
+                                    (Some("C"), Some("3"), None) => Some("alto"),
+                                    (Some("C"), Some("4"), None) => Some("tenor"),
+                                    _ => None,
+                                };
                             if let Some(name) = name {
-                                change(
-                                    part.changes.entry(staff).or_default(),
-                                    at,
-                                    "clef",
-                                    quote(name),
-                                    &location,
-                                )?;
+                                part.raw_changes.push(RawChange {
+                                    m_idx,
+                                    staff,
+                                    offset: at,
+                                    kind: "clef".into(),
+                                    argument: quote(name),
+                                    location: location.clone(),
+                                });
                             } else {
                                 warn(warnings, "Unsupported clef", &location);
                             }
@@ -261,7 +475,7 @@ fn read_part(
                                 return Err("Staff-specific and doubled transpositions require manual conversion".into());
                             }
                             let pair = read_transposition(transpose)?;
-                            if at == ZERO {
+                            if m_idx == 0 && at == ZERO {
                                 if part.transposition.is_some_and(|existing| existing != pair) {
                                     return Err("Conflicting instrument transpositions".into());
                                 }
@@ -295,13 +509,14 @@ fn read_part(
                                     .unwrap_or("0")
                                     .parse::<u32>()
                                     .map_err(|_| "Invalid key staff")?;
-                                change(
-                                    part.changes.entry(staff).or_default(),
-                                    at,
-                                    "key_signature",
-                                    quote(&format!("{tonic} {mode}")),
-                                    &location,
-                                )?;
+                                part.raw_changes.push(RawChange {
+                                    m_idx,
+                                    staff,
+                                    offset: at,
+                                    kind: "key_signature".into(),
+                                    argument: quote(&format!("{tonic} {mode}")),
+                                    location: location.clone(),
+                                });
                             } else {
                                 warn(warnings, "Unsupported key signature", &location);
                             }
@@ -339,7 +554,7 @@ fn read_part(
                             if let (false, Some(pitch), Some(power), 0..=3) =
                                 (chord, child(element, "pitch"), power, dots)
                             {
-                                graces.entry((staff, voice)).or_default().push((
+                                graces.entry((staff, voice.to_owned())).or_default().push((
                                     format!("1/{}{}", 1 << power, ".".repeat(dots)),
                                     read_pitch(pitch)?,
                                     grace.attribute("slash") == Some("yes"),
@@ -351,13 +566,6 @@ fn read_part(
                             return Ok(());
                         }
                         let time = duration(element, divisions)?;
-
-                        let notes = part
-                            .staves
-                            .entry(staff)
-                            .or_default()
-                            .entry(voice.to_owned())
-                            .or_default();
                         let pitch = if let Some(pitch) = child(element, "pitch") {
                             Some(read_pitch(pitch)?)
                         } else {
@@ -369,12 +577,20 @@ fn read_part(
                         let markings = note_markings(element, warnings, &location);
                         let tie = note_tie(element);
                         if chord {
-                            let start = previous
-                                .filter(|&(s, v, _)| s == staff && v == voice)
-                                .map(|(_, _, at)| at)
+                            let (prev_staff, prev_voice, start) = previous
+                                .as_ref()
+                                .filter(|(s, v, _)| *s == staff && v == voice)
+                                .map(|(s, v, at)| (*s, v.as_str(), *at))
                                 .ok_or("Chord has no preceding note in its voice")?;
-                            let last = notes
-                                .last_mut()
+                            let last = part
+                                .raw_events
+                                .iter_mut()
+                                .rev()
+                                .find(|e| {
+                                    e.m_idx == m_idx
+                                        && e.staff == prev_staff
+                                        && e.voice == prev_voice
+                                })
                                 .filter(|last| last.start == start && !last.pitches.is_empty())
                                 .ok_or("Chord has no pitched first note")?;
                             if limited(start + time)? != last.end {
@@ -392,20 +608,23 @@ fn read_part(
                         } else {
                             cursor = limited(cursor + time)?;
                             furthest = furthest.max(cursor);
-                            previous = Some((staff, voice, at));
-                            let graces = graces.remove(&(staff, voice)).unwrap_or_default();
+                            previous = Some((staff, voice.to_owned(), at));
+                            let graces = graces
+                                .remove(&(staff, voice.to_owned()))
+                                .unwrap_or_default();
                             if pitch.is_none() && !graces.is_empty() {
                                 warn(warnings, "Grace notes before a rest omitted", &location);
                             }
-                            notes.push(Event {
+                            part.raw_events.push(RawEvent {
+                                m_idx,
+                                staff,
+                                voice: voice.to_owned(),
                                 graces: if pitch.is_some() { graces } else { Vec::new() },
-
                                 start: at,
                                 end: limited(at + time)?,
                                 ties: pitch.as_ref().map(|_| tie).into_iter().collect(),
                                 pitches: pitch.into_iter().collect(),
                                 markings,
-                                measure: part.measures.len() + 1,
                             });
                         }
                     }
@@ -441,27 +660,36 @@ fn read_part(
                                 .ok()
                                 .filter(|&staff| staff > 0)
                                 .ok_or("Invalid hairpin staff")?;
-                            wedge_marks.push((
-                                position,
+                            part.raw_wedges.push(RawWedge {
+                                m_idx,
+                                offset: position,
                                 staff,
-                                wedge.attribute("number").unwrap_or("1"),
-                                wedge.attribute("type"),
-                                location.clone(),
-                            ));
+                                number: wedge.attribute("number").unwrap_or("1").to_owned(),
+                                kind: wedge.attribute("type").map(str::to_owned),
+                                location: location.clone(),
+                            });
                         }
                         read_direction(
                             element,
+                            m_idx,
                             position,
-                            global,
-                            &mut dynamics,
+                            &mut meta,
+                            &mut part.raw_global,
+                            &mut part.raw_dynamics,
+                            &mut part.raw_pedals,
                             warnings,
                             &location,
                         )?;
                     }
                     "sound" => {
-                        if let Some(tempo) = sound_tempo(element) {
-                            change(global, at, "tempo", tempo.to_string(), &location)?;
-                        } else {
+                        if !read_sound(
+                            element,
+                            m_idx,
+                            at,
+                            &mut meta,
+                            &mut part.raw_global,
+                            &location,
+                        ) {
                             warn(warnings, "Unsupported element <sound>", &location);
                         }
                     }
@@ -476,61 +704,57 @@ fn read_part(
             })();
             parsed.map_err(|error| format!("{location}: {error}"))?;
         }
-        if part.measures.is_empty() {
-            part.pickup = measure.attribute("implicit") == Some("yes")
-                || measure.attribute("number") == Some("0");
-        }
-        let bar_end = limited(part.length + furthest)?;
+        meta.length = furthest;
         for barline in measure.children().filter(|n| n.has_tag_name("barline")) {
-            let at = match barline.attribute("location").unwrap_or("right") {
-                "left" => part.length,
-                "right" => bar_end,
+            let boundary = match barline.attribute("location").unwrap_or("right") {
+                "left" => m_idx,
+                "right" => m_idx + 1,
                 _ => {
                     warn(warnings, "Mid-measure repeat omitted", &location);
-                    part.complex_repeats |= child(barline, "ending").is_some();
+                    part.mid_measure_repeat = true;
                     continue;
                 }
             };
             if let Some(ending) = child(barline, "ending") {
-                match (ending.attribute("number"), ending.attribute("type")) {
-                    (Some("1" | "2"), Some("start" | "stop" | "discontinue")) => {
-                        let number = if ending.attribute("number") == Some("1") {
-                            1
-                        } else {
-                            2
-                        };
-                        part.endings.insert((
-                            at,
-                            number,
-                            ending.attribute("type") == Some("start"),
-                        ));
-                    }
-                    _ => part.complex_repeats = true,
+                let numbers = ending.attribute("number").and_then(|raw| {
+                    raw.split(',')
+                        .map(|n| n.trim().parse::<u8>().ok().filter(|&v| v > 0))
+                        .collect::<Option<Vec<u8>>>()
+                        .filter(|list| !list.is_empty())
+                });
+                let kind = match ending.attribute("type") {
+                    Some("start") => Some(EndingKind::Start),
+                    Some("stop") => Some(EndingKind::Stop),
+                    Some("discontinue") => Some(EndingKind::Discontinue),
+                    _ => None,
+                };
+                if let (Some(numbers), Some(kind)) = (numbers, kind) {
+                    part.raw_endings.push(RawEnding {
+                        boundary,
+                        numbers,
+                        kind,
+                    });
+                } else {
+                    part.malformed_repeats = true;
                 }
             }
             let Some(repeat) = child(barline, "repeat") else {
                 continue;
             };
             match repeat.attribute("direction") {
-                Some("forward") => {
-                    if repeat_start
-                        .replace(at)
-                        .is_some_and(|previous| previous != at)
-                    {
-                        warn(
-                            warnings,
-                            "Nested repeat starts omitted from playback",
-                            &location,
-                        );
-                        part.complex_repeats = true;
-                    }
-                }
+                Some("forward") => part.raw_repeats.push(RawRepeat {
+                    boundary,
+                    forward: true,
+                    plays: 0,
+                }),
                 Some("backward") => {
-                    let start = repeat_start.take().unwrap_or(repeat_origin);
                     let plays = repeat.attribute("times").unwrap_or("2").parse::<u8>().ok();
-                    if let Some(plays @ 2..=8) = plays.filter(|_| start < at) {
-                        part.repeats.push((start, at, plays));
-                        repeat_origin = at;
+                    if let Some(plays @ 2..=8) = plays {
+                        part.raw_repeats.push(RawRepeat {
+                            boundary,
+                            forward: false,
+                            plays,
+                        });
                     } else {
                         warn(
                             warnings,
@@ -542,135 +766,16 @@ fn read_part(
                 _ => warn(warnings, "Unsupported repeat mark omitted", &location),
             }
         }
-        part.length = bar_end;
-
-        if part.length > Time::new(10_000, 1) {
+        running_length = limited(running_length + meta.length)?;
+        if running_length > Time::new(10_000, 1) {
             return Err(format!(
                 "{location}: import exceeds the 10,000 whole-note duration limit"
             ));
         }
-        part.measures.push(part.length);
-    }
-    if repeat_start.is_some() {
-        warn(warnings, "Repeat start without an end omitted", name);
-    }
-    wedge_marks.sort_by_key(|(at, _, _, kind, _)| (*at, *kind != Some("stop")));
-    let mut open = BTreeMap::new();
-    let mut ends = BTreeMap::new();
-    for (at, staff, number, kind, location) in wedge_marks {
-        match kind {
-            Some("crescendo" | "diminuendo") => {
-                if open.insert((staff, number), (at, kind.unwrap())).is_some() {
-                    warn(warnings, "Unmatched hairpin start omitted", &location);
-                }
-            }
-            Some("stop") => {
-                if let Some((start, kind)) = open
-                    .remove(&(staff, number))
-                    .filter(|(start, _)| *start < at)
-                {
-                    if part.staves.contains_key(&staff)
-                        && at <= part.length
-                        && ends.get(&staff).is_none_or(|&end| end <= start)
-                    {
-                        ends.insert(staff, at);
-                        part.changes.entry(staff).or_default().insert(
-                            (
-                                ZERO,
-                                format!(
-                                    "hairpin ({}, {}, \"{kind}\")",
-                                    source_time(start),
-                                    source_time(at)
-                                ),
-                            ),
-                            String::new(),
-                        );
-                    } else {
-                        warn(
-                            warnings,
-                            "Overlapping or out-of-range hairpin omitted",
-                            &location,
-                        );
-                    }
-                } else {
-                    warn(
-                        warnings,
-                        "Hairpin stop without a matching start omitted",
-                        &location,
-                    );
-                }
-            }
-            Some("continue") => {}
-            _ => warn(warnings, "Unsupported hairpin direction omitted", &location),
-        }
-    }
-    if !open.is_empty() {
-        warn(
-            warnings,
-            "Hairpin start without a matching stop omitted",
-            name,
-        );
+        part.measures.push(meta);
     }
     if !graces.is_empty() {
         warn(warnings, "Grace notes with no following note omitted", name);
-    }
-    if part.staves.is_empty() {
-        part.staves
-            .entry(1)
-            .or_default()
-            .entry("1".into())
-            .or_default();
-    }
-    for staff in part.staves.values_mut() {
-        for events in staff.values_mut() {
-            events.sort_by_key(|event| event.start);
-        }
-    }
-    for dynamic in dynamics {
-        let technique = matches!(dynamic.name, "pizzicato" | "arco");
-        let mut matching = part
-            .staves
-            .iter_mut()
-            .filter(|(staff, _)| {
-                dynamic
-                    .staff
-                    .is_none_or(|number| number.parse::<u32>() == Ok(**staff))
-            })
-            .flat_map(|(_, voices)| voices.iter_mut())
-            .filter(|(voice, _)| dynamic.voice.is_none_or(|number| number == voice.as_str()))
-            .filter_map(|(_, events)| {
-                let next = events.partition_point(|event| event.start < dynamic.at);
-                events
-                    .get_mut(next)
-                    .filter(|event| event.start == dynamic.at)
-            });
-        let first = matching.next();
-        if let (Some(event), None) = (first, matching.next()) {
-            if !event.ties.iter().any(|tie| tie.stop)
-                && event.markings.iter().all(|mark| {
-                    mark == dynamic.name
-                        || if technique {
-                            !matches!(mark.as_str(), "pizzicato" | "arco")
-                        } else {
-                            Dynamic::from_str(mark).is_err()
-                        }
-                })
-            {
-                if !event.markings.iter().any(|mark| mark == dynamic.name) {
-                    event.markings.push(dynamic.name.to_owned());
-                }
-                continue;
-            }
-        }
-        warn(
-            warnings,
-            if technique {
-                "Playing technique has no unique compatible event at its onset"
-            } else {
-                "Dynamic direction has no unique compatible event at its onset"
-            },
-            &dynamic.location,
-        );
     }
     Ok(part)
 }
@@ -723,10 +828,16 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                 "articulations" | "ornaments" | "technical" | "dynamics" => {
                     for mark in marking.children().filter(Node::is_element) {
                         let symbol = mark.tag_name().name();
+                        if name == "ornaments" && matches!(symbol, "wavy-line" | "accidental-mark")
+                        {
+                            continue;
+                        }
                         let mapped = match symbol {
                             "strong-accent" => Some("marcato"),
                             "detached-legato" => Some("portato"),
-                            "trill-mark" => Some("trill"),
+                            "trill-mark" | "shake" => Some("trill"),
+                            "inverted-mordent" => Some("mordent"),
+                            "inverted-turn" | "delayed-turn" => Some("turn"),
                             "snap-pizzicato" => Some("snap_pizz"),
                             "stopped" => Some("muted"),
                             _ => None,
@@ -755,6 +866,11 @@ fn note_markings(note: Xml<'_>, warnings: &mut Warnings, location: &str) -> Vec<
                 }
                 "tied" | "tuplet" => {}
                 "fermata" => markings.push("fermata".into()),
+                "glissando" => {
+                    if marking.attribute("type") != Some("stop") {
+                        markings.push("glissando".into());
+                    }
+                }
                 "slur"
                     if marking
                         .attribute("number")
@@ -833,7 +949,7 @@ fn join_tied_notes(
         );
     };
     let mut merged: Vec<Event> = Vec::with_capacity(events.len());
-    for event in std::mem::take(events) {
+    for mut event in std::mem::take(events) {
         let incoming = event.ties.iter().any(|tie| tie.stop);
         if let Some(previous) = merged.last_mut() {
             let outgoing = previous.ties.iter().any(|tie| tie.start);
@@ -861,6 +977,37 @@ fn join_tied_notes(
                     })
                     .collect();
                 continue;
+            }
+            if previous.end == event.start && (outgoing || incoming) {
+                let mut out_pitches: Vec<&str> = previous
+                    .pitches
+                    .iter()
+                    .zip(&previous.ties)
+                    .filter(|(_, tie)| tie.start)
+                    .map(|(p, _)| p.as_str())
+                    .collect();
+                let mut in_pitches: Vec<&str> = event
+                    .pitches
+                    .iter()
+                    .zip(&event.ties)
+                    .filter(|(_, tie)| tie.stop)
+                    .map(|(p, _)| p.as_str())
+                    .collect();
+                out_pitches.sort_unstable();
+                in_pitches.sort_unstable();
+                if !out_pitches.is_empty() && out_pitches == in_pitches {
+                    if !previous.markings.iter().any(|m| m == "tie") {
+                        previous.markings.push("tie".into());
+                    }
+                    for tie in &mut previous.ties {
+                        tie.start = false;
+                    }
+                    for tie in &mut event.ties {
+                        tie.stop = false;
+                    }
+                    merged.push(event);
+                    continue;
+                }
             }
             if outgoing || incoming {
                 rearticulated(warnings, if outgoing { previous } else { &event });
@@ -910,18 +1057,25 @@ fn metronome_tempo(mark: Xml<'_>) -> Option<f64> {
     (tempo.is_finite() && tempo > 0.0).then_some(tempo)
 }
 
-fn read_direction<'a>(
-    node: Xml<'a>,
+#[allow(clippy::too_many_arguments)]
+fn read_direction(
+    node: Xml<'_>,
+    m_idx: usize,
     at: Time,
-    global: &mut Changes,
-    dynamics: &mut Vec<DirectionDynamic<'a>>,
+    meta: &mut MeasureMeta,
+    raw_global: &mut Vec<RawGlobalChange>,
+    dynamics: &mut Vec<RawDynamic>,
+    pedals: &mut Vec<RawPedal>,
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
-    let tempo = child(node, "sound").and_then(sound_tempo);
-    if let Some(tempo) = tempo {
-        change(global, at, "tempo", tempo.to_string(), location)?;
-    }
+    let has_sound_tempo = child(node, "sound")
+        .map(|sound| {
+            let had_tempo = sound_tempo(sound).is_some();
+            read_sound(sound, m_idx, at, meta, raw_global, location);
+            had_tempo
+        })
+        .unwrap_or(false);
     for direction in node
         .children()
         .filter(|node| node.has_tag_name("direction-type"))
@@ -935,15 +1089,56 @@ fn read_direction<'a>(
                     .map(str::trim)
                     .filter(|label| !label.is_empty())
                 {
-                    global.insert((at, format!("rehearsal {}", quote(label))), String::new());
+                    raw_global.push(RawGlobalChange {
+                        m_idx,
+                        offset: at,
+                        kind: format!("rehearsal {}", quote(label)),
+                        argument: String::new(),
+                        location: location.to_owned(),
+                    });
                 }
             }
-            "metronome" if tempo.is_some() => {}
+            "metronome" if has_sound_tempo => {}
             "metronome" => {
                 if let Some(bpm) = metronome_tempo(direction) {
-                    change(global, at, "tempo", bpm.to_string(), location)?;
+                    raw_global.push(RawGlobalChange {
+                        m_idx,
+                        offset: at,
+                        kind: "tempo".into(),
+                        argument: bpm.to_string(),
+                        location: location.to_owned(),
+                    });
                 } else {
                     warn(warnings, "Unsupported metronome mark", location);
+                }
+            }
+            "segno" => {
+                let id = direction.attribute("id").unwrap_or("").trim().to_owned();
+                meta.segno.get_or_insert(id);
+            }
+            "coda" => {
+                let id = direction.attribute("id").unwrap_or("").trim().to_owned();
+                meta.coda.get_or_insert(id);
+            }
+            "pedal" => {
+                if let Some(kind @ ("start" | "stop" | "change" | "continue")) =
+                    direction.attribute("type")
+                {
+                    let staff = value(node, "staff")
+                        .unwrap_or("1")
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|&staff| staff > 0)
+                        .ok_or("Invalid pedal staff")?;
+                    pedals.push(RawPedal {
+                        m_idx,
+                        offset: at,
+                        staff,
+                        voice: value(node, "voice").map(str::to_owned),
+                        kind: kind.to_owned(),
+                    });
+                } else {
+                    warn(warnings, "Unsupported pedal direction", location);
                 }
             }
             "words"
@@ -957,14 +1152,40 @@ fn read_direction<'a>(
                 } else {
                     "pizzicato"
                 };
-                dynamics.push(DirectionDynamic {
-                    at,
-                    staff: value(node, "staff"),
-                    voice: value(node, "voice"),
-                    name,
+                dynamics.push(RawDynamic {
+                    m_idx,
+                    offset: at,
+                    staff: value(node, "staff").map(str::to_owned),
+                    voice: value(node, "voice").map(str::to_owned),
+                    name: name.to_owned(),
                     location: location.to_owned(),
                 });
             }
+            "words"
+                if direction.text().is_some_and(|raw| {
+                    let lower = raw.trim().to_ascii_lowercase();
+                    match lower.as_str() {
+                        "fine" => {
+                            meta.fine = true;
+                            true
+                        }
+                        "d.c." | "da capo" | "dc" | "d.c. al fine" | "da capo al fine"
+                        | "d.c. al coda" | "da capo al coda" => {
+                            meta.dacapo = true;
+                            true
+                        }
+                        "d.s." | "dal segno" | "ds" | "d.s. al fine" | "dal segno al fine"
+                        | "d.s. al coda" | "dal segno al coda" => {
+                            meta.dalsegno.get_or_insert_with(String::new);
+                            true
+                        }
+                        "to coda" | "al coda" => {
+                            meta.tocoda.get_or_insert_with(String::new);
+                            true
+                        }
+                        _ => false,
+                    }
+                }) => {}
             "wedge" => {}
 
             "dynamics" => {
@@ -979,11 +1200,12 @@ fn read_direction<'a>(
                 });
                 if let (Some(name), None) = (name, marks.next()) {
                     if Dynamic::from_str(name).is_ok() {
-                        dynamics.push(DirectionDynamic {
-                            at,
-                            staff: value(node, "staff"),
-                            voice: value(node, "voice"),
-                            name,
+                        dynamics.push(RawDynamic {
+                            m_idx,
+                            offset: at,
+                            staff: value(node, "staff").map(str::to_owned),
+                            voice: value(node, "voice").map(str::to_owned),
+                            name: name.to_owned(),
                             location: location.to_owned(),
                         });
                         continue;
@@ -1216,6 +1438,278 @@ fn bounded_xml(input: impl Read, maximum: u64) -> Result<String> {
     Ok(xml)
 }
 
+struct EndingSpan {
+    start: usize,
+    end: usize,
+    passes: Vec<u8>,
+}
+
+fn free_meter_spans_from_global(global: &Changes, end: Time) -> Vec<std::ops::Range<Time>> {
+    let mut events = BTreeMap::new();
+    for ((at, kind), arg) in global {
+        if kind == "time_signature" {
+            events.insert(*at, arg == "\"free\"");
+        }
+    }
+    let mut spans = Vec::new();
+    let mut active_start = None;
+    for (at, is_free) in events {
+        if at >= end {
+            break;
+        }
+        match (active_start, is_free) {
+            (None, true) => active_start = Some(at),
+            (Some(start), false) => {
+                if at > start {
+                    spans.push(start..at);
+                }
+                active_start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(start) = active_start {
+        if end > start {
+            spans.push(start..end);
+        }
+    }
+    spans
+}
+
+fn pair_endings(raw_endings: &BTreeSet<RawEnding>) -> (Vec<EndingSpan>, bool) {
+    let mut list: Vec<_> = raw_endings.iter().cloned().collect();
+    list.sort_by_key(|e| {
+        (
+            e.boundary,
+            e.kind != EndingKind::Stop && e.kind != EndingKind::Discontinue,
+        )
+    });
+    let mut spans = Vec::new();
+    let mut open: Option<(usize, Vec<u8>)> = None;
+    let mut malformed = false;
+    for item in list {
+        match item.kind {
+            EndingKind::Start => {
+                if open.replace((item.boundary, item.numbers)).is_some() {
+                    malformed = true;
+                }
+            }
+            EndingKind::Stop | EndingKind::Discontinue => {
+                if let Some((start, nums)) = open.take() {
+                    if nums == item.numbers && start < item.boundary {
+                        spans.push(EndingSpan {
+                            start,
+                            end: item.boundary,
+                            passes: nums,
+                        });
+                    } else {
+                        malformed = true;
+                    }
+                } else {
+                    malformed = true;
+                }
+            }
+        }
+    }
+    if open.is_some() {
+        malformed = true;
+    }
+    (spans, malformed)
+}
+
+fn unfold_measures(
+    num_bars: usize,
+    forward_at: &[bool],
+    backward_at: &[Option<u8>],
+    ending_spans: &[EndingSpan],
+    nav: &[MeasureMeta],
+) -> Result<Vec<usize>> {
+    struct Frame {
+        start: usize,
+        pass: u8,
+    }
+    let mut unfolded = Vec::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut repeat_origin = 0usize;
+    let mut b = 0usize;
+    let mut jumped = false;
+    let mut steps = 0usize;
+    let mut tocoda_taken = false;
+
+    let find_segno = |id: &str| -> Option<usize> {
+        if !id.is_empty() {
+            if let Some(pos) = nav.iter().position(|m| m.segno.as_deref() == Some(id)) {
+                return Some(pos);
+            }
+        }
+        nav.iter().position(|m| m.segno.is_some())
+    };
+    let find_coda = |id: &str| -> Option<usize> {
+        if !id.is_empty() {
+            if let Some(pos) = nav.iter().position(|m| m.coda.as_deref() == Some(id)) {
+                return Some(pos);
+            }
+        }
+        nav.iter().position(|m| m.coda.is_some())
+    };
+
+    while b < num_bars {
+        steps += 1;
+        if steps > 40_000 || unfolded.len() >= 10_000 {
+            return Err("Unfolded repeat navigation exceeds the 10,000-bar limit".into());
+        }
+        if !jumped && forward_at[b] && stack.last().is_none_or(|f| f.start != b) {
+            stack.push(Frame { start: b, pass: 1 });
+        }
+        if !jumped {
+            let current_pass = stack.last().map_or(1, |f| f.pass);
+            if let Some(ending) = ending_spans.iter().find(|e| e.start == b) {
+                if !ending.passes.contains(&current_pass) {
+                    b = ending.end;
+                    if !ending_spans.iter().any(|e| e.start == b) {
+                        stack.pop();
+                        repeat_origin = b;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        unfolded.push(b);
+
+        if jumped {
+            if nav[b].fine {
+                break;
+            }
+            if !tocoda_taken {
+                if let Some(coda_id) = &nav[b].tocoda {
+                    if let Some(coda_bar) = find_coda(coda_id) {
+                        tocoda_taken = true;
+                        b = coda_bar;
+                        continue;
+                    }
+                }
+            }
+            b += 1;
+            continue;
+        }
+
+        let boundary = b + 1;
+        let mut jumped_repeat = false;
+        if let Some(plays) = backward_at[boundary] {
+            let ending_at_boundary = ending_spans.iter().find(|e| e.end == boundary);
+            if stack.is_empty() {
+                let can_repeat = if let Some(e) = ending_at_boundary {
+                    e.passes.contains(&1)
+                } else {
+                    1 < plays
+                };
+                if can_repeat {
+                    stack.push(Frame {
+                        start: repeat_origin,
+                        pass: 2,
+                    });
+                    b = repeat_origin;
+                    jumped_repeat = true;
+                } else {
+                    repeat_origin = boundary;
+                }
+            } else if let Some(frame) = stack.last_mut() {
+                let can_repeat = if let Some(e) = ending_at_boundary {
+                    e.passes.contains(&frame.pass)
+                } else {
+                    frame.pass < plays
+                };
+                if can_repeat {
+                    frame.pass += 1;
+                    b = frame.start;
+                    jumped_repeat = true;
+                } else {
+                    stack.pop();
+                    if stack.is_empty() {
+                        repeat_origin = boundary;
+                    }
+                }
+            }
+        } else if ending_spans.iter().any(|e| e.end == boundary) {
+            stack.pop();
+            if stack.is_empty() {
+                repeat_origin = boundary;
+            }
+        }
+        if jumped_repeat {
+            continue;
+        }
+
+        if nav[b].dacapo {
+            jumped = true;
+            stack.clear();
+            b = 0;
+            continue;
+        }
+        if let Some(ds_id) = &nav[b].dalsegno {
+            if let Some(segno_bar) = find_segno(ds_id) {
+                jumped = true;
+                stack.clear();
+                b = segno_bar;
+                continue;
+            }
+        }
+
+        b = boundary;
+    }
+    Ok(unfolded)
+}
+
+fn attach_pedal(
+    staves: &mut BTreeMap<u32, Staff>,
+    midi_events: &mut Vec<(Time, String)>,
+    at: Time,
+    staff: u32,
+    voice: Option<&str>,
+    marking: &str,
+    by_end: bool,
+) {
+    let mut try_attach = |allow_rest: bool| -> bool {
+        let Some(voices) = staves.get_mut(&staff) else {
+            return false;
+        };
+        for (v_name, events) in voices.iter_mut() {
+            if voice.is_some_and(|target| target != v_name.as_str()) {
+                continue;
+            }
+            let found = if by_end {
+                events.iter_mut().find(|e| {
+                    let dur = e.end - e.start;
+                    at > ZERO
+                        && e.end == at
+                        && (!e.pitches.is_empty()
+                            || (allow_rest && dur <= Time::new(4, 1) && dur.denominator <= 128))
+                })
+            } else {
+                let idx = events.partition_point(|e| e.start < at);
+                events.get_mut(idx).filter(|e| {
+                    let dur = e.end - e.start;
+                    e.start == at
+                        && (!e.pitches.is_empty()
+                            || (allow_rest && dur <= Time::new(4, 1) && dur.denominator <= 128))
+                })
+            };
+            if let Some(event) = found {
+                if !event.markings.iter().any(|m| m == marking) {
+                    event.markings.push(marking.to_owned());
+                }
+                return true;
+            }
+        }
+        false
+    };
+    if !try_attach(false) && !try_attach(true) {
+        let value = if marking == "pedal_down" { 127 } else { 0 };
+        midi_events.push((at, format!("\"cc\", 64, {value}")));
+    }
+}
+
 /// Import a plain UTF-8 score-partwise MusicXML document as editable Carmen source.
 ///
 /// # Errors
@@ -1258,7 +1752,6 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
     }
     source.push_str("  timeline {\n");
     let mut warnings = Warnings::new();
-    let mut global = Changes::new();
     let mut parts = Vec::new();
     for node in score.children().filter(|node| node.has_tag_name("part")) {
         let definition = node
@@ -1267,46 +1760,339 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             .ok_or("MusicXML part is missing its named part-list entry")?;
         let name = value(definition, "part-name")
             .ok_or("MusicXML part is missing its named part-list entry")?;
-        let mut part = read_part(node, name, &mut global, &mut warnings)?;
+        let mut part = read_part(node, name, &mut warnings)?;
         part.midi_program = read_midi_program(definition, &mut warnings, name);
-        if let Some(first) = parts.first() {
-            let first: &Part = first;
-            if let Some(measure) = first
-                .measures
-                .iter()
-                .zip(&part.measures)
-                .position(|(a, b)| a != b)
-            {
-                return Err(format!("{name}: measure {} does not align with {}. Check for missing rests or an irregular bar.", measure + 1, first.name));
-            }
-            if first.measures.len() != part.measures.len() {
-                return Err(format!("{name}: measure count differs from {}", first.name));
-            }
-        }
         parts.push(part);
     }
-    let end = parts
+    if parts.is_empty() {
+        return Err("MusicXML has no timed music".into());
+    }
+
+    // Stage 2: Align measures across parts and pad minor length/count mismatches.
+    let num_bars = parts.iter().map(|p| p.measures.len()).max().unwrap_or(0);
+    let mut aligned_lens = vec![ZERO; num_bars];
+    for (i, slot) in aligned_lens.iter_mut().enumerate() {
+        *slot = parts
+            .iter()
+            .filter_map(|p| p.measures.get(i).map(|m| m.length))
+            .max()
+            .unwrap_or(ZERO);
+    }
+    let first_name = parts[0].name.clone();
+    let first_bar_count = parts[0].measures.len();
+    for (p_idx, part) in parts.iter_mut().enumerate() {
+        for (i, &aligned_len) in aligned_lens.iter().enumerate().take(part.measures.len()) {
+            let diff = aligned_len - part.measures[i].length;
+            if diff > Time::new(1, 1) {
+                return Err(format!(
+                    "{}: measure {} does not align with {}. Check for missing rests or an irregular bar.",
+                    part.name,
+                    i + 1,
+                    first_name
+                ));
+            }
+            if diff > ZERO {
+                part.measures[i].length = aligned_len;
+                warn(
+                    &mut warnings,
+                    "Minor measure-length mismatch between parts padded with silence",
+                    &part.name,
+                );
+            }
+        }
+        if p_idx > 0 && part.measures.len() != first_bar_count {
+            warn(
+                &mut warnings,
+                "Measure count difference between parts padded with silence",
+                &part.name,
+            );
+        }
+        if part.measures.len() < num_bars {
+            for &len in &aligned_lens[part.measures.len()..] {
+                part.measures.push(MeasureMeta {
+                    length: len,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    let mut written_starts = Vec::with_capacity(num_bars + 1);
+    let mut acc = ZERO;
+    written_starts.push(acc);
+    for &len in &aligned_lens {
+        acc = limited(acc + len)?;
+        written_starts.push(acc);
+    }
+    let written_end = *written_starts.last().unwrap_or(&ZERO);
+    if written_end == ZERO {
+        return Err("MusicXML has no timed music".into());
+    }
+
+    let mut written_global = Changes::new();
+    for part in &parts {
+        for g in &part.raw_global {
+            let at = limited(written_starts[g.m_idx] + g.offset)?;
+            change(
+                &mut written_global,
+                at,
+                &g.kind,
+                g.argument.clone(),
+                &g.location,
+            )?;
+        }
+    }
+    let written_free_spans = free_meter_spans_from_global(&written_global, written_end);
+
+    // Stage 3: Inspect repeats, voltas, and D.S./D.C. navigation and unfold when needed.
+    let mut forward_at = vec![false; num_bars + 1];
+    let mut backward_at: Vec<Option<u8>> = vec![None; num_bars + 1];
+    let mut raw_endings = BTreeSet::new();
+    let mut nav: Vec<MeasureMeta> = (0..num_bars).map(|_| MeasureMeta::default()).collect();
+    for part in &parts {
+        for r in &part.raw_repeats {
+            if r.forward {
+                forward_at[r.boundary] = true;
+            } else {
+                backward_at[r.boundary] =
+                    Some(backward_at[r.boundary].map_or(r.plays, |p| p.max(r.plays)));
+            }
+        }
+        for e in &part.raw_endings {
+            raw_endings.insert(e.clone());
+        }
+        for (i, m) in part.measures.iter().enumerate() {
+            nav[i].dacapo |= m.dacapo;
+            nav[i].fine |= m.fine;
+            if nav[i].dalsegno.is_none() {
+                nav[i].dalsegno.clone_from(&m.dalsegno);
+            }
+            if nav[i].segno.is_none() {
+                nav[i].segno.clone_from(&m.segno);
+            }
+            if nav[i].coda.is_none() {
+                nav[i].coda.clone_from(&m.coda);
+            }
+            if nav[i].tocoda.is_none() {
+                nav[i].tocoda.clone_from(&m.tocoda);
+            }
+        }
+    }
+
+    let (ending_spans, malformed_ending_pairs) = pair_endings(&raw_endings);
+    let mut simple_repeats = Vec::new();
+    let mut repeat_stack: Vec<usize> = Vec::new();
+    let mut repeat_origin = 0usize;
+    let mut has_nested_repeat = false;
+    let mut invalid_repeat_range = false;
+    for b in 0..=num_bars {
+        if forward_at[b] {
+            if !repeat_stack.is_empty() {
+                has_nested_repeat = true;
+            }
+            repeat_stack.push(b);
+        }
+        if let Some(plays) = backward_at[b] {
+            let start = repeat_stack.pop().unwrap_or(repeat_origin);
+            if start < b {
+                simple_repeats.push((start, b, plays));
+                if repeat_stack.is_empty() {
+                    repeat_origin = b;
+                }
+            } else {
+                invalid_repeat_range = true;
+            }
+        }
+    }
+    let unclosed_repeat_start = !repeat_stack.is_empty();
+
+    let has_ds_dc = nav.iter().any(|m| m.dacapo || m.dalsegno.is_some());
+    let has_multi_volta = ending_spans
         .iter()
-        .map(|part| part.length)
-        .max()
-        .filter(|end| *end > ZERO)
-        .ok_or("MusicXML has no timed music")?;
+        .any(|e| e.passes.len() > 1 || e.passes.iter().any(|&n| n > 2))
+        || {
+            let mut simple_volta_ok = ending_spans.len() % 2 == 0;
+            for pair in ending_spans.chunks(2) {
+                match pair {
+                    [e1, e2]
+                        if e1.passes == [1]
+                            && e2.passes == [2]
+                            && e1.end == e2.start
+                            && simple_repeats.iter().any(|(head, tail, plays)| {
+                                *head < e1.start && *tail == e1.end && *plays == 2
+                            })
+                            && !simple_repeats
+                                .iter()
+                                .any(|(head, _, _)| e1.end <= *head && *head < e2.end) => {}
+                    _ => simple_volta_ok = false,
+                }
+            }
+            !simple_volta_ok
+        };
+    let has_repeat_in_free = simple_repeats.iter().any(|&(s, e, _)| {
+        let rep_start = written_starts[s];
+        let rep_end = written_starts[e];
+        written_free_spans
+            .iter()
+            .any(|free| rep_start < free.end && free.start < rep_end)
+    });
+    let has_malformed_repeats = malformed_ending_pairs
+        || parts
+            .iter()
+            .any(|p| p.mid_measure_repeat || p.malformed_repeats);
+
+    let (bar_sequence, emit_repeats) = if has_malformed_repeats && !has_ds_dc {
+        if has_nested_repeat {
+            warn(
+                &mut warnings,
+                "Nested repeat starts omitted from playback",
+                &first_name,
+            );
+        }
+        if invalid_repeat_range {
+            warn(
+                &mut warnings,
+                "Invalid repeat range or play count omitted",
+                &first_name,
+            );
+        }
+        if unclosed_repeat_start {
+            warn(
+                &mut warnings,
+                "Repeat start without an end omitted",
+                &first_name,
+            );
+        }
+        warn(
+            &mut warnings,
+            "Complex repeat navigation kept in written order",
+            &first_name,
+        );
+        ((0..num_bars).collect::<Vec<_>>(), false)
+    } else if has_nested_repeat || has_multi_volta || has_ds_dc || has_repeat_in_free {
+        let unfolded = unfold_measures(num_bars, &forward_at, &backward_at, &ending_spans, &nav)?;
+        warn(
+            &mut warnings,
+            "Expanded complex repeat or D.S./D.C. navigation into written bars",
+            &first_name,
+        );
+        (unfolded, false)
+    } else {
+        if invalid_repeat_range {
+            warn(
+                &mut warnings,
+                "Invalid repeat range or play count omitted",
+                &first_name,
+            );
+        }
+        if unclosed_repeat_start {
+            warn(
+                &mut warnings,
+                "Repeat start without an end omitted",
+                &first_name,
+            );
+        }
+        ((0..num_bars).collect::<Vec<_>>(), true)
+    };
+
+    // Stage 4: Materialize timestamps along bar_sequence (before join_tied_notes!).
+    let mut slot_starts = Vec::with_capacity(bar_sequence.len() + 1);
+    let mut aligned_measures = Vec::with_capacity(bar_sequence.len());
+    let mut cursor = ZERO;
+    slot_starts.push(cursor);
+    for &m_idx in &bar_sequence {
+        cursor = limited(cursor + aligned_lens[m_idx])?;
+        if cursor > Time::new(10_000, 1) {
+            return Err(format!(
+                "{first_name}: import exceeds the 10,000 whole-note duration limit"
+            ));
+        }
+        aligned_measures.push(cursor);
+        slot_starts.push(cursor);
+    }
+    let end = *slot_starts.last().unwrap_or(&ZERO);
+    if end == ZERO {
+        return Err("MusicXML has no timed music".into());
+    }
+
+    // Track written measure effective time signatures so unfolded non-sequential jumps restore meter.
+    let mut written_bar_meter = Vec::with_capacity(num_bars);
+    let mut cur_meter = "4/4".to_owned();
+    for m_idx in 0..num_bars {
+        let m_start = written_starts[m_idx];
+        let m_end = written_starts[m_idx + 1];
+        if let Some(arg) = written_global.get(&(m_start, "time_signature".into())) {
+            cur_meter = arg.clone();
+        }
+        written_bar_meter.push(cur_meter.clone());
+        for ((at, kind), arg) in written_global.range((
+            std::ops::Bound::Excluded((m_start, String::new())),
+            std::ops::Bound::Excluded((m_end, String::new())),
+        )) {
+            let _ = at;
+            if kind == "time_signature" {
+                cur_meter = arg.clone();
+            }
+        }
+    }
+
+    let mut global = Changes::new();
+    let mut prev_unfolded_meter = "4/4".to_owned();
+    for (slot_idx, &m_idx) in bar_sequence.iter().enumerate() {
+        let slot_start = slot_starts[slot_idx];
+        let has_start_meter = parts.iter().any(|part| {
+            part.raw_global
+                .iter()
+                .any(|g| g.m_idx == m_idx && g.kind == "time_signature" && g.offset == ZERO)
+        });
+        let expected_meter = &written_bar_meter[m_idx];
+        if slot_idx > 0 && !has_start_meter && expected_meter != &prev_unfolded_meter {
+            change(
+                &mut global,
+                slot_start,
+                "time_signature",
+                expected_meter.clone(),
+                &first_name,
+            )?;
+            prev_unfolded_meter = expected_meter.clone();
+        }
+        for part in &parts {
+            for g in &part.raw_global {
+                if g.m_idx == m_idx {
+                    let at = limited(slot_start + g.offset)?;
+                    change(&mut global, at, &g.kind, g.argument.clone(), &g.location)?;
+                    if g.kind == "time_signature" {
+                        prev_unfolded_meter = g.argument.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    let free_spans = free_meter_spans_from_global(&global, end);
     let meter: BTreeMap<_, _> = global
         .iter()
         .filter(|((_, kind), _)| kind == "time_signature")
         .filter_map(|((at, _), value)| {
+            if value == "\"free\"" {
+                return None;
+            }
             let time: Time = value.parse().ok()?;
             Some((*at, (time.numerator, time.denominator)))
         })
         .collect();
-    let pickup = parts
-        .iter()
-        .find(|part| part.pickup && part.measures.len() > 1)
-        .map(|part| part.measures[0])
-        .filter(|&pickup| {
-            let (beats, unit) = meter.get(&ZERO).copied().unwrap_or((4, 4));
-            pickup > ZERO && pickup < Time::new(beats, unit)
-        });
+    let pickup = (bar_sequence.first() == Some(&0))
+        .then(|| {
+            parts
+                .iter()
+                .find(|part| part.measures.len() > 1 && part.measures[0].pickup)
+                .map(|_| aligned_lens[0])
+                .filter(|&pickup| {
+                    let (beats, unit) = meter.get(&ZERO).copied().unwrap_or((4, 4));
+                    pickup > ZERO && pickup < Time::new(beats, unit)
+                })
+        })
+        .flatten();
     if let Some(pickup) = pickup {
         writeln!(
             source,
@@ -1317,59 +2103,50 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
     }
     let imported = measures(end, &meter, pickup, "MusicXML exceeds the 10,000-bar limit")
         .map_err(|error| error.to_string())?;
-    let first = &parts[0];
-    let matching = imported
-        .iter()
-        .zip(&first.measures)
-        .take_while(|(bar, end)| bar.end == **end)
-        .count();
-    if matching < imported.len().max(first.measures.len()) {
-        warn(
-            &mut warnings,
-            "Irregular measure boundaries will change in Carmen",
-            &format!("{}, measure at position {}", first.name, matching + 1),
-        );
-    }
-    let repeats: BTreeSet<_> = parts
-        .iter()
-        .flat_map(|part| part.repeats.iter().copied())
-        .collect();
-    let endings: BTreeSet<_> = parts
-        .iter()
-        .flat_map(|part| part.endings.iter().copied())
-        .collect();
-    let endings: Vec<_> = endings.into_iter().collect();
-    let mut voltas = Vec::new();
-    let mut complex = parts.iter().any(|part| part.complex_repeats);
-    for group in endings.chunks(4) {
-        match group {
-            [(start, 1, true), (middle, 1, false), (again, 2, true), (end, 2, false)]
-                if start < middle
-                    && middle == again
-                    && middle < end
-                    && repeats.iter().any(|(head, tail, plays)| {
-                        head < start && tail == middle && *plays == 2
-                    })
-                    && !repeats
-                        .iter()
-                        .any(|(head, _, _)| middle <= head && head < end)
-                    && imported.iter().any(|bar| bar.start == *start)
-                    && imported.iter().any(|bar| bar.end == *end) =>
-            {
-                voltas.push((*start, *middle, *end));
-            }
-            _ => complex = true,
+    let overlaps_free = |start: Time, stop: Time| -> bool {
+        free_spans
+            .iter()
+            .any(|span| start < span.end && span.start < stop)
+    };
+    if free_spans.is_empty() {
+        let matching = imported
+            .iter()
+            .zip(&aligned_measures)
+            .take_while(|(bar, end)| bar.end == **end)
+            .count();
+        if matching < imported.len().max(aligned_measures.len()) {
+            warn(
+                &mut warnings,
+                "Irregular measure boundaries will change in Carmen",
+                &format!("{first_name}, measure at position {}", matching + 1),
+            );
+        }
+    } else {
+        let aligned_starts_ends = aligned_measures.iter().enumerate().map(|(i, &e)| {
+            let s = if i == 0 {
+                ZERO
+            } else {
+                aligned_measures[i - 1]
+            };
+            (s, e)
+        });
+        let mismatch = aligned_starts_ends.enumerate().find(|(_, (s, e))| {
+            !overlaps_free(*s, *e) && !imported.iter().any(|bar| bar.start == *s && bar.end == *e)
+        });
+        if let Some((idx, _)) = mismatch {
+            warn(
+                &mut warnings,
+                "Irregular measure boundaries will change in Carmen",
+                &format!("{first_name}, measure at position {}", idx + 1),
+            );
         }
     }
-    if complex {
-        warn(
-            &mut warnings,
-            "Complex repeat navigation kept in written order",
-            &first.name,
-        );
-    } else {
+
+    if emit_repeats {
         let mut previous = ZERO;
-        for (start, stop, plays) in repeats {
+        for (start_b, stop_b, plays) in simple_repeats {
+            let start = written_starts[start_b];
+            let stop = written_starts[stop_b];
             if start >= previous
                 && imported.iter().any(|bar| bar.start == start)
                 && imported.iter().any(|bar| bar.end == stop)
@@ -1381,16 +2158,18 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
                     source_time(stop)
                 )
                 .unwrap();
-                for &(first_ending, middle, end) in &voltas {
-                    if middle == stop {
-                        writeln!(
-                            source,
-                            "    @volta ({}, {}, {});",
-                            source_time(first_ending),
-                            source_time(middle),
-                            source_time(end)
-                        )
-                        .unwrap();
+                for pair in ending_spans.chunks(2) {
+                    if let [e1, e2] = pair {
+                        if e1.end == stop_b {
+                            writeln!(
+                                source,
+                                "    @volta ({}, {}, {});",
+                                source_time(written_starts[e1.start]),
+                                source_time(written_starts[e1.end]),
+                                source_time(written_starts[e2.end])
+                            )
+                            .unwrap();
+                        }
                     }
                 }
                 previous = stop;
@@ -1398,11 +2177,286 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
                 warn(
                     &mut warnings,
                     "Conflicting or displaced repeat omitted",
-                    &first.name,
+                    &first_name,
                 );
             }
         }
     }
+
+    // Stage 5: Materialize part events, hairpins, pedals, dynamics, then join_tied_notes & write_staff.
+    for part in &mut parts {
+        for slot_idx in 0..bar_sequence.len() {
+            let m_idx = bar_sequence[slot_idx];
+            let slot_start = slot_starts[slot_idx];
+            for ch in &part.raw_changes {
+                if ch.m_idx == m_idx {
+                    let at = limited(slot_start + ch.offset)?;
+                    change(
+                        part.changes.entry(ch.staff).or_default(),
+                        at,
+                        &ch.kind,
+                        ch.argument.clone(),
+                        &ch.location,
+                    )?;
+                }
+            }
+            for ev in &part.raw_events {
+                if ev.m_idx == m_idx {
+                    part.staves
+                        .entry(ev.staff)
+                        .or_default()
+                        .entry(ev.voice.clone())
+                        .or_default()
+                        .push(Event {
+                            start: limited(slot_start + ev.start)?,
+                            end: limited(slot_start + ev.end)?,
+                            pitches: ev.pitches.clone(),
+                            ties: ev.ties.clone(),
+                            markings: ev.markings.clone(),
+                            measure: slot_idx + 1,
+                            graces: ev.graces.clone(),
+                        });
+                }
+            }
+        }
+        if part.staves.is_empty() {
+            part.staves
+                .entry(1)
+                .or_default()
+                .entry("1".into())
+                .or_default();
+        }
+        for staff in part.staves.values_mut() {
+            for events in staff.values_mut() {
+                events.sort_by_key(|event| event.start);
+            }
+        }
+
+        // Materialize and pair hairpins along the unfolded timeline.
+        let mut wedge_marks = Vec::new();
+        for (slot_idx, &m_idx) in bar_sequence.iter().enumerate() {
+            let slot_start = slot_starts[slot_idx];
+            for w in &part.raw_wedges {
+                if w.m_idx == m_idx {
+                    wedge_marks.push((
+                        limited(slot_start + w.offset)?,
+                        w.staff,
+                        w.number.as_str(),
+                        w.kind.as_deref(),
+                        w.location.clone(),
+                    ));
+                }
+            }
+        }
+        wedge_marks.sort_by_key(|(at, _, _, kind, _)| (*at, *kind != Some("stop")));
+        let mut open = BTreeMap::new();
+        let mut ends = BTreeMap::new();
+        for (at, staff, number, kind, location) in wedge_marks {
+            match kind {
+                Some("crescendo" | "diminuendo") => {
+                    if open.insert((staff, number), (at, kind.unwrap())).is_some() {
+                        warn(&mut warnings, "Unmatched hairpin start omitted", &location);
+                    }
+                }
+                Some("stop") => {
+                    if let Some((start, kind)) = open
+                        .remove(&(staff, number))
+                        .filter(|(start, _)| *start < at)
+                    {
+                        if part.staves.contains_key(&staff)
+                            && at <= end
+                            && ends.get(&staff).is_none_or(|&prev_end| prev_end <= start)
+                        {
+                            ends.insert(staff, at);
+                            part.changes.entry(staff).or_default().insert(
+                                (
+                                    ZERO,
+                                    format!(
+                                        "hairpin ({}, {}, \"{kind}\")",
+                                        source_time(start),
+                                        source_time(at)
+                                    ),
+                                ),
+                                String::new(),
+                            );
+                        } else {
+                            warn(
+                                &mut warnings,
+                                "Overlapping or out-of-range hairpin omitted",
+                                &location,
+                            );
+                        }
+                    } else {
+                        warn(
+                            &mut warnings,
+                            "Hairpin stop without a matching start omitted",
+                            &location,
+                        );
+                    }
+                }
+                Some("continue") => {}
+                _ => warn(
+                    &mut warnings,
+                    "Unsupported hairpin direction omitted",
+                    &location,
+                ),
+            }
+        }
+        if !open.is_empty() {
+            warn(
+                &mut warnings,
+                "Hairpin start without a matching stop omitted",
+                &part.name,
+            );
+        }
+
+        // Materialize and attach pedals along the unfolded timeline.
+        for (slot_idx, &m_idx) in bar_sequence.iter().enumerate() {
+            let slot_start = slot_starts[slot_idx];
+            for p in &part.raw_pedals {
+                if p.m_idx != m_idx {
+                    continue;
+                }
+                let at = limited(slot_start + p.offset)?;
+                match p.kind.as_str() {
+                    "start" => attach_pedal(
+                        &mut part.staves,
+                        &mut part.midi_events,
+                        at,
+                        p.staff,
+                        p.voice.as_deref(),
+                        "pedal_down",
+                        false,
+                    ),
+                    "stop" => attach_pedal(
+                        &mut part.staves,
+                        &mut part.midi_events,
+                        at,
+                        p.staff,
+                        p.voice.as_deref(),
+                        "pedal_up",
+                        true,
+                    ),
+                    "change" => {
+                        attach_pedal(
+                            &mut part.staves,
+                            &mut part.midi_events,
+                            at,
+                            p.staff,
+                            p.voice.as_deref(),
+                            "pedal_up",
+                            true,
+                        );
+                        attach_pedal(
+                            &mut part.staves,
+                            &mut part.midi_events,
+                            at,
+                            p.staff,
+                            p.voice.as_deref(),
+                            "pedal_down",
+                            false,
+                        );
+                    }
+                    "continue" => {}
+                    _ => {}
+                }
+            }
+        }
+
+        // Materialize and attach dynamics & playing techniques (supporting between-staff & tied notes).
+        for (slot_idx, &m_idx) in bar_sequence.iter().enumerate() {
+            let slot_start = slot_starts[slot_idx];
+            for dynamic in &part.raw_dynamics {
+                if dynamic.m_idx != m_idx {
+                    continue;
+                }
+                let at = limited(slot_start + dynamic.offset)?;
+                let technique = matches!(dynamic.name.as_str(), "pizzicato" | "arco");
+                let compatible = |event: &Event| {
+                    event.markings.iter().all(|mark| {
+                        mark == &dynamic.name
+                            || if technique {
+                                !matches!(mark.as_str(), "pizzicato" | "arco")
+                            } else {
+                                Dynamic::from_str(mark).is_err()
+                            }
+                    })
+                };
+
+                let mut matched = 0usize;
+                for (&staff_num, voices) in &mut part.staves {
+                    if dynamic
+                        .staff
+                        .as_deref()
+                        .is_some_and(|number| number.parse::<u32>() != Ok(staff_num))
+                    {
+                        continue;
+                    }
+                    for (voice_id, events) in voices {
+                        if dynamic
+                            .voice
+                            .as_deref()
+                            .is_some_and(|number| number != voice_id.as_str())
+                        {
+                            continue;
+                        }
+                        let idx = events.partition_point(|e| e.start < at);
+                        if let Some(event) = events
+                            .get_mut(idx)
+                            .filter(|e| e.start == at && !e.pitches.is_empty() && compatible(e))
+                        {
+                            if !event.markings.iter().any(|m| m == &dynamic.name) {
+                                event.markings.push(dynamic.name.clone());
+                            }
+                            matched += 1;
+                        }
+                    }
+                }
+                if matched == 0 {
+                    for (&staff_num, voices) in &mut part.staves {
+                        if dynamic
+                            .staff
+                            .as_deref()
+                            .is_some_and(|number| number.parse::<u32>() != Ok(staff_num))
+                        {
+                            continue;
+                        }
+                        for (voice_id, events) in voices {
+                            if dynamic
+                                .voice
+                                .as_deref()
+                                .is_some_and(|number| number != voice_id.as_str())
+                            {
+                                continue;
+                            }
+                            let idx = events.partition_point(|e| e.start <= at);
+                            if let Some(event) = events[idx..]
+                                .iter_mut()
+                                .find(|e| !e.pitches.is_empty() && compatible(e))
+                            {
+                                if !event.markings.iter().any(|m| m == &dynamic.name) {
+                                    event.markings.push(dynamic.name.clone());
+                                }
+                                matched += 1;
+                            }
+                        }
+                    }
+                }
+                if matched == 0 {
+                    warn(
+                        &mut warnings,
+                        if technique {
+                            "Playing technique has no unique compatible event at its onset"
+                        } else {
+                            "Dynamic direction has no unique compatible event at its onset"
+                        },
+                        &dynamic.location,
+                    );
+                }
+            }
+        }
+    }
+
     for (key, argument) in global {
         let mut staves = parts.iter().enumerate().flat_map(|(index, part)| {
             part.staves
@@ -1435,6 +2489,14 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             writeln!(
                 source,
                 "      @transpose_instrument ({diatonic}, {chromatic});"
+            )
+            .unwrap();
+        }
+        for (at, event_args) in &part.midi_events {
+            writeln!(
+                source,
+                "      @midi_event ({}, {event_args});",
+                source_time(*at)
             )
             .unwrap();
         }

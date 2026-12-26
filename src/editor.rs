@@ -47,7 +47,7 @@ impl Study {
 }
 
 const STUDIES: &[Study] = &[
-    Study::builtin("solve_grid", include_str!("../examples/quartet-revision.carmen")),
+    Study::builtin("solve_grid", include_str!("../tests/fixtures/workspace/quartet-revision.carmen")),
     Study {
         name: "solve_passage",
         function: "solve_passage",
@@ -60,8 +60,8 @@ const STUDIES: &[Study] = &[
         title: Some("Imitation and Return"),
         source: include_str!("../examples/imitation-and-return.carmen"),
     },
-    Study::builtin("harmonize", include_str!("../examples/harmony-study.carmen")),
-    Study::builtin("counterpoint", include_str!("../examples/counterpoint-study.carmen")),
+    Study::builtin("harmonize", include_str!("../tests/fixtures/workspace/harmony-study.carmen")),
+    Study::builtin("counterpoint", include_str!("../tests/fixtures/workspace/counterpoint-study.carmen")),
     Study::builtin("tune", "1/4 [c4, tune(c4, 50), d4, tune(e4, -50)] mp;\n"),
     Study::builtin("edo", "1/8 (for (step in range(0, 20)) { edo(c4, step, 19); }) mp;\n"),
     Study {
@@ -81,25 +81,25 @@ const STUDIES: &[Study] = &[
         name: "recurrence",
         function: "sieve",
         title: Some("Recurrence Study"),
-        source: include_str!("../examples/recurrence-study.carmen"),
+        source: include_str!("../tests/fixtures/workspace/recurrence-study.carmen"),
     },
     Study {
         name: "texture-and-form",
         function: "hocket",
         title: Some("Texture and Form"),
-        source: include_str!("../examples/texture-and-form.carmen"),
+        source: include_str!("../tests/fixtures/workspace/texture-and-form.carmen"),
     },
     Study {
         name: "phrases-and-cadences",
         function: "cadence_candidates",
         title: Some("Phrases and Cadences"),
-        source: include_str!("../examples/phrases-and-cadences.carmen"),
+        source: include_str!("../tests/fixtures/workspace/phrases-and-cadences.carmen"),
     },
     Study {
         name: "overlapping-lines",
         function: "orchestrate_layers",
         title: Some("Overlapping Lines"),
-        source: include_str!("../examples/overlapping-lines.carmen"),
+        source: include_str!("../tests/fixtures/workspace/overlapping-lines.carmen"),
     },
     Study::builtin("tonality_map", "let theme = 1/8 [c4, cs4, eb4, g4, a4, b4];\n[theme, tonality_map(theme, scale(d4, \"dorian\"))];\n"),
     Study::builtin("harmonic_path", "let motif = 1/8 [c4, d4, e4, g4];\nharmonic_path(motif, [chord(c4, \"major\"), chord(a3, \"min7\"), chord(f3, \"maj7\"), chord(g3, \"dom7\")]);\n"),

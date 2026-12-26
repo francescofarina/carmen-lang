@@ -186,13 +186,13 @@ For the native composition workflow, see the [Studio build README](https://githu
 
 ## Examples
 
-[Texture and Form](examples/texture-and-form.carmen) distributes a phrase between two players, assembles an ABA form, and measures section recurrence, voice density, register, pitch and rhythm. Try it in Studio’s Function Lab or follow the [language reference](docs/language_manual.md#building-and-inspecting-texture-and-form).
+[Texture and Form](tests/fixtures/workspace/texture-and-form.carmen) distributes a phrase between two players, assembles an ABA form, and measures section recurrence, voice density, register, pitch and rhythm. Try it in Studio’s Function Lab or follow the [language reference](docs/language_manual.md#building-and-inspecting-texture-and-form).
 
-[Phrases and Cadences](examples/phrases-and-cadences.carmen) demonstrates register and density rules for orchestration alongside automatic phrase and cadence candidates. Studio’s analysis charts let you select and audition each passage. [Language reference](docs/language_manual.md#orchestrating-phrases-and-finding-cadences)
+[Phrases and Cadences](tests/fixtures/workspace/phrases-and-cadences.carmen) demonstrates register and density rules for orchestration alongside automatic phrase and cadence candidates. Studio’s analysis charts let you select and audition each passage. [Language reference](docs/language_manual.md#orchestrating-phrases-and-finding-cadences)
 
-[Overlapping Lines](examples/overlapping-lines.carmen) adds independently timed material, local-key analysis, and coordinated ensemble endings. Compare revisions under **Analysis → Compare Phrase Analysis…**. [Language reference](docs/language_manual.md#independent-layers-and-local-keys)
+[Overlapping Lines](tests/fixtures/workspace/overlapping-lines.carmen) adds independently timed material, local-key analysis, and coordinated ensemble endings. Compare revisions under **Analysis → Compare Phrase Analysis…**. [Language reference](docs/language_manual.md#independent-layers-and-local-keys)
 
-Explore additional recent studies for [Parameter Streams](examples/parameter-streams.carmen), [Tonality & Counterpoint](examples/tonality-and-counterpoint.carmen), [Stochastic & Markov Study](examples/stochastic-study.carmen), and [Serial & Set Theory](examples/serial-and-sets.carmen).
+Explore additional recent studies for [Parameter Streams](tests/fixtures/workspace/parameter-streams.carmen), [Tonality & Counterpoint](tests/fixtures/workspace/tonality-and-counterpoint.carmen), [Stochastic & Markov Study](examples/stochastic-study.carmen), and [Serial & Set Theory](examples/serial-and-sets.carmen), alongside public-domain repertoire including [Bach · Crab Canon](examples/bach-crab-canon.carmen), [Bach · Invention No. 1](examples/bach-invention-1.carmen), [Satie · Gymnopédie No. 1](examples/satie-gymnopedie-1.carmen), [Chopin · Prelude Op. 28 No. 4](examples/chopin-prelude-op28-no4.carmen), and the [Phase Study](examples/phase-study.carmen).
 
 ### Basic Melody
 ```carmen
