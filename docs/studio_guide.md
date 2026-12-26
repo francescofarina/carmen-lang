@@ -61,6 +61,8 @@ chords. [MusicXML import reference](language_manual.md#importing-musicxml)
 
 Choose **File → Import MIDI…** to edit a DAW clip or arrangement. Use **Original Timing** to preserve recorded attacks and releases or choose a grid under **Note Timing** for cleaner notation. Studio’s built-in audio follows program changes at note attacks. Use a MIDI output or a DAW to hear imported pedals, controllers and bends. You can edit them as `@midi_event` declarations in the Carmen source. [MIDI import reference](language_manual.md#importing-midi)
 
+Choose **File → Import Audio…** to draft an editable grand-staff piano score from a polyphonic recording (WAV on all desktop platforms; MP3, M4A, AAC, AIFF, and FLAC on macOS via `afconvert`). Pick a quantization **Grid** (defaulting to sixteenth notes) and an estimated **Tempo** in BPM. Studio detects pitched onsets and opens the draft in the editor—always review pitches, pedaling, and voicing before engraving. [Audio import reference](language_manual.md#importing-audio-draft)
+
 ### Choosing an audition instrument
 
 Use the **Audition output** menu in the transport to send playback to
