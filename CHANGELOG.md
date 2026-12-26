@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1](https://github.com/francescofarina/carmen-lang/compare/v0.17.0...v0.17.1) - 2026-12-26
+
+### Fixed
+
+- expand v0.17 manual examples and document Studio audio import ([#95](https://github.com/francescofarina/carmen-lang/pull/95))
+
 ## [0.17.0](https://github.com/francescofarina/carmen-lang/compare/v0.16.0...v0.17.0) - 2026-12-26
 
 ### Added
