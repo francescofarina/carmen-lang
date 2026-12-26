@@ -550,7 +550,22 @@ Use `@pickup 1/4;` at the start of a timeline for a one-quarter opening
 measure in a longer meter. LilyPond engraves the pickup, and MusicXML labels
 it as measure 0. Studio and Changed Bars count it as the first navigable bar.
 
-For unmeasured passages, use `@time_signature "free";` (or `@time_signature ("free", 1/1);` for a mid-score transition) and return to metered time with `@time_signature ((3, 4), 2/1);`. Place explicit barlines with `@barline "|";`, `"||"`, `"|."`, `"dashed"`, or `"dotted"` (optionally at an offset, e.g. `@barline ("||", 3/2);`).
+For unmeasured passages, use `@time_signature "free";` (or `@time_signature ("free", 1/1);` for a mid-score transition) and return to metered time with `@time_signature ((3, 4), 2/1);`. Place explicit barlines with `@barline "|";`, `"||"`, `"|."`, `"dashed"`, or `"dotted"` (optionally at an offset, e.g. `@barline ("||", 3/2);`). Use `tie` to connect consecutive identical pitches across attacks or barlines in both notation and playback:
+
+```carmen export
+score "Free Meter and Ties" {
+    timeline {
+        @time_signature "free";
+        @barline ("||", 3/2);
+        @time_signature ((3, 4), 3/2);
+        part "Piano" {
+            @instrument "piano";
+            [1/2 c4 tie, 1/2 c4, 1/2 e4];
+            [1/4 f4, 1/4 g4, 1/4 a4];
+        };
+    };
+};
+```
 
 **3. `key_signature`:**
 Sets the key signature from a quoted tonic and an optional mode. The mode defaults to major.
@@ -2082,4 +2097,31 @@ score "Algorithmic Preview" {
 ## Extended Articulations, Drop-Frame Cues, MPE, Bitwig, OSC, LSP, and MCP
 
 Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, `x_notehead`, `muted`, `staff_up`, `staff_down`, `tie`, and `with_text`), scoped spanners (`pedal()`, `ottava()`, `hairpin()`), phrase helpers (`total_duration()`, `rest_for()`), free meter (`@time_signature "free"`) and explicit barlines (`@barline`), sforzando/accent dynamics (`sfz`, `sffz`, `sfffz`, `fp`, `sfp`, `rfz`), ottava brackets (`@ottava (start, end, "8va"|"8vb"|"15ma"|"15mb")`), smooth tempo ramps (`@tempo_ramp (start, end, target_bpm, label?)`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), Bitwig Studio / DAWproject export (`--export dawproject` / `bitwig`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), audio-to-Carmen drafting (`--import-audio`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints, plus multi-staff and pedal warnings), and an 8-tool MCP server (`--mcp`).
+
+```carmen export
+score "Piano Ergonomics" {
+    @time_signature 4/4;
+    @tempo 84;
+    @tempo_ramp (1/1, 2/1, 108, "accel.");
+    timeline {
+        part "Piano" {
+            @instrument "piano";
+            staff 1 {
+                @clef "treble";
+                let rh_run = [1/4 c5 mf, 1/4 e5, 1/4 g5, 1/4 c6 sfz];
+                rh_run |> ottava("8va") |> hairpin("crescendo") |> pedal();
+                [1/4 d5 fp, 1/4 c5 muted, 1/2 c4 x_notehead staff_down];
+            };
+            staff 2 {
+                @clef "bass";
+                let pad = 1/1 (c3, g3) mp;
+                pad;
+                [1/2 g2, 1/4 c3 staff_up, 1/4 ~];
+            };
+        };
+    };
+};
+```
+
+`total_duration(phrase)` returns a phrase's exact rational length and `rest_for(phrase)` produces a matching rest, making multi-staff alignment straightforward: e.g. `let len = total_duration(rh_run);` alongside `rest_for(rh_run);`.
 
