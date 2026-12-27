@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2](https://github.com/francescofarina/carmen-lang/compare/v0.18.1...v0.18.2) - 2026-12-27
+
+### Fixed
+
+- protect project sources, stabilize MPE channels and speed up previews
+
+### Other
+
+- *(audio)* speed up transcription and additive rendering
+
 ### Changed
 
 - Speed up audio drafting by reusing each key’s Constant-Q window across the recording, with the same onset and overtone rules.
