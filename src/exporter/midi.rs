@@ -481,10 +481,29 @@ impl MidiExporter {
         tempo_track.extend_from_slice(&[0xff, 0x2f, 0]);
         chunk(&mut output, &tempo_track)?;
 
-        let mut channel_busy = [0u64; 15];
-        let mut rr = 0usize;
-        for part in &performance.tracks {
-            let mut mpe_events: Vec<(u64, u8, Vec<u8>)> = Vec::new();
+        // A member channel belongs to the whole MPE zone, even across player tracks.
+        let mut attacks =
+            Vec::with_capacity(performance.tracks.iter().map(|part| part.notes.len()).sum());
+        for (index, part) in performance.tracks.iter().enumerate() {
+            for note in &part.notes {
+                attacks.push((ticks(note.start), index, note));
+            }
+        }
+        attacks.sort_by_key(|&(start, _, _)| start);
+        let mut channels = [0u64; 15];
+        let mut assigned = vec![Vec::new(); performance.tracks.len()];
+        for (start, index, note) in attacks {
+            let end = ticks(note.sounding_end).max(start + 1).min(ticks(note.end));
+            if end <= start {
+                return Err(invalid("Note is too short for MPE MIDI"));
+            }
+            let slot = channels.iter().position(|&release| release <= start)
+                .ok_or_else(|| invalid("MPE requires more than 15 member channels at this point. Reduce overlapping notes."))?;
+            channels[slot] = end;
+            assigned[index].push((start, end, (slot + 1) as u8, note));
+        }
+        for (part, notes) in performance.tracks.iter().zip(assigned) {
+            let mut mpe_events: Vec<(u64, u8, Vec<u8>)> = Vec::with_capacity(notes.len() * 3);
             for (at, prog) in &part.programs {
                 mpe_events.push((ticks(*at), 0, vec![0xc0, *prog]));
             }
@@ -501,17 +520,7 @@ impl MidiExporter {
                     MidiEvent::Program(_) => {}
                 }
             }
-            for note in &part.notes {
-                let start = ticks(note.start);
-                let written_end = ticks(note.end);
-                let note_end = ticks(note.sounding_end).max(start + 1).min(written_end);
-                let slot = (0..15)
-                    .map(|off| (rr + off) % 15)
-                    .find(|&s| channel_busy[s] <= start)
-                    .unwrap_or_else(|| (0..15).min_by_key(|&s| channel_busy[s]).unwrap());
-                rr = (slot + 1) % 15;
-                channel_busy[slot] = note_end;
-                let ch = (slot + 1) as u8;
+            for (start, note_end, ch, note) in notes {
                 let cents = f64::from(note.pitch.cents());
                 let bend = (8192.0 + cents * (8192.0 / 4800.0))
                     .round()

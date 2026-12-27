@@ -93,7 +93,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     ))
                 }
             };
-            let score = read_score(file, &controls)?;
+            let score = read_score(file, &controls, None)?;
             let performance = crate::performance::Performance::from_score(&score)
                 .map_err(|error| error.source)?;
             let sender = crate::osc::OscSender::new(target, prefix)
@@ -175,7 +175,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     "Usage: --eval <entry.carmen> <expression>".into(),
                 ));
             };
-            let source = read_file_source(file)?;
+            let source = read_file_source(file, None)?;
             let trial = crate::editor::experiment_source(&source.source, expression)
                 .map_err(|error| ErrorSource::Cli(error.to_string()))?;
             let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
@@ -190,7 +190,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     "Usage: --audition <entry.carmen> <expression> <preview.wav>".into(),
                 ));
             };
-            let source = read_file_source(file)?;
+            let source = read_file_source(file, Some(destination))?;
             let trial = crate::editor::experiment_source(&source.source, expression)
                 .map_err(|error| ErrorSource::Cli(error.to_string()))?;
             let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
@@ -628,10 +628,22 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
 /// * `filename` - Path to the file to read
 ///
 /// # Returns
-/// * `Ok(String)` - File contents as a string
+/// * `Ok(ProjectSource)` - Expanded source after checking the optional output destination
 /// * `Err(ErrorSource)` - IO error wrapped in CLI error
-fn read_file_source(filename: &str) -> Result<ProjectSource, ErrorSource> {
-    ProjectSource::load(Path::new(filename)).map_err(|error| ErrorSource::Cli(error.to_string()))
+fn read_file_source(filename: &str, output: Option<&str>) -> Result<ProjectSource, ErrorSource> {
+    let project = ProjectSource::load(Path::new(filename))
+        .map_err(|error| ErrorSource::Cli(error.to_string()))?;
+    if let Some(path) = output {
+        if project
+            .contains_file(Path::new(path))
+            .map_err(|err| ErrorSource::Cli(format!("{path}: {err}")))?
+        {
+            return Err(ErrorSource::Cli(format!(
+                "Refusing to overwrite project source '{path}'. Choose another output file."
+            )));
+        }
+    }
+    Ok(project)
 }
 
 fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource {
@@ -649,8 +661,12 @@ fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource 
 ///
 /// # Arguments
 /// * `filename` - Path to the Carmen script file to execute
-fn evaluate_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Value, ErrorSource> {
-    let source = read_file_source(filename)?;
+fn evaluate_file(
+    filename: &str,
+    controls: &BTreeMap<String, i32>,
+    output: Option<&str>,
+) -> Result<Value, ErrorSource> {
+    let source = read_file_source(filename, output)?;
     let value = if controls.is_empty() {
         run(&source.source)
     } else {
@@ -664,7 +680,7 @@ fn evaluate_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Val
 }
 
 fn run_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<(), ErrorSource> {
-    let value = evaluate_file(filename, controls)?;
+    let value = evaluate_file(filename, controls, None)?;
     if !matches!(value, Value::Nil) {
         println!("{value}");
     }
@@ -676,7 +692,7 @@ fn run_file(filename: &str, controls: &BTreeMap<String, i32>) -> Result<(), Erro
 /// # Arguments
 /// * `filename` - Path to the Carmen file to parse
 fn parse_file(filename: &str) -> Result<(), ErrorSource> {
-    let source = read_file_source(filename)?;
+    let source = read_file_source(filename, None)?;
 
     match parse(&source.source) {
         Ok(program) => {
@@ -692,7 +708,7 @@ fn parse_file(filename: &str) -> Result<(), ErrorSource> {
 /// # Arguments
 /// * `filename` - Path to the Carmen file to tokenize
 fn tokenize_file(filename: &str) -> Result<(), ErrorSource> {
-    let source = read_file_source(filename)?;
+    let source = read_file_source(filename, None)?;
 
     match tokenize(&source.source) {
         Ok(tokens) => {
@@ -711,7 +727,7 @@ fn tokenize_file(filename: &str) -> Result<(), ErrorSource> {
 /// * `filename` - Path to the Carmen file to inspect
 /// * `output_file` - Optional path to write inspection output (uses stdout if None)
 fn inspect_file(filename: &str, output_file: Option<&str>) -> Result<(), ErrorSource> {
-    let source = read_file_source(filename)?;
+    let source = read_file_source(filename, output_file)?;
 
     let program = parse(&source.source).map_err(|error| report_file_error(&source, error))?;
 
@@ -826,11 +842,11 @@ fn export_file(
         && io::stdout().is_terminal()
     {
         return Err(ErrorSource::Cli(format!(
-            "Refusing to write binary {format_name} data to a terminal; pass an output file path (e.g. -o <file> or --export {format_name} {input_file} <output>)"
+            "Refusing to write binary {format_name} data to a terminal; pass an output file path (e.g. --export {format_name} {input_file} <output>)"
         )));
     }
 
-    let score = read_score(input_file, controls)?;
+    let score = read_score(input_file, controls, output_file)?;
     let Some(format) = format else {
         if part.is_some() {
             return Err(ErrorSource::Cli(
@@ -919,8 +935,12 @@ fn export_file(
     Ok(())
 }
 
-fn read_score(filename: &str, controls: &BTreeMap<String, i32>) -> Result<Score, ErrorSource> {
-    match evaluate_file(filename, controls)? {
+fn read_score(
+    filename: &str,
+    controls: &BTreeMap<String, i32>,
+    output: Option<&str>,
+) -> Result<Score, ErrorSource> {
+    match evaluate_file(filename, controls, output)? {
         Value::Score(score) => Ok(score),
         other_value => Err(ErrorSource::Cli(format!(
             "Input does not produce a score, got: {}",
@@ -951,8 +971,8 @@ fn write_output(bytes: &[u8], output: Option<&str>) -> Result<(), ErrorSource> {
 
 fn compare_bars(before: &str, after: &str, movement: Option<&str>) -> Result<(), ErrorSource> {
     let controls = BTreeMap::new();
-    let before = read_score(before, &controls)?;
-    let after = read_score(after, &controls)?;
+    let before = read_score(before, &controls, None)?;
+    let after = read_score(after, &controls, None)?;
     let changes = (|| {
         if let Some(name) = movement {
             compare_movement_bars(&before, &after, name)
@@ -974,7 +994,7 @@ fn compare_bars(before: &str, after: &str, movement: Option<&str>) -> Result<(),
 
 fn compare_cues(before: &str, after: &str) -> Result<(), ErrorSource> {
     fn read_points(filename: &str) -> Result<Vec<crate::cue_sheet::CuePoint>, ErrorSource> {
-        let score = read_score(filename, &BTreeMap::new())?;
+        let score = read_score(filename, &BTreeMap::new(), None)?;
         let (performance, movements) =
             Performance::from_score_with_movements(&score).map_err(|error| error.source)?;
         cue_points(&performance, &movements, None).map_err(|error| error.source)
@@ -1008,7 +1028,7 @@ fn export_clip(
             "Refusing to write binary MIDI data to a terminal; pass an output file path".into(),
         ));
     }
-    let score = read_score(file, controls)?;
+    let score = read_score(file, controls, output)?;
     let bytes = if let Some(player) = player {
         MidiExporter::clip_player(&score, start, end, player)
     } else {

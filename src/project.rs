@@ -157,6 +157,31 @@ impl ProjectSource {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn contains_file(&self, path: &Path) -> io::Result<bool> {
+        let target = match path.canonicalize() {
+            Ok(target) => target,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        #[cfg(unix)]
+        let metadata = target.metadata()?;
+        for file in &self.files {
+            if file.path.canonicalize()? == target {
+                return Ok(true);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let source = file.path.metadata()?;
+                if source.dev() == metadata.dev() && source.ino() == metadata.ino() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub fn diagnose(&self, mut error: CarmenError) -> ProjectDiagnostic<'_> {
         let expanded_line = error.span.start.line;
         let (file, line) = self

@@ -133,6 +133,8 @@ and mix. **Analysis → Changed Bars** locates the written changes.
 
 Use **Takes → Name and Save Comparison** to write a `.carmencomparison` file with both evaluated sources and the working draft. Open it in Studio to recover the pair. **Run Score** updates **Draft**. Use **Takes** to edit a checkpoint as a draft or explicitly replace a checkpoint with the evaluated draft. Matching parts and order let both takes share the comparison range, mix and analysis part. Named sections can remain selected across different part layouts.
 
+Save comparisons that use project files beside the entry or in a folder that contains it. A self-contained comparison can go in another folder. Studio omits the original path in that case.
+
 ## Project files and recovery
 
 Save a source entry before adding `include "Sources/theme.carmen";` on its own line. Studio reloads shared source on each Run, and a comparison embeds the exact source used by each evaluated take. Move the folder with relative paths intact to continue drafting there. An approved comparison can still be played and exported with its included files missing.
@@ -143,7 +145,9 @@ If one file fails during a project save, Studio restores earlier writes from tha
 
 In the multi-file *Return* example, `Return.carmen` includes `Material/Sections.carmen`, which includes `Phrases.carmen` from its own folder. Edit a phrase and run the score to update every part that uses it. The first **Save**, or **File → Copy Return Project…**, creates a writable project folder with your edits.
 
-Studio saves a local copy of the current draft as you edit and recovers it when reopened after an interruption. The saved file remains separate. If it changed externally, save the recovered draft to a new file. **File → Show Saved Versions** opens the previous versions kept when Studio saves over an existing file.
+Studio keeps instrument assignments, MIDI channels and mappings, mixer settings and scenes in a separate file next to the score. Save after changing them. Keep the file ending in `.carmen-studio.json` with the score when moving it. If Studio cannot read the settings or they changed on disk, use a new filename to keep both setups.
+
+Studio saves a local draft for each window as you edit. It restores those windows after an interruption. The saved file remains separate. If it changed externally, save the recovered draft to a new file. **File → Show Saved Versions** opens the previous versions for the active window.
 
 ## Analysis and note source
 

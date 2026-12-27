@@ -31,11 +31,11 @@ pub fn render_source(source: &str) -> Result<SourceRender, String> {
     let Some(score) = audition_score(&value) else {
         return Ok(SourceRender::Value(value.to_string()));
     };
-    let preview = render(&value)?;
     let (performance, _) =
         Performance::from_score_with_movements(&score).map_err(|error| error.to_string())?;
     let clock = Clock::new(&performance);
     let total_seconds = clock.seconds(performance.length.to_f64());
+    let preview = render_window(&performance, &clock, 0.0, total_seconds)?;
     let shown_seconds = total_seconds.min(PREVIEW_SECONDS);
     let mut notes = Vec::new();
     for (track_index, track) in performance.tracks.iter().enumerate() {
@@ -96,6 +96,18 @@ pub(crate) fn render_bars(
         crate::common::fraction::Fraction::new(0, 1)..performance.length
     };
 
+    let clock = Clock::new(&performance);
+    let origin = clock.seconds(window.start.to_f64());
+    let duration = clock.seconds(window.end.to_f64()) - origin;
+    render_window(&performance, &clock, origin, duration)
+}
+
+fn render_window(
+    performance: &Performance,
+    clock: &Clock,
+    origin: f64,
+    duration: f64,
+) -> Result<Preview, String> {
     if performance
         .tracks
         .iter()
@@ -104,9 +116,6 @@ pub(crate) fn render_bars(
         return Err("The expression has no sounding notes".into());
     }
 
-    let clock = Clock::new(&performance);
-    let origin = clock.seconds(window.start.to_f64());
-    let duration = clock.seconds(window.end.to_f64()) - origin;
     let truncated = duration > PREVIEW_SECONDS;
     let sample_count = (duration.min(PREVIEW_SECONDS) * f64::from(RATE)).ceil() as usize;
     let mut samples = vec![0.0_f64; sample_count];
@@ -137,20 +146,32 @@ pub(crate) fn render_bars(
             let vel = f64::from(note.velocity) / 127.0;
             // Squared velocity curve (GM2/SF2 standard) matching audio::AudioRender.
             let level = 0.25 * vel * vel;
+            // Advance a unit phasor per sample. The preview bounds drift to 12 seconds.
+            let (sin_step, cos_step) = step.sin_cos();
+            let (mut sin, mut cos) = (0.0, 1.0);
+            let partial = |n: f64, weight| {
+                if step * n < std::f64::consts::PI {
+                    weight
+                } else {
+                    0.0
+                }
+            };
+            let h2 = partial(2.0, 0.35);
+            let h3 = partial(3.0, 0.18);
+            let h4 = partial(4.0, 0.08);
+            let gain = level / (1.0 + h2 + h3 + h4);
             for (offset, sample) in samples[start..end].iter_mut().enumerate() {
                 let age = offset as f64;
                 let remaining = (end - start - offset - 1) as f64;
                 let envelope = (age / 110.0).min(remaining / 500.0).min(1.0);
-                let mut wave = (age * step).sin();
-                let mut norm = 1.0;
-                for (harmonic, weight) in [(2.0, 0.35), (3.0, 0.18), (4.0, 0.08)] {
-                    let h_step = step * harmonic;
-                    if h_step < std::f64::consts::PI {
-                        wave += (age * h_step).sin() * weight;
-                        norm += weight;
-                    }
-                }
-                *sample += (wave / norm) * level * envelope;
+                let sin2 = 2.0 * cos * sin;
+                let sin3 = 2.0 * cos * sin2 - sin;
+                let sin4 = 2.0 * cos * sin3 - sin2;
+                *sample += (sin + h2 * sin2 + h3 * sin3 + h4 * sin4) * gain * envelope;
+                (sin, cos) = (
+                    sin * cos_step + cos * sin_step,
+                    cos * cos_step - sin * sin_step,
+                );
             }
         }
     }
@@ -196,6 +217,45 @@ mod tests {
         }
         let value = render_source("1 + 2;").expect("scalar value");
         assert!(matches!(value, SourceRender::Value(text) if text == "3"));
+    }
+
+    #[test]
+    fn preview_matches_direct_synthesis_through_the_last_sample() {
+        for pitch in ["a4", "c8"] {
+            let source =
+                format!("score {{ @tempo 20; timeline {{ part {{ 1/1 {pitch}; }}; }}; }};");
+            let score = super::audition_score(&crate::run(&source).unwrap()).unwrap();
+            let performance = super::Performance::from_score(&score).unwrap();
+            let note = &performance.tracks[0].notes[0];
+            let step =
+                std::f64::consts::TAU * 440.0 * 2.0_f64.powf((f64::from(note.midi) - 69.0) / 12.0)
+                    / f64::from(super::RATE);
+            let gain = 0.25 * (f64::from(note.velocity) / 127.0).powi(2);
+            let SourceRender::Audio { wav, .. } = render_source(&source).unwrap() else {
+                panic!()
+            };
+            let reader = hound::WavReader::new(&wav[..]).unwrap();
+            let count = reader.duration() as usize;
+            assert_eq!(count, 12 * super::RATE as usize);
+            for (i, sample) in reader.into_samples::<i16>().enumerate() {
+                let mut wave = 0.0;
+                let mut norm = 0.0;
+                for (n, weight) in [(1.0, 1.0), (2.0, 0.35), (3.0, 0.18), (4.0, 0.08)] {
+                    if step * n < std::f64::consts::PI {
+                        wave += (i as f64 * (step * n)).sin() * weight;
+                        norm += weight;
+                    }
+                }
+                let envelope = (i as f64 / 110.0)
+                    .min((count - i - 1) as f64 / 500.0)
+                    .min(1.0);
+                let expected = (wave / norm * gain * envelope * f64::from(i16::MAX)) as i16;
+                assert!(
+                    expected.abs_diff(sample.unwrap()) <= 1,
+                    "{pitch} at sample {i}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -704,3 +704,63 @@ fn free_meter_and_explicit_barlines_export_to_lilypond_and_musicxml() {
     assert!(xml_str.contains("<bar-style>light-light</bar-style>"));
     assert!(xml_str.contains("<beats>3</beats>"));
 }
+
+#[test]
+fn mpe_member_channels_are_exclusive_across_tracks() {
+    use midly::{MidiMessage, TrackEventKind};
+    let check = |source: &str| {
+        let Value::Score(score) = run(source).unwrap() else {
+            panic!()
+        };
+        let bytes = MidiExporter::export_mpe(&score).unwrap();
+        let file = midly::Smf::parse(&bytes).unwrap();
+        let mut events = Vec::new();
+        for track in &file.tracks {
+            let mut tick = 0u64;
+            for event in track {
+                tick += u64::from(event.delta.as_int());
+                if let TrackEventKind::Midi { channel, message } = event.kind {
+                    let order = match message {
+                        MidiMessage::NoteOff { .. } => 0,
+                        MidiMessage::PitchBend { .. } => 1,
+                        MidiMessage::NoteOn { .. } => 2,
+                        _ => continue,
+                    };
+                    events.push((tick, order, channel.as_int()));
+                }
+            }
+        }
+        events.sort();
+        let mut active = [false; 16];
+        for (tick, order, ch) in events {
+            assert!((1..=15).contains(&ch));
+            let busy = &mut active[ch as usize];
+            assert_eq!(*busy, order == 0, "MPE channel {ch} at {tick}");
+            *busy = order == 2;
+        }
+        assert!(!active.contains(&true));
+    };
+    let fast = format!("part \"Fast\" {{ {} }};", "1/4 c4;".repeat(16));
+    let held = "part \"Held\" { 1/1 tune(d4, 25); };";
+    for parts in [format!("{fast}{held}"), format!("{held}{fast}")] {
+        check(&format!("score {{ timeline {{ {parts} }}; }};"));
+    }
+    let trio =
+        carmen_lang::project::ProjectSource::load(Path::new("examples/spectral-trio/Trio.carmen"))
+            .unwrap();
+    check(&trio.source);
+    let chord = "(c3,d3,e3,f3,g3,a3,b3,c4,d4,e4,f4,g4,a4,b4,c5)";
+    check(&format!(
+        "score {{ timeline {{ part {{ 1/4 {chord}; 1/4 {chord}; }}; }}; }};"
+    ));
+    let Value::Score(full) = run(&format!(
+        "score {{ timeline {{ part {{ 1/4 {chord}; }}; part {{ 1/4 d5; }}; }}; }};"
+    ))
+    .unwrap() else {
+        panic!()
+    };
+    assert!(MidiExporter::export_mpe(&full)
+        .unwrap_err()
+        .to_string()
+        .contains("15 member channels"));
+}

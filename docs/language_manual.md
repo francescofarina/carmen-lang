@@ -1628,7 +1628,12 @@ when Carmen prepares the audio.
 
 Carmen can export your compositions to various formats. The `--export` flag is used for this purpose.
 
-The general syntax is:
+Use a separate output path for exports, clips, inspection and audition.
+Carmen checks the destination against the entry and included files before writing.
+Existing unrelated outputs can still be replaced.
+
+MPE reserves a member channel for each sounding note across all parts.
+If more than 15 notes overlap, reduce the overlap or export separate groups of parts.
 
 ```bash
 carmen --export <format> <input_file> [output_file]

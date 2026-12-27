@@ -382,3 +382,53 @@ fn rendered_corpus_preserves_notes_and_context() {
     assert_eq!(answer.meters, [(zero, 4, 4), (whole, 3, 4)]);
     assert!(answer.tempos.contains(&(whole, 666_666)));
 }
+
+#[test]
+fn cli_never_replaces_project_sources_with_output() {
+    let dir = RenderDirectory::new();
+    let entry = dir.0.join("score.carmen");
+    let include = dir.0.join("theme.carmen");
+    let score = "include \"theme.carmen\";\nscore { timeline { part { theme; }; }; };";
+    let theme = "let theme = 1/4 c4;";
+    fs::write(&entry, score).unwrap();
+    fs::write(&include, theme).unwrap();
+    let check = |args: &[&str], output: &Path| {
+        let result = Command::new(env!("CARGO_BIN_EXE_carmen"))
+            .current_dir(&dir.0)
+            .args(args)
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("overwrite project source"),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&entry).unwrap(), score);
+        assert_eq!(fs::read_to_string(&include).unwrap(), theme);
+    };
+    check(&["--export", "midi", "score.carmen"], &entry);
+    check(&["--export", "rhythm-analysis", "score.carmen"], &include);
+    check(&["--inspect", "score.carmen"], &entry);
+    check(&["--midi-clip", "0", "1/4", "score.carmen"], &include);
+    check(&["--audition", "score.carmen", "theme"], &entry);
+    #[cfg(unix)]
+    {
+        let link = dir.0.join("alias.mid");
+        std::os::unix::fs::symlink(&include, &link).unwrap();
+        check(&["--export", "midi", "score.carmen"], &link);
+        let hard = dir.0.join("alias.txt");
+        fs::hard_link(&entry, &hard).unwrap();
+        check(&["--inspect", "score.carmen"], &hard);
+    }
+    let previous = dir.0.join("previous.mid");
+    fs::write(&previous, b"old").unwrap();
+    let replacement = Command::new(env!("CARGO_BIN_EXE_carmen"))
+        .current_dir(&dir.0)
+        .args(["--export", "midi", "score.carmen"])
+        .arg(&previous)
+        .output()
+        .unwrap();
+    assert!(replacement.status.success(), "{replacement:?}");
+    assert!(fs::read(previous).unwrap().starts_with(b"MThd"));
+}

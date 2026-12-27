@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Refuse CLI output paths that point to the score or its dependencies.
+- Keep MPE bends stable across parts and report when more than 15 notes overlap.
+- Reduce preview work by sharing performance timing and advancing each oscillator once per sample.
+
 ## [0.18.1](https://github.com/francescofarina/carmen-lang/compare/v0.18.0...v0.18.1) - 2026-12-26
 
 ### Added
