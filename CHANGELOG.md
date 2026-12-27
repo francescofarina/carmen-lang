@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1](https://github.com/francescofarina/carmen-lang/compare/v0.18.0...v0.18.1) - 2026-12-26
+
+### Added
+
+- export SVG attack maps and expand ensemble and repertoire studies
+
 ### Added
 
 - Add `--export attack-map` to draw an SVG of individual and simultaneous voice entrances.
