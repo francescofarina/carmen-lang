@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Speed up audio drafting by reusing each key’s Constant-Q window across the recording, with the same onset and overtone rules.
+- Render additive timbres faster in WAV exports and custom Studio instruments, keeping dry playback independent of buffer size and seek order.
+
 ### Fixed
 
 - Refuse CLI output paths that point to the score or its dependencies.

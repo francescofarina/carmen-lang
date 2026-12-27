@@ -1,3 +1,4 @@
+mod audio_perf;
 mod importer_fixes;
 mod interpreter_test;
 mod language_and_phrases;

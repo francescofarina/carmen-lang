@@ -293,8 +293,9 @@ the player uses its `@player` ID when one is declared. An assignment targets
 one player, sets its opening program, and selects its built-in sound. Later
 timed program changes and the part's written material remain in place.
 
-Studio’s built-in audition and CLI WAV export use synthesized timbres for
-General MIDI programs. A program change affects notes starting at or after that
+Studio normally plays General MIDI programs through its bundled SoundFont.
+CLI WAV export uses synthesized timbres unless you assign a SoundFont.
+A program change affects notes starting at or after that
 offset. With no program yet in effect, playback looks for a common name such
 as Piano, Cello, Clarinet or Flute in `@instrument`, or in the part name when
 `@instrument` is absent. These name matches are for audio only. Write
@@ -1594,7 +1595,7 @@ carmen --import-audio take.wav > draft.carmen
 carmen --import-audio --grid 16 --tempo 100 take.mp3 > draft.carmen
 ```
 
-Draft an editable grand-staff piano score from a polyphonic audio recording using an 88-key Constant-Q onset detector. WAV files work on all desktop platforms; on macOS, MP3, M4A, AAC, AIFF, and FLAC are decoded via `afconvert`. In Studio, choose **File → Import Audio…**. Always review the draft for pitches, pedaling, and voicing.
+Draft an editable grand-staff piano score from a polyphonic audio recording. The 88-key Constant-Q detector analyzes the recording on the CPU at roughly 35 ms intervals before quantizing the notes to your grid. WAV files work on all desktop platforms; on macOS, MP3, M4A, AAC, AIFF, and FLAC are decoded via `afconvert`. In Studio, choose **File → Import Audio…**. Always review the draft for pitches, pedaling, and voicing.
 
 ### Auditioning with SoundFonts
 
@@ -1716,7 +1717,7 @@ score "Changing colour" {
 };
 ```
 
-Render the dry and filtered takes of [Harmonic Envelope](../tests/fixtures/workspace/harmonic-envelope.carmen) from the same score. Studio playback, Studio WAV delivery, and CLI WAV export use the same renderer. MIDI playback uses the receiving instrument.
+Render the dry and filtered takes of [Harmonic Envelope](../tests/fixtures/workspace/harmonic-envelope.carmen) from the same score. `@harmonics` or `@synth` selects the same additive renderer in Studio and CLI WAV export, bypassing Studio’s default SoundFont. An explicit `@soundfont` assignment takes precedence. MIDI playback uses the receiving instrument.
 
 ```sh
 carmen --export wav tests/fixtures/workspace/harmonic-envelope.carmen Dry.wav

@@ -10,7 +10,7 @@ pub struct AudioImport {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct DetectedNote {
     midi: u8,
     start_sec: f64,
@@ -351,16 +351,16 @@ pub fn import_audio_samples(
     // Downsample to ~11-16 kHz (still well above C8 = 4186 Hz) so 88-key CQT stays fast.
     let factor = (sample_rate / 11_025).max(1) as usize;
     let sr = sample_rate as f64 / factor as f64;
-    let mono: Vec<f32> = if factor == 1 {
-        samples.to_vec()
+    let notes = if factor == 1 {
+        detect_notes(samples, sr)
     } else {
-        samples
+        let mono: Vec<f32> = samples
             .chunks(factor)
             .map(|chunk| chunk.iter().sum::<f32>() / chunk.len() as f32)
-            .collect()
+            .collect();
+        detect_notes(&mono, sr)
     };
 
-    let notes = detect_notes(&mono, sr);
     let mut warnings = vec![
         "Draft transcription from audio onset detection; review pitches, pedal, and voicing."
             .into(),
@@ -402,12 +402,7 @@ fn push_event_steps(out: &mut String, steps: u64, grid: u16, body: &str) {
     }
 }
 
-fn detect_notes(samples: &[f32], sr: f64) -> Vec<DetectedNote> {
-    let hop = (HOP_SEC * sr).round().max(1.0) as usize;
-    if samples.len() < hop {
-        return Vec::new();
-    }
-
+fn constant_q(samples: &[f32], sr: f64, hop: usize) -> (Vec<[f64; NUM_KEYS]>, usize) {
     let freqs: [f64; NUM_KEYS] = std::array::from_fn(|k| {
         let midi = MIDI_MIN as f64 + k as f64;
         440.0 * 2.0f64.powf((midi - 69.0) / 12.0)
@@ -416,60 +411,74 @@ fn detect_notes(samples: &[f32], sr: f64) -> Vec<DetectedNote> {
         let raw = (CQT_Q * sr / freqs[k]).round();
         raw.clamp(MIN_WIN_SEC * sr, MAX_WIN_SEC * sr) as usize
     });
-    let hann: Vec<Vec<f64>> = wins
-        .iter()
-        .map(|&n| {
-            (0..n)
-                .map(|i| 0.5 * (1.0 - (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()))
-                .collect()
-        })
-        .collect();
-
     let max_win = *wins.iter().max().unwrap_or(&hop);
     let center_offset = (max_win / 2).min(samples.len() / 2);
     let num_frames = samples.len().saturating_sub(center_offset) / hop + 1;
-    let mut db_frames: Vec<[f64; NUM_KEYS]> = Vec::with_capacity(num_frames);
-    let mut global_peak = -120.0f64;
+    let mut db_frames = vec![[-120.0; NUM_KEYS]; num_frames];
 
-    for frame_idx in 0..num_frames {
-        let mid = frame_idx * hop + center_offset;
-        let mut frame = [-120.0f64; NUM_KEYS];
-        for k in 0..NUM_KEYS {
-            let win = wins[k];
-            let Some(start) = mid.checked_sub(win / 2) else {
-                continue;
-            };
-            if start + win > samples.len() {
-                continue;
+    // Reuse one key's oscillator across all hops. Keep the Hann factor separate
+    // so both products and sums round in the same order as the direct detector.
+    let mut taps = Vec::with_capacity(max_win);
+    for (k, win) in wins.into_iter().enumerate() {
+        if win == 0 || win > samples.len() {
+            continue;
+        }
+        let omega = std::f64::consts::TAU * freqs[k] / sr;
+        let (cos_w, sin_w) = (omega.cos(), omega.sin());
+        let (mut c, mut s) = (1.0, 0.0);
+        let mut weight_sum = 0.0f64;
+        taps.clear();
+        for i in 0..win {
+            let hw = 0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / win as f64).cos());
+            taps.push((hw, c, s));
+            (c, s) = (c * cos_w - s * sin_w, s * cos_w + c * sin_w);
+            weight_sum += hw;
+        }
+
+        let start = center_offset - win / 2;
+        let mut windows = samples[start..].windows(win).step_by(hop);
+        // Independent windows let the CPU overlap the serial sums. Only store
+        // valid lanes from the final, possibly partial, batch.
+        const LANES: usize = 4;
+        for batch in db_frames[..windows.len()].chunks_mut(LANES) {
+            let slices: [_; LANES] =
+                std::array::from_fn(|_| windows.next().unwrap_or(&samples[..win]));
+            let mut re = [0.0f64; LANES];
+            let mut im = [0.0f64; LANES];
+            for (i, &(hw, c, s)) in taps.iter().enumerate() {
+                for lane in 0..LANES {
+                    let wx = f64::from(slices[lane][i]) * hw;
+                    re[lane] += wx * c;
+                    im[lane] -= wx * s;
+                }
             }
-            let omega = 2.0 * std::f64::consts::PI * freqs[k] / sr;
-            let cos_w = omega.cos();
-            let sin_w = omega.sin();
-            let (mut re, mut im) = (0.0f64, 0.0f64);
-            let (mut c, mut s) = (1.0f64, 0.0f64);
-            let w = &hann[k];
-            let slice = &samples[start..start + win];
-            let mut weight_sum = 0.0f64;
-            for (&x, &hw) in slice.iter().zip(w.iter()) {
-                let wx = x as f64 * hw;
-                re += wx * c;
-                im -= wx * s;
-                let next_c = c * cos_w - s * sin_w;
-                let next_s = s * cos_w + c * sin_w;
-                c = next_c;
-                s = next_s;
-                weight_sum += hw;
-            }
-            let mag = (re.hypot(im) * 2.0 / weight_sum.max(1.0)).max(1e-6);
-            let db = 20.0 * mag.log10();
-            frame[k] = db;
-            if db > global_peak {
-                global_peak = db;
+            for (lane, frame) in batch.iter_mut().enumerate() {
+                let mag = (re[lane].hypot(im[lane]) * 2.0 / weight_sum.max(1.0)).max(1e-6);
+                frame[k] = 20.0 * mag.log10();
             }
         }
-        db_frames.push(frame);
     }
+    (db_frames, center_offset)
+}
 
+fn detect_notes(samples: &[f32], sr: f64) -> Vec<DetectedNote> {
+    let hop = (HOP_SEC * sr).round().max(1.0) as usize;
+    if samples.len() < hop {
+        return Vec::new();
+    }
+    let (db_frames, center_offset) = constant_q(samples, sr, hop);
+    let end_sec = samples.len() as f64 / sr;
+    notes_from_frames(&db_frames, sr, hop, center_offset, end_sec)
+}
+
+fn notes_from_frames(
+    db_frames: &[[f64; NUM_KEYS]],
+    sr: f64,
+    hop: usize,
+    center_offset: usize,
+    end_sec: f64,
+) -> Vec<DetectedNote> {
+    let global_peak = db_frames.iter().flatten().copied().fold(-120.0, f64::max);
     if global_peak < -80.0 {
         return Vec::new();
     }
@@ -566,7 +575,6 @@ fn detect_notes(samples: &[f32], sr: f64) -> Vec<DetectedNote> {
         }
     }
 
-    let end_sec = samples.len() as f64 / sr;
     for (k, slot) in active.into_iter().enumerate() {
         if let Some((start_f, _)) = slot {
             let start_sec = frame_time(start_f);
@@ -683,9 +691,60 @@ score \"{escaped}\" {{\n\
     )
 }
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../tests/perf/metal_cqt.rs"]
+mod metal_cqt;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batched_cqt_matches_direct_projection_for_every_key_and_window() {
+        // Include zero-length windows, clips shorter than bass windows, a
+        // fractional downsample rate, incomplete batches, and the final hop.
+        for (sr, len) in [(1.0, 3), (11025.0, 441), (12000.25, 1381), (11025.0, 8032)] {
+            let hop = (HOP_SEC * sr).round().max(1.0) as usize;
+            let samples: Vec<f32> = (0..len)
+                .map(|i| ((i * 7919 % 101) as f32 - 50.0) / 64.0)
+                .collect();
+            let (frames, center) = constant_q(&samples, sr, hop);
+            assert_eq!(center, (len / 2).min((MAX_WIN_SEC * sr) as usize / 2));
+            assert_eq!(frames.len(), (len - center) / hop + 1);
+            for (f, frame) in frames.iter().enumerate() {
+                for (k, &db) in frame.iter().enumerate() {
+                    let midi = f64::from(MIDI_MIN) + k as f64;
+                    let hz = 440.0 * 2.0f64.powf((midi - 69.0) / 12.0);
+                    let win = (CQT_Q * sr / hz)
+                        .round()
+                        .clamp(MIN_WIN_SEC * sr, MAX_WIN_SEC * sr)
+                        as usize;
+                    let slice = (f * hop + center)
+                        .checked_sub(win / 2)
+                        .and_then(|start| samples.get(start..start + win))
+                        .unwrap_or_default();
+                    if slice.is_empty() {
+                        assert_eq!(db, -120.0);
+                        continue;
+                    }
+                    let step = std::f64::consts::TAU * hz / sr;
+                    let (dc, ds) = (step.cos(), step.sin());
+                    let (mut c, mut s) = (1.0, 0.0);
+                    let (mut re, mut im, mut sum) = (0.0f64, 0.0f64, 0.0f64);
+                    for (i, &x) in slice.iter().enumerate() {
+                        let hw =
+                            0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / win as f64).cos());
+                        re += f64::from(x) * hw * c;
+                        im -= f64::from(x) * hw * s;
+                        (c, s) = (c * dc - s * ds, s * dc + c * ds);
+                        sum += hw;
+                    }
+                    let magnitude = (re.hypot(im) * 2.0 / sum.max(1.0)).max(1e-6);
+                    assert_eq!(db, 20.0 * magnitude.log10(), "sr={sr}, f={f}, k={k}");
+                }
+            }
+        }
+    }
 
     fn encode_aiff_16(samples: &[i16], sample_rate_hz: u32) -> Vec<u8> {
         let num_frames = samples.len() as u32;

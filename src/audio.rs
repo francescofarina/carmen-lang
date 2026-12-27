@@ -123,7 +123,28 @@ struct Tone {
 }
 
 impl Tone {
+    fn wave_at(&self, age: f64) -> f64 {
+        let fraction = age / (self.end - self.start) as f64;
+        let phase = self.step * age;
+        if let &[(from, target)] = self.partials.as_slice() {
+            return (from + (target - from) * fraction) * phase.sin();
+        }
+        // Recur over harmonics, not frames: sin((n+1)x) = 2 cos(x) sin(nx) -
+        // sin((n-1)x). Absolute note age keeps every seek and chunk identical.
+        let (mut current, cos) = phase.sin_cos();
+        let mut previous = 0.0;
+        let mut wave = 0.0;
+        for &(from, target) in &self.partials {
+            wave += (from + (target - from) * fraction) * current;
+            (previous, current) = (current, 2.0 * cos * current - previous);
+        }
+        wave
+    }
+
     fn gain_at(&self, frame: i64) -> f64 {
+        if self.expression.is_empty() {
+            return 1.0;
+        }
         let next = self.expression.partition_point(|(at, _)| *at <= frame);
         let ratio = match (
             next.checked_sub(1).and_then(|i| self.expression.get(i)),
@@ -867,23 +888,13 @@ impl AudioRender {
             for frame in first.max(tone.start)..last.min(tone.end) {
                 let age = (frame - tone.start) as f64;
                 let tail = (tone.end - frame - 1) as f64;
-                let fraction = age / (tone.end - tone.start) as f64;
-                let phase = tone.step * age;
                 let envelope = tone
                     .envelope
                     .gain(age, tail)
                     .min((frame + 1) as f64 / 160.0)
                     .min((self.frames as i64 - frame - 1) as f64 / 160.0);
-                let wave: f64 = tone
-                    .partials
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (from, target))| *from != 0.0 || *target != 0.0)
-                    .map(|(index, (from, target))| {
-                        (from + (target - from) * fraction) * ((index + 1) as f64 * phase).sin()
-                    })
-                    .sum();
-                let sample = (tone.level * tone.gain_at(frame) * envelope * wave) as f32;
+                let sample =
+                    (tone.level * tone.gain_at(frame) * envelope * tone.wave_at(age)) as f32;
                 let index = (frame - first) as usize;
                 left[index] += sample * l_gain;
                 right[index] += sample * r_gain;
@@ -1169,6 +1180,72 @@ mod tests {
     use super::*;
     use crate::common::fraction::Fraction;
     use crate::core::{ContextChange, Duration, MetadataKey, MusicalEvent, Pitch, Timeline};
+
+    #[test]
+    fn harmonic_recurrence_tracks_direct_sines_even_late_in_a_sustained_note() {
+        let mut part = Part::default();
+        part.add_context_change(ContextChange {
+            key: MetadataKey::Harmonics,
+            value: MetadataValue::Harmonics(vec![1.0; 16]),
+            time_offset: Fraction::new(0, 1),
+        });
+        let rate = f64::from(SAMPLE_RATE);
+        let end = 30 * 60 * i64::from(SAMPLE_RATE);
+        for hz in [27.5, 440.0, 1301.25, 4186.01] {
+            let (envelope, partials) = instrument(&part, None, hz, true);
+            let tone = Tone {
+                start: 0,
+                end,
+                step: std::f64::consts::TAU * hz / rate,
+                level: 1.0,
+                left: true,
+                pan: None,
+                expression: Vec::new(),
+                envelope,
+                partials,
+            };
+            for frame in (0..2048).chain(end - 2048..end) {
+                let age = frame as f64;
+                let phase = tone.step * age;
+                let direct: f64 = (1..=16)
+                    .map(f64::from)
+                    .filter(|n| n * hz < rate / 2.0)
+                    .map(|n| (n * phase).sin() / 16.0)
+                    .sum();
+                let tolerance = if frame < 2048 { 1e-11 } else { 3e-8 };
+                assert!(
+                    (tone.wave_at(age) - direct).abs() < tolerance,
+                    "{hz} Hz at {frame}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dry_morph_and_expression_match_across_seeks_and_uneven_chunks() {
+        let source = r#"score { @tempo 120; timeline { part {
+            @harmonics [0, 1, 0, 0.2];
+            @synth (8, 120, 0.65, 40, [1, 0, 0.3], 3200);
+            1/1 (a3, c5, c8) fp;
+        }; }; };"#;
+        let crate::Value::Score(score) = crate::run(source).unwrap() else {
+            panic!("expected a score");
+        };
+        let perf = Performance::from_score(&score).unwrap();
+        let render = AudioRender::new(&score, &perf, 0.125..1.0, |_| true).unwrap();
+        assert!(render.tones[0].start < 0 && !render.tones[0].expression.is_empty());
+        let mut left = vec![0.0; render.frame_count()];
+        let mut right = vec![0.0; render.frame_count()];
+        render.fill(0, &mut left, &mut right);
+        assert!(left.iter().any(|&x| x.abs() > 0.01));
+        for pos in (0..render.frame_count()).step_by(257).rev() {
+            let (mut l, mut r) = ([0.0; 257], [0.0; 257]);
+            let n = render.fill(pos, &mut l, &mut r);
+            assert_eq!(n, 257.min(render.frame_count() - pos));
+            assert_eq!(l[..n], left[pos..pos + n]);
+            assert_eq!(r[..n], right[pos..pos + n]);
+        }
+    }
 
     #[test]
     fn stereo_reverb_creates_stereo_tail_and_resets() {

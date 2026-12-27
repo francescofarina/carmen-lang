@@ -307,6 +307,10 @@ cargo test --locked --all-features --doc
 cargo test --locked --test mod rendered_score_fidelity -- --ignored
 ```
 
+See [native audio benchmarks](tests/perf/README.md) to measure transcription
+and additive rendering in release mode, including an optional Mac-only
+comparison of CPU and GPU frequency analysis.
+
 The canon lineage example uses stable source note IDs to keep a cello pitch correction attached across theme edits. It exports an eight-bar piano and cello canon as LilyPond and reports the correction's origin or its unresolved source ID.
 
 ```bash
