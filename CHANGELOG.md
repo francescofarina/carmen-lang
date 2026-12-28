@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.3](https://github.com/francescofarina/carmen-lang/compare/v0.18.2...v0.18.3) - 2026-12-28
+
+### Fixed
+
+- *(engine)* preserve score timing, MIDI routing and editor context ([#103](https://github.com/francescofarina/carmen-lang/pull/103))
+
 ### Added
 
 - Expose an unambiguous integer seed and its editable range in [composition graph](docs/language_manual.md#inspect-a-composition-graph) JSON.
