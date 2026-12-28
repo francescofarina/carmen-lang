@@ -1,6 +1,6 @@
 //! The stdio transport for Carmen's editor services.
 
-use crate::editor::{parser_offset, source_completions, source_hover, source_signature_help};
+use crate::editor::{parser_offset, signature_help_in_project, source_completions, source_hover};
 use crate::errors::CarmenError;
 use crate::lexer::{source_bindings, syntax_spans, SyntaxKind};
 use crate::project::ProjectSource;
@@ -201,7 +201,7 @@ fn answer(request: Request, docs: &Documents) -> Response {
     };
     let result = document.and_then(|doc| {
         let cursor = byte_offset(&doc.text, line, column)?;
-        let names = | | include_names(doc, docs);
+        let names = || include_names(doc, cursor, docs);
         if method == "textDocument/completion" {
             let (range, candidates) = source_completions(&doc.text, cursor, names())?;
             let range = text_range(&doc.text, range);
@@ -210,7 +210,7 @@ fn answer(request: Request, docs: &Documents) -> Response {
             }).collect::<Vec<_>>();
             Some(json!(items))
         } else if method == "textDocument/signatureHelp" {
-            let help = source_signature_help(&doc.text, cursor)?;
+            let help = signature_help_in_project(&doc.text, cursor, names())?;
             let parameters: Vec<Value> = help
                 .parameters
                 .into_iter()
@@ -429,16 +429,20 @@ fn project_drafts(docs: &Documents) -> Drafts {
         .collect()
 }
 
-fn include_names(document: &Document, docs: &Documents) -> Vec<String> {
+fn include_names(document: &Document, cursor: usize, docs: &Documents) -> Vec<String> {
     let mut names = Vec::new();
+    // Each include occupies its own line and only affects code that follows it.
+    let prefix = document.text[..cursor]
+        .rsplit_once('\n')
+        .map_or("", |(lines, _)| lines);
     if let Some(path) = document
         .path
         .as_ref()
-        .filter(|_| document.text.contains("include"))
+        .filter(|_| prefix.contains("include"))
     {
         let _ = ProjectSource::outline_with_sources(
             path,
-            document.text.clone(),
+            prefix.to_owned(),
             &project_drafts(docs),
             |source_path, text| {
                 if source_path != path {

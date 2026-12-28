@@ -1,5 +1,6 @@
 use super::{Lexer, Token, TokenType};
-use std::ops::Range;
+use crate::errors::Span;
+use std::ops::{Range, RangeInclusive};
 
 /// Collect declared names from a draft without evaluating it. With a cursor,
 /// also include declarations in the blocks enclosing that position.
@@ -8,9 +9,31 @@ pub fn source_bindings(source: &str, cursor: Option<usize>) -> Vec<String> {
         .and_then(|byte| source.get(..byte))
         .map(|prefix| prefix.chars().count());
     let tokens = draft_tokens(source);
-    let closing = closing_tokens(&tokens);
+    let mut visible: Vec<_> = bindings(&tokens)
+        .into_iter()
+        .filter(|binding| match cursor {
+            Some(at) => binding.scope.contains(&at) || binding.span.end.offset == at,
+            None => binding.global,
+        })
+        .map(|binding| binding.name.to_owned())
+        .collect();
+    visible.sort_unstable();
+    visible.dedup();
+    visible
+}
+
+struct Binding<'a> {
+    name: &'a str,
+    span: Span,
+    scope: RangeInclusive<usize>,
+    global: bool,
+}
+
+fn bindings(tokens: &[Token]) -> Vec<Binding<'_>> {
+    let closing = closing_tokens(tokens);
+    let start_at = |i: usize| tokens.get(i).map_or(usize::MAX, |t| t.span.start.offset);
     let mut blocks = Vec::new();
-    let mut visible = Vec::new();
+    let mut bindings = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         if blocks.last() == Some(&index) {
             blocks.pop();
@@ -22,23 +45,26 @@ pub fn source_bindings(source: &str, cursor: Option<usize>) -> Vec<String> {
         let declaration = matches!(kind, TokenType::Let | TokenType::Def)
             || matches!(kind, TokenType::Identifier(name) if name == "control");
         if declaration {
-            if let Some(name) = tokens.get(index + 1) {
-                let within_scope = cursor.is_some_and(|cursor| {
-                    name.span.end.offset <= cursor
-                        && before_token(
-                            &tokens,
-                            blocks.last().copied().unwrap_or(tokens.len()),
-                            cursor,
-                        )
+            if let Some(Token {
+                token_type: TokenType::Identifier(name),
+                span,
+            }) = tokens.get(index + 1)
+            {
+                // Evaluate a let initializer in the previous scope, but allow recursive defs.
+                let start = if *kind == TokenType::Let {
+                    let end = expression_end(tokens, &closing, index + 2);
+                    tokens.get(end).map_or(usize::MAX, |t| t.span.end.offset)
+                } else {
+                    span.end.offset
+                };
+                bindings.push(Binding {
+                    name,
+                    span: *span,
+                    scope: start..=blocks.last().map_or(usize::MAX, |&i| start_at(i)),
+                    global: blocks.is_empty(),
                 });
-                if within_scope || (cursor.is_none() && blocks.is_empty()) {
-                    if let TokenType::Identifier(name) = &name.token_type {
-                        visible.push(name.clone());
-                    }
-                }
             }
         }
-        let Some(cursor) = cursor else { continue };
         let header = match kind {
             TokenType::Def => index + 2,
             TokenType::Fn | TokenType::For => index + 1,
@@ -51,41 +77,94 @@ pub fn source_bindings(source: &str, cursor: Option<usize>) -> Vec<String> {
             continue;
         }
         let end = closing[header];
-        if end == tokens.len() || tokens[end].span.end.offset > cursor {
+        if end == tokens.len() {
             continue;
         }
-        let body_end = expression_end(&tokens, &closing, end + 1);
-        if before_token(&tokens, body_end, cursor) {
-            let parameters = &tokens[header + 1..end];
-            if *kind == TokenType::For {
-                if let [Token {
-                    token_type: TokenType::Identifier(name),
-                    ..
-                }, Token {
-                    token_type: TokenType::In,
-                    ..
-                }, ..] = parameters
-                {
-                    visible.push(name.clone());
-                }
-            } else {
-                visible.extend(
-                    parameters
-                        .iter()
-                        .filter_map(|token| match &token.token_type {
-                            TokenType::Identifier(name) => Some(name.clone()),
-                            _ => None,
-                        }),
-                );
+        let body_end = start_at(expression_end(tokens, &closing, end + 1));
+        let mut parameters = &tokens[header + 1..end];
+        if *kind == TokenType::For {
+            if !matches!(
+                parameters.get(1).map(|t| &t.token_type),
+                Some(TokenType::In)
+            ) {
+                continue;
+            }
+            parameters = &parameters[..1];
+        }
+        for parameter in parameters {
+            if let TokenType::Identifier(name) = &parameter.token_type {
+                bindings.push(Binding {
+                    name,
+                    span: parameter.span,
+                    scope: tokens[end].span.end.offset..=body_end,
+                    global: false,
+                });
             }
         }
     }
-    visible.sort_unstable();
-    visible.dedup();
-    visible
+    bindings
 }
 
-fn draft_tokens(source: &str) -> Vec<Token> {
+/// Each occurrence and its lexical declaration, in source order. Unbound names
+/// (including built-ins) stay separate from same-named local declarations.
+pub(crate) fn identifier_bindings(source: &str, name: &str) -> Vec<(Span, Option<Span>)> {
+    let tokens = draft_tokens(source);
+    let mut declarations = bindings(&tokens)
+        .into_iter()
+        .filter(|b| b.name == name)
+        .peekable();
+    let mut active = Vec::new();
+    let mut occurrences = Vec::new();
+    for (i, token) in tokens.iter().enumerate() {
+        if !matches!(&token.token_type, TokenType::Identifier(ident) if ident == name) {
+            continue;
+        }
+        let span = token.span;
+        while let Some(binding) = declarations.next_if(|b| b.span.start.offset <= span.start.offset)
+        {
+            active.push(binding);
+        }
+        while active
+            .last()
+            .is_some_and(|b| *b.scope.end() < span.start.offset)
+        {
+            active.pop();
+        }
+        let declaration = active
+            .iter()
+            .rev()
+            .find(|b| b.span == span || b.scope.contains(&span.start.offset))
+            .map(|b| b.span);
+        // Metadata keys and named argument labels are not variable uses.
+        if declaration != Some(span)
+            && (i > 0 && tokens[i - 1].token_type == TokenType::At
+                || matches!(
+                    tokens.get(i + 1).map(|t| &t.token_type),
+                    Some(TokenType::Assign)
+                ))
+        {
+            continue;
+        }
+        occurrences.push((span, declaration));
+    }
+    // Keep part-name navigation as a fallback; a real variable always takes precedence.
+    if occurrences.iter().any(|(_, binding)| binding.is_none()) {
+        if let Some(pair) = tokens.windows(2).find(|pair| {
+            pair[0].token_type == TokenType::Part
+                && matches!(&pair[1].token_type, TokenType::String(label) if label == name)
+        }) {
+            let part = pair[1].span;
+            for (_, binding) in &mut occurrences {
+                binding.get_or_insert(part);
+            }
+            let at = occurrences.partition_point(|(span, _)| span.start.offset < part.start.offset);
+            occurrences.insert(at, (part, Some(part)));
+        }
+    }
+    occurrences
+}
+
+pub(crate) fn draft_tokens(source: &str) -> Vec<Token> {
     let mut lexer = Lexer::new(source);
     let mut tokens = Vec::new();
     while !lexer.is_at_end() {
@@ -125,12 +204,6 @@ fn closing_tokens(tokens: &[Token]) -> Vec<usize> {
         open.push((index, expected));
     }
     closing
-}
-
-fn before_token(tokens: &[Token], index: usize, cursor: usize) -> bool {
-    tokens
-        .get(index)
-        .is_none_or(|token| cursor <= token.span.start.offset)
 }
 
 fn expression_end(tokens: &[Token], closing: &[usize], mut index: usize) -> usize {

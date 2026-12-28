@@ -695,10 +695,18 @@ impl BuiltinFunction for FuncBuiltin {
                         "permutations supports at most 7 elements (5040 permutations)",
                     ));
                 }
+                // Each permutation costs exactly one clone of the input list, plus the outer list once.
+                let count = (1..=items.len()).product();
+                if args[0].clone_work().saturating_mul(count) >= WORK_LIMIT {
+                    return Err(
+                        ErrorSource::Runtime("Evaluation exceeded its work limit".into())
+                            .with_span(*span),
+                    );
+                }
                 let mut current = items.clone();
-                let mut out = Vec::new();
+                let mut out = Vec::with_capacity(count);
                 heap_permutations(current.len(), &mut current, &mut out);
-                Ok(Value::List(out.into_iter().map(Value::List).collect()))
+                Ok(Value::List(out))
             }
             (Self::Combinations, [Value::List(items), Value::Number(k)], []) => {
                 let k = integer(*k, "Combination size", *span)?;
@@ -890,9 +898,9 @@ fn flatten_into(items: &[Value], depth: usize, out: &mut Vec<Value>, span: Span)
     Ok(())
 }
 
-fn heap_permutations(k: usize, current: &mut Vec<Value>, out: &mut Vec<Vec<Value>>) {
-    if k == 1 {
-        out.push(current.clone());
+fn heap_permutations(k: usize, current: &mut [Value], out: &mut Vec<Value>) {
+    if k <= 1 {
+        out.push(Value::List(current.to_vec()));
         return;
     }
     heap_permutations(k - 1, current, out);

@@ -36,12 +36,13 @@ mod context;
 
 use super::Exporter;
 use crate::common::fraction::Fraction;
-use crate::core::context::{rehearsal_marks, timeline_settings, RehearsalMarks, TempoRampSpan};
+use crate::core::context::{rehearsal_marks, timeline_settings, RehearsalMarks};
 use crate::core::{
     Attribute, Chord, ContextChange, Duration, EventContent, MetadataKey, MetadataValue,
     MusicalEvent, Part, Pitch, Score, Staff, Timeline, Voice,
 };
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
+use crate::performance::{timeline_tempos, TempoRamp};
 use context::{staff_commands, MeterMap, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -97,7 +98,7 @@ fn collect_cent_alterations(event: &MusicalEvent, alterations: &mut BTreeSet<i16
     }
 }
 
-type Conductor<'a> = (TempoMap, &'a RehearsalMarks, Vec<TempoRampSpan>);
+type Conductor<'a> = (TempoMap, &'a RehearsalMarks, Vec<TempoRamp>);
 
 struct NotationMeter {
     repeat_bars: BTreeMap<Fraction, (bool, Option<u8>)>,
@@ -519,16 +520,10 @@ impl LilyPondExporter {
             .cloned()
             .collect();
         let marks = rehearsal_marks(timeline, &context)?;
-        let tempo = timeline_settings(timeline, &context, "tempos", |change| {
-            match (&change.key, &change.value) {
-                (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
-                _ => None,
-            }
-        })?;
         let length = timeline
             .total_duration()
             .checked(Span::single(Position::start()))?;
-        let ramps = crate::core::context::tempo_ramps(timeline, &context, length)?;
+        let (tempo, ramps) = timeline_tempos(timeline, &context, length)?;
         let mut conductor = Some((tempo, &marks, ramps));
         let meters = timeline_settings(timeline, &context, "time signatures", |change| {
             match (&change.key, &change.value) {
@@ -805,7 +800,6 @@ impl LilyPondExporter {
             (TempoMap::new(), None, Vec::new()),
             |(tempos, marks, ramps)| (tempos, Some(marks), ramps),
         );
-        let initial_tempos = tempos.clone();
         let mut commands = staff_commands(&context, tempos, emit_meter)?;
         if emit_meter.is_some() {
             for (&at, marks) in &meters.voltas {
@@ -963,31 +957,19 @@ impl LilyPondExporter {
                 output.push_str(&format!("{indent}    {{"));
                 let mut cursor = zero;
                 let span = Span::single(Position::start());
-                for (range, target_bpm, label) in tempo_ramps {
+                for ramp in tempo_ramps {
+                    let range = ramp.range;
                     if range.start > cursor {
                         let skip = skip_duration((range.start - cursor).checked(span)?);
                         output.push_str(&format!(" {skip}"));
                     }
-                    let start_bpm = initial_tempos
-                        .range(..=range.start)
-                        .next_back()
-                        .map_or(120.0, |(_, &bpm)| bpm);
-                    let text = label.unwrap_or_else(|| {
-                        if target_bpm < start_bpm {
-                            "rit.".to_string()
-                        } else if target_bpm > start_bpm {
-                            "accel.".to_string()
-                        } else {
-                            String::new()
-                        }
-                    });
                     let dur = (range.end - range.start).checked(span)?;
                     let first = (dur * Fraction::new(3, 4)).checked(span)?;
                     let rest = (dur - first).checked(span)?;
-                    if !text.is_empty() {
+                    if !ramp.label.is_empty() {
                         output.push_str(&format!(
-                            " \\override TextSpanner.bound-details.left.text = \\markup \\italic \"{} \"",
-                            quoted_text(&text)
+                            " \\once \\override TextSpanner.bound-details.left.text = \\markup \\italic \"{} \"",
+                            quoted_text(&ramp.label)
                         ));
                     }
                     output.push_str(&format!(

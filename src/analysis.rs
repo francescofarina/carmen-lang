@@ -325,23 +325,35 @@ fn match_interval(pattern: &[i64], prefix: &[usize], mut length: usize, interval
     length + usize::from(interval == pattern[length])
 }
 
-/// The written time and sounding pitch classes at each change of harmony.
+/// Exact pitch-class changes in a performance, including its realized ornaments.
+/// For untransposed notes as written, use [`ScoreAnalysis::written_harmony`].
 pub fn harmonic_changes(
     performance: &crate::performance::Performance,
 ) -> Vec<(Fraction, Vec<i32>)> {
+    let notes = performance.tracks.iter().flat_map(|track| &track.notes);
+    pitch_class_changes(
+        performance.length,
+        notes.map(|note| (note.start..note.end, note.pitch.sounding_cents())),
+    )
+}
+
+fn pitch_class_changes(
+    length: Fraction,
+    notes: impl Iterator<Item = (Range<Fraction>, i32)>,
+) -> Vec<(Fraction, Vec<i32>)> {
     let mut times = BTreeMap::<Fraction, Vec<(i32, i32)>>::new();
-    for note in performance.tracks.iter().flat_map(|track| &track.notes) {
-        if note.start < note.end {
-            let class = note.pitch.sounding_cents().rem_euclid(1200);
-            times.entry(note.start).or_default().push((class, 1));
-            times.entry(note.end).or_default().push((class, -1));
+    for (time, cents) in notes {
+        if !time.is_empty() {
+            let class = cents.rem_euclid(1200);
+            times.entry(time.start).or_default().push((class, 1));
+            times.entry(time.end).or_default().push((class, -1));
         }
     }
     let mut active = BTreeMap::<i32, i32>::new();
     let mut previous = Vec::new();
     let mut changes = Vec::new();
     for (time, events) in times {
-        if time >= performance.length {
+        if time >= length {
             break;
         }
         for (class, delta) in events {
@@ -355,6 +367,27 @@ pub fn harmonic_changes(
         }
     }
     changes
+}
+
+/// Written pitch-class changes and the individual notes behind them.
+pub struct WrittenHarmony<'a> {
+    /// Exact score-global times and distinct cent classes in 0..1200.
+    pub changes: Vec<(Fraction, Vec<i32>)>,
+    /// Ordered by attack, including reattacks and octave doublings.
+    pub notes: Vec<WrittenNote<'a>>,
+}
+
+/// One written pitch, with tied continuations joined to the original attack.
+pub struct WrittenNote<'a> {
+    pub voice: &'a VoiceAddress,
+    /// Half-open span in whole notes from the start of the score.
+    pub time: Range<Fraction>,
+    /// Carmen pitch spelling at the attack, including any tuning offset.
+    pub written: &'a str,
+    /// Absolute cents before instrument transposition.
+    pub cents: i32,
+    /// Written dynamic at the attack, before performance adjustments.
+    pub velocity: u8,
 }
 
 impl ScoreAnalysis {
@@ -464,7 +497,10 @@ impl ScoreAnalysis {
                     written.sort_by_key(|event| {
                         (event.time.start, event.time.end, event.pitches.is_empty())
                     });
-                    let attacks = written_attacks(&written);
+                    let mut attacks = BTreeSet::new();
+                    visit_written_notes(&address, &written, |note| {
+                        attacks.insert(note.time.start);
+                    });
                     notation.clefs.entry(ZERO).or_insert(Clef::Treble);
                     notation.keys.entry(ZERO).or_insert(KeySignature::Major(0));
                     analysis.voices.push(VoiceAnalysis {
@@ -507,6 +543,24 @@ impl ScoreAnalysis {
             analysis.movement_names.push(name);
         }
         Ok(analysis)
+    }
+
+    /// Analyze timed written notes, joining ties without realizing ornaments or gates.
+    pub fn written_harmony(&self) -> WrittenHarmony<'_> {
+        let mut notes = Vec::new();
+        for voice in &self.voices {
+            visit_written_notes(&voice.address, &voice.events, |note| {
+                if !note.time.is_empty() {
+                    notes.push(note);
+                }
+            });
+        }
+        notes.sort_by_key(|note| note.time.start);
+        let changes = pitch_class_changes(
+            self.length,
+            notes.iter().map(|note| (note.time.clone(), note.cents)),
+        );
+        WrittenHarmony { changes, notes }
     }
 
     /// Attacks shared exactly by two voice indices in this analysis.
@@ -1057,23 +1111,43 @@ fn compare_notation<T: PartialEq>(
     }
 }
 
-fn written_attacks(events: &[WrittenEvent]) -> BTreeSet<Fraction> {
-    let mut attacks = BTreeSet::new();
-    let mut ties = BTreeMap::new();
+fn visit_written_notes<'a>(
+    voice: &'a VoiceAddress,
+    events: &'a [WrittenEvent],
+    mut visit: impl FnMut(WrittenNote<'a>),
+) {
+    let mut ties = BTreeMap::<_, WrittenNote<'_>>::new();
+    let mut dynamic = Dynamic::Mp;
     for event in events {
+        let attack = event.dynamic.unwrap_or(dynamic);
+        dynamic = attack.trailing(dynamic);
         let tied = event.attributes.contains(&Attribute::Tie);
-        for &(semitone, _, cents) in &event.pitches {
+        for &(semitone, ref written, cents) in &event.pitches {
             // Match playback ties by sounding pitch, including enharmonic spellings.
             let pitch = (semitone, cents);
-            if ties.remove(&pitch) != Some(event.time.start) {
-                attacks.insert(event.time.start);
+            let mut note = WrittenNote {
+                voice,
+                time: event.time.clone(),
+                written,
+                cents,
+                velocity: attack.to_velocity(),
+            };
+            if let Some(mut held) = ties.remove(&pitch) {
+                if held.time.end == event.time.start {
+                    held.time.end = event.time.end;
+                    note = held;
+                } else {
+                    visit(held);
+                }
             }
             if tied {
-                ties.insert(pitch, event.time.end);
+                ties.insert(pitch, note);
+            } else {
+                visit(note);
             }
         }
     }
-    attacks
+    ties.into_values().for_each(visit);
 }
 
 fn collect(

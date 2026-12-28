@@ -1,5 +1,5 @@
 use carmen_lang::{
-    audio_import::{import_audio_file, import_audio_samples},
+    audio_import::{import_audio_file, import_audio_file_cancellable, import_audio_samples},
     common::fraction::Fraction,
     core::MidiEvent,
     exporter::{lilypond::LilyPondExporter, musicxml::MusicXmlExporter, Exporter},
@@ -7,7 +7,7 @@ use carmen_lang::{
     midi_import::import_midi,
     musicxml_import::import_musicxml,
     performance::Performance,
-    run,
+    run, EvaluationCancellation,
 };
 
 fn perf(source: &str) -> Performance {
@@ -650,9 +650,15 @@ fn audio_importer_suppresses_overtones_and_supports_non_wav_formats() {
     let aiff_path = tmp_dir.join(format!("carmen_importer_test_{}.aiff", std::process::id()));
     std::fs::write(&aiff_path, &aiff).unwrap();
     let aiff_imported = import_audio_file(&aiff_path, Some(16), Some(120.0));
+    let signal = EvaluationCancellation::default();
+    let import = || import_audio_file_cancellable(&aiff_path, Some(16), Some(120.0), Some(&signal));
+    let cancellable = import();
     let _ = std::fs::remove_file(&aiff_path);
+    assert_eq!(cancellable, aiff_imported);
     assert!(aiff_imported.is_ok(), "{aiff_imported:?}");
     assert!(aiff_imported.unwrap().source.contains("a4"));
+    signal.cancel();
+    assert_eq!(import().unwrap_err(), "Audio import cancelled");
 
     let bad_path = tmp_dir.join("unsupported.xyz");
     let err = import_audio_file(&bad_path, None, None).unwrap_err();

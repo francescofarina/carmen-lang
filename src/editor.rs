@@ -8,18 +8,19 @@ pub use format::format_source;
 pub(crate) use graph::entry_statements;
 pub use graph::{edit_graph_binding, passage_trial_source, source_graph, source_graph_dot};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use ide::{identifier_at, identifier_occurrences, parser_offset, span_byte_range};
+pub(crate) use ide::{parser_offset, signature_help_in_project, span_byte_range, visit_references};
 pub use ide::{
     source_code_actions, source_code_actions_json, source_completions_detailed,
     source_completions_detailed_json, source_definition, source_definition_json,
-    source_inlay_hints, source_inlay_hints_json, source_signature_help, source_signature_help_json,
-    CodeAction, CompletionItem, DefinitionTarget, DetailedCompletions, InlayHint, SignatureHelp,
+    source_inlay_hints, source_inlay_hints_json, source_inlay_hints_json_cancellable,
+    source_signature_help, source_signature_help_json, CodeAction, CompletionItem,
+    DefinitionTarget, DetailedCompletions, InlayHint, SignatureHelp,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use studio::export_dawproject_json;
 pub use studio::{
-    evaluate_plot_json, export_midi_mpe_json, format_source_json, nudge_source_pitch_json,
-    pitch_class_details_json,
+    evaluate_plot_json, evaluate_plot_json_cancellable, export_midi_mpe_json, format_source_json,
+    nudge_source_pitch_json, pitch_class_details_json, value_plot_json,
 };
 
 use crate::interpreter::builtins::{

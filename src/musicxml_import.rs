@@ -121,7 +121,9 @@ struct RawRepeat {
 
 struct MeasureMeta {
     length: Time,
-    pickup: bool,
+    numbered_zero: bool,
+    implicit: bool,
+    barline: Option<&'static str>,
     dacapo: bool,
     dalsegno: Option<String>,
     segno: Option<String>,
@@ -134,7 +136,9 @@ impl Default for MeasureMeta {
     fn default() -> Self {
         Self {
             length: ZERO,
-            pickup: false,
+            numbered_zero: false,
+            implicit: false,
+            barline: None,
             dacapo: false,
             dalsegno: None,
             segno: None,
@@ -254,6 +258,7 @@ fn parse_plus_u32(raw: &str) -> Option<(u32, usize)> {
 
 fn read_sound(
     sound: Xml<'_>,
+    tempo: Option<f64>,
     m_idx: usize,
     offset: Time,
     meta: &mut MeasureMeta,
@@ -261,7 +266,7 @@ fn read_sound(
     location: &str,
 ) -> bool {
     let mut recognized = false;
-    if let Some(tempo) = sound_tempo(sound) {
+    if let Some(tempo) = tempo {
         raw_global.push(RawGlobalChange {
             m_idx,
             offset,
@@ -321,6 +326,7 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
     let mut divisions = 0;
     let mut running_length = ZERO;
     let mut graces: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let mut open_ramp = None;
 
     for measure in node.children().filter(|node| node.has_tag_name("measure")) {
         let m_idx = part.measures.len();
@@ -329,9 +335,8 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
             measure.attribute("number").unwrap_or("?")
         );
         let mut meta = MeasureMeta {
-            pickup: m_idx == 0
-                && (measure.attribute("implicit") == Some("yes")
-                    || measure.attribute("number") == Some("0")),
+            numbered_zero: measure.attribute("number") == Some("0"),
+            implicit: measure.attribute("implicit") == Some("yes"),
             ..Default::default()
         };
         let mut cursor = ZERO;
@@ -364,7 +369,8 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
                                 .children()
                                 .filter(|n| n.has_tag_name("beat-type"))
                                 .collect();
-                            let unmeasured = child(time, "senza-measure").is_some()
+                            let unmeasured = child(time, "senza-misura").is_some()
+                                || child(time, "senza-measure").is_some()
                                 || time.attribute("symbol") == Some("senza-measure")
                                 || (beats_nodes.is_empty() && beat_type_nodes.is_empty());
                             if unmeasured {
@@ -674,9 +680,8 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
                             m_idx,
                             position,
                             &mut meta,
-                            &mut part.raw_global,
-                            &mut part.raw_dynamics,
-                            &mut part.raw_pedals,
+                            &mut part,
+                            &mut open_ramp,
                             warnings,
                             &location,
                         )?;
@@ -684,6 +689,7 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
                     "sound" => {
                         if !read_sound(
                             element,
+                            sound_tempo(element),
                             m_idx,
                             at,
                             &mut meta,
@@ -739,6 +745,16 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
                 }
             }
             let Some(repeat) = child(barline, "repeat") else {
+                if boundary == m_idx + 1 {
+                    meta.barline = match value(barline, "bar-style") {
+                        Some("regular") => Some("|"),
+                        Some("light-light") => Some("||"),
+                        Some("light-heavy") => Some("|."),
+                        Some("dashed") => Some("dashed"),
+                        Some("dotted") => Some("dotted"),
+                        _ => None,
+                    };
+                }
                 continue;
             };
             match repeat.attribute("direction") {
@@ -1057,29 +1073,87 @@ fn metronome_tempo(mark: Xml<'_>) -> Option<f64> {
     (tempo.is_finite() && tempo > 0.0).then_some(tempo)
 }
 
+// Dashes also extend lyrics and playing instructions. Only recover a marked tempo
+// curve, using its matching stop for the actual duration after measure alignment.
+fn tempo_ramp_edge<'a>(
+    node: Xml<'a>,
+    open: &mut Option<(&'a str, f64)>,
+    consumed: &mut Vec<Xml<'a>>,
+) -> Option<(&'static str, String)> {
+    let types = node.children().filter(|n| n.has_tag_name("direction-type"));
+    let dashes = types.clone().find_map(|n| child(n, "dashes"))?;
+    let number = dashes.attribute("number").unwrap_or("1");
+    match dashes.attribute("type")? {
+        "start" => {
+            let (marker, target) = types.clone().find_map(|n| {
+                let marker = child(n, "other-direction")?;
+                let bpm = marker.text()?.trim().strip_prefix("carmen:tempo-ramp ")?;
+                Some((marker, positive_tempo(bpm)?))
+            })?;
+            consumed.extend([dashes, marker]);
+            let mut args = target.to_string();
+            if let Some(words) = types
+                .filter_map(|n| child(n, "words"))
+                .min_by_key(|n| n.attribute("font-style") != Some("italic"))
+            {
+                consumed.push(words);
+                if let Some(label) = words.text().map(str::trim).filter(|s| !s.is_empty()) {
+                    write!(args, ", {}", quote(label)).unwrap();
+                }
+            }
+            *open = Some((number, target));
+            Some(("tempo_ramp_start", args))
+        }
+        "stop" if open.is_some_and(|(id, _)| id == number) => {
+            consumed.push(dashes);
+            *open = None;
+            Some(("tempo_ramp_end", String::new()))
+        }
+        _ => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn read_direction(
-    node: Xml<'_>,
+fn read_direction<'a>(
+    node: Xml<'a>,
     m_idx: usize,
     at: Time,
     meta: &mut MeasureMeta,
-    raw_global: &mut Vec<RawGlobalChange>,
-    dynamics: &mut Vec<RawDynamic>,
-    pedals: &mut Vec<RawPedal>,
+    part: &mut Part,
+    open_ramp: &mut Option<(&'a str, f64)>,
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
+    let raw_global = &mut part.raw_global;
+    let dynamics = &mut part.raw_dynamics;
+    let pedals = &mut part.raw_pedals;
+    let previous = *open_ramp;
+    let mut consumed = Vec::new();
+    if let Some((kind, argument)) = tempo_ramp_edge(node, open_ramp, &mut consumed) {
+        raw_global.push(RawGlobalChange {
+            m_idx,
+            offset: at,
+            kind: kind.into(),
+            argument,
+            location: location.to_owned(),
+        });
+    }
+    // A stop's playback target is already carried by the curve, but a different
+    // sound tempo is an explicit change and must survive even at the final barline.
+    let implicit_end = previous.filter(|_| open_ramp.is_none()).map(|(_, bpm)| bpm);
     let has_sound_tempo = child(node, "sound")
         .map(|sound| {
-            let had_tempo = sound_tempo(sound).is_some();
-            read_sound(sound, m_idx, at, meta, raw_global, location);
-            had_tempo
+            let tempo = sound_tempo(sound);
+            let explicit = tempo.filter(|bpm| Some(*bpm) != implicit_end);
+            read_sound(sound, explicit, m_idx, at, meta, raw_global, location);
+            explicit.is_some()
         })
         .unwrap_or(false);
     for direction in node
         .children()
         .filter(|node| node.has_tag_name("direction-type"))
         .flat_map(|node| node.children().filter(Node::is_element))
+        .filter(|node| !consumed.contains(node))
     {
         let name = direction.tag_name().name();
         match name {
@@ -1226,7 +1300,13 @@ fn read_direction(
 fn source_time(time: Time) -> String {
     if time.denominator == 1 {
         time.numerator.to_string()
-    } else if time > Time::new(4, 1) || time.denominator > 128 {
+    } else {
+        source_offset(time)
+    }
+}
+
+fn source_offset(time: Time) -> String {
+    if time > Time::new(4, 1) || time.denominator > 128 {
         format!("duration({}, {})", time.numerator, time.denominator)
     } else {
         format!("{}/{}", time.numerator, time.denominator)
@@ -2081,18 +2161,26 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             Some((*at, (time.numerator, time.denominator)))
         })
         .collect();
-    let pickup = (bar_sequence.first() == Some(&0))
-        .then(|| {
-            parts
-                .iter()
-                .find(|part| part.measures.len() > 1 && part.measures[0].pickup)
-                .map(|_| aligned_lens[0])
-                .filter(|&pickup| {
-                    let (beats, unit) = meter.get(&ZERO).copied().unwrap_or((4, 4));
-                    pickup > ZERO && pickup < Time::new(beats, unit)
-                })
-        })
-        .flatten();
+    let opening = aligned_lens[0];
+    let (beats, unit) = meter.get(&ZERO).copied().unwrap_or((4, 4));
+    // An implicit first bar can be cut short by a meter change, not an anacrusis.
+    let changed_meter = global
+        .get(&(opening, "time_signature".into()))
+        .is_some_and(|next| {
+            next != global
+                .get(&(ZERO, "time_signature".into()))
+                .map_or("4/4", String::as_str)
+        });
+    let pickup = (bar_sequence.first() == Some(&0)
+        && num_bars > 1
+        && opening > ZERO
+        && opening < Time::new(beats, unit)
+        && !free_spans.first().is_some_and(|s| s.start == ZERO)
+        && parts.iter().any(|part| {
+            let first = &part.measures[0];
+            first.numbered_zero || (first.implicit && !changed_meter)
+        }))
+    .then_some(opening);
     if let Some(pickup) = pickup {
         writeln!(
             source,
@@ -2457,7 +2545,50 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
         }
     }
 
+    for (slot, &m_idx) in bar_sequence.iter().enumerate() {
+        let at = slot_starts[slot + 1];
+        if let Some(style) = parts.iter().find_map(|part| part.measures[m_idx].barline) {
+            if at > ZERO && (at != end || style != "|.") {
+                writeln!(source, "    @barline (\"{style}\", {});", source_offset(at)).unwrap();
+            }
+        }
+    }
+    let mut open_ramp = None;
     for (key, argument) in global {
+        let (at, kind) = (key.0, key.1.as_str());
+        match kind {
+            "tempo_ramp_start" => {
+                open_ramp = Some((at, argument));
+                continue;
+            }
+            "tempo_ramp_end" => {
+                if let Some((start, args)) = open_ramp
+                    .take()
+                    .filter(|(start, _)| *start < at && at <= end)
+                {
+                    writeln!(
+                        source,
+                        "    @tempo_ramp ({}, {}, {args});",
+                        source_time(start),
+                        source_time(at)
+                    )
+                    .unwrap();
+                } else {
+                    warn(&mut warnings, "Unmatched tempo ramp omitted", &first_name);
+                }
+                continue;
+            }
+            "tempo" | "time_signature" if at > ZERO && at <= end => {
+                // Placing a global change on a staff would interrupt a tie across it.
+                let argument = match argument.split_once('/') {
+                    Some((n, d)) => format!("({n}, {d})"),
+                    None => argument,
+                };
+                writeln!(source, "    @{kind} ({argument}, {});", source_offset(at)).unwrap();
+                continue;
+            }
+            _ => {}
+        }
         let mut staves = parts.iter().enumerate().flat_map(|(index, part)| {
             part.staves
                 .iter()
@@ -2479,6 +2610,9 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             .entry(staff)
             .or_default()
             .insert(key, argument);
+    }
+    if open_ramp.is_some() {
+        warn(&mut warnings, "Unmatched tempo ramp omitted", &first_name);
     }
     for part in &mut parts {
         writeln!(source, "    part {} {{", quote(&part.name)).unwrap();

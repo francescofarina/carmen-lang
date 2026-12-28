@@ -237,10 +237,12 @@ fn exports_both_tempos_and_keys() {
 #[test]
 fn shares_tempo_and_keeps_key_changes_local_to_the_staff() {
     let output = lilypond(&interpret_score(SCOPED_CONTEXT));
+    assert!(output.contains(r#"\note {4} #1 " = 115.5""#), "{output}");
     assert!(
-        output.contains("#(ly:make-moment (/ #e115.5 4))"),
+        output.contains(r"\set Score.tempoWholesPerMinute = #(let ((rate (/ #e115.5 4)))"),
         "{output}"
     );
+    assert!(output.contains("(ly:make-moment rate)"), "{output}");
     assert!(output.contains("{ s1*1/2 \\tempo 4 = 90 }"), "{output}");
     assert_eq!(output.matches("\\tempo").count(), 2, "{output}");
     assert_eq!(output.matches("\\key d \\major").count(), 2, "{output}");

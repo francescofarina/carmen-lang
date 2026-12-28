@@ -2,6 +2,7 @@
 
 use crate::ast::{Expression, SpannedExpression, SpannedStatement, Statement};
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
+use crate::interpreter::builtins::function_help;
 use crate::lexer::TokenType;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,6 +53,7 @@ fn expression_of(statement: &Statement) -> Option<&SpannedExpression> {
 }
 
 /// Read the graph of editable top-level statements in one Carmen source file.
+/// A single explicit integer seed is exposed as `seed: {range, value}`.
 pub fn source_graph(source: &str) -> Result<Value> {
     let statements = entry_statements(source)?;
     let mut lengths = vec![(0, 0)];
@@ -74,9 +76,9 @@ pub fn source_graph(source: &str) -> Result<Value> {
             _ => statement.span,
         };
         let mut inputs = Vec::new();
-        let mut references = Vec::new();
+        let mut references = References::default();
         statement_references(&statement.node, &mut Vec::new(), &mut references);
-        for reference in &references {
+        for reference in &references.identifiers {
             let Expression::Identifier(name) = &reference.node else {
                 continue;
             };
@@ -111,7 +113,7 @@ pub fn source_graph(source: &str) -> Result<Value> {
                 ports.push(json!({"name": name, "range": range(argument.span), "text": extract(argument.span)}));
             }
         }
-        for reference in references {
+        for reference in references.identifiers {
             let port_range = range(reference.span);
             if ports.iter().any(|port| port["range"] == json!(port_range)) {
                 continue;
@@ -136,11 +138,20 @@ pub fn source_graph(source: &str) -> Result<Value> {
             },
             _ => "Statement",
         };
-        nodes.push(json!({
+        let mut node = json!({
             "id": id, "name": name, "kind": kind, "text": extract(edit),
             "range": range(edit), "statement": range(statement.span),
             "inputs": inputs, "ports": ports,
-        }));
+        });
+        references
+            .seeds
+            .retain(|(callee, _)| !visible.contains_key(callee));
+        if let [(_, Some(span))] = references.seeds.as_slice() {
+            if let Ok(value) = extract(*span).parse::<i32>() {
+                node["seed"] = json!({"range": range(*span), "value": value});
+            }
+        }
+        nodes.push(node);
         if let Some(name) = name {
             visible.insert(name, id);
         }
@@ -220,13 +231,61 @@ fn byte_offset(source: &str, offset: usize) -> usize {
         .map_or(source.len(), |(byte, _)| byte)
 }
 
+#[derive(Default)]
+struct References<'a> {
+    identifiers: Vec<&'a SpannedExpression>,
+    // Count even omitted or unsupported seeds so a second call never wins by accident.
+    seeds: Vec<(&'a str, Option<Span>)>,
+}
+
+impl<'a> References<'a> {
+    fn record_seed(
+        &mut self,
+        name: &'a str,
+        args: &[SpannedExpression],
+        kwargs: &[(String, SpannedExpression)],
+        piped: bool,
+    ) {
+        let Some(help) = function_help(name) else {
+            return;
+        };
+        let parameters = help.parameters.split(',').map(str::trim);
+        let Some(index) = parameters
+            .clone()
+            .position(|p| p == "seed" || p.starts_with("seed="))
+        else {
+            return;
+        };
+        let valid_options = kwargs.iter().all(|(key, _)| {
+            parameters
+                .clone()
+                .any(|p| p.split_once('=').is_some_and(|(name, _)| name == key))
+        });
+        let required = parameters.take_while(|p| !p.contains('=')).count();
+        let positional = args.len() + usize::from(piped);
+        let mut named = kwargs.iter().filter(|(key, _)| key == "seed");
+        // Seed is the last positional argument. Parameters following it are keyword-only.
+        let span = match (valid_options, named.next(), named.next()) {
+            (true, None, _) if positional == index + 1 => args.last().map(|arg| arg.span),
+            // Only gen_noise also accepts a positional kind before a named seed.
+            (true, Some((_, arg)), None)
+                if positional == required || (name == "gen_noise" && positional == index) =>
+            {
+                Some(arg.span)
+            }
+            _ => None,
+        };
+        self.seeds.push((name, span));
+    }
+}
+
 fn statement_references<'a>(
     statement: &'a Statement,
     scope: &mut Vec<&'a str>,
-    output: &mut Vec<&'a SpannedExpression>,
+    output: &mut References<'a>,
 ) {
     if let Some(expression) = expression_of(statement) {
-        expression_references(expression, scope, output);
+        expression_references(expression, scope, output, false);
     }
     match statement {
         Statement::FunctionDeclaration { name, params, body } => {
@@ -236,7 +295,9 @@ fn statement_references<'a>(
             block_references(body, scope, output);
             scope.truncate(base);
         }
-        Statement::Return { value: Some(value) } => expression_references(value, scope, output),
+        Statement::Return { value: Some(value) } => {
+            expression_references(value, scope, output, false)
+        }
         _ => {}
     }
 }
@@ -244,7 +305,7 @@ fn statement_references<'a>(
 fn block_references<'a>(
     body: &'a [SpannedStatement],
     scope: &mut Vec<&'a str>,
-    output: &mut Vec<&'a SpannedExpression>,
+    output: &mut References<'a>,
 ) {
     let base = scope.len();
     for statement in body {
@@ -259,17 +320,21 @@ fn block_references<'a>(
 fn expression_references<'a>(
     expression: &'a SpannedExpression,
     scope: &mut Vec<&'a str>,
-    output: &mut Vec<&'a SpannedExpression>,
+    output: &mut References<'a>,
+    piped: bool,
 ) {
-    let mut visit = |expr| expression_references(expr, scope, output);
+    let mut visit = |expr| expression_references(expr, scope, output, false);
     match &expression.node {
         Expression::Identifier(name) => {
             if !scope.contains(&name.as_str()) {
-                output.push(expression);
+                output.identifiers.push(expression);
             }
         }
+        Expression::Pipe { left, right } => {
+            visit(left);
+            expression_references(right, scope, output, true);
+        }
         Expression::Binary { left, right, .. }
-        | Expression::Pipe { left, right }
         | Expression::Index {
             object: left,
             index: right,
@@ -295,6 +360,11 @@ fn expression_references<'a>(
             for (_, expr) in kwargs {
                 visit(expr);
             }
+            if let Expression::Identifier(name) = &callee.node {
+                if !scope.contains(&name.as_str()) {
+                    output.record_seed(name, args, kwargs, piped);
+                }
+            }
         }
         Expression::If {
             condition,
@@ -314,7 +384,7 @@ fn expression_references<'a>(
         } => {
             visit(iterable);
             scope.push(variable);
-            expression_references(body, scope, output);
+            expression_references(body, scope, output, false);
             scope.pop();
         }
         Expression::While { condition, body } => {

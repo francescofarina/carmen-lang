@@ -2,7 +2,9 @@ use super::Exporter;
 use crate::common::fraction::Fraction;
 use crate::core::{Cue, MetadataKey, MetadataValue, MidiEvent, Part, Score};
 use crate::errors::Result;
-use crate::performance::{invalid, Performance, PerformanceTrack};
+use crate::performance::{
+    controller_default, invalid, Performance, PerformanceNote, PerformanceTrack,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -11,10 +13,31 @@ pub struct MidiExporter;
 // Divisible by 3, 5 and 7 with room for binary subdivisions.
 const PPQ: u16 = 20_160;
 const MAX_DELTA: u64 = 0x0fff_ffff;
+const MIDI_BEND_RANGE: u8 = 2;
+const MPE_BEND_RANGE: u8 = 48;
+
+// Selector MSB controller, parameter MSB, parameter LSB.
+type Parameter = (u8, u8, u8);
+const PITCH_RANGE: Parameter = (101, 0, 0);
+
+fn parameter_controls((select, msb, lsb): Parameter, [high, low]: [u8; 2]) -> [(u8, u8); 6] {
+    [
+        (select, msb),
+        (select - 1, lsb),
+        (6, high),
+        (38, low),
+        (101, 127),
+        (100, 127),
+    ]
+}
 
 fn ticks(time: Fraction) -> u64 {
     let denominator = u64::from(time.denominator);
     (u64::from(time.numerator) * u64::from(PPQ) * 4 + denominator / 2) / denominator
+}
+
+fn release_tick(note: &PerformanceNote, start: u64) -> u64 {
+    ticks(note.sounding_end).max(start + 1).min(ticks(note.end))
 }
 
 fn delta(out: &mut Vec<u8>, mut value: u64) -> Result<()> {
@@ -46,6 +69,79 @@ fn write_event(track: &mut Vec<u8>, cursor: &mut u64, time: u64, bytes: &[u8]) -
     track.extend_from_slice(bytes);
     *cursor = time;
     Ok(())
+}
+
+struct RoutedTrack<'a> {
+    part: &'a PerformanceTrack,
+    channels: BTreeMap<i16, u8>,
+    notes: Vec<&'a PerformanceNote>,
+}
+
+fn route_tracks(
+    tracks: &[PerformanceTrack],
+    clip: Option<(u64, u64)>,
+    player: Option<usize>,
+) -> Result<Vec<RoutedTrack<'_>>> {
+    if player.is_none() && tracks.len() > 16 {
+        return Err(invalid("MIDI export supports up to 16 part channels"));
+    }
+    let mut used = BTreeSet::new();
+    for channel in tracks.iter().filter_map(|track| track.channel) {
+        if !(1..=16).contains(&channel) || !used.insert(channel - 1) {
+            return Err(invalid("MIDI parts need distinct channels from 1 to 16"));
+        }
+    }
+    let mut available = (0..16).filter(|ch| *ch != 9 && !used.contains(ch));
+    // Later fixed channels are reserved, but later automatic channels cannot affect a solo.
+    let mut routed = Vec::new();
+    for (index, part) in tracks.iter().enumerate() {
+        let channel = part
+            .channel
+            .map(|ch| ch - 1)
+            .or_else(|| available.next())
+            .ok_or_else(|| invalid("No MIDI channel is available for another part"))?;
+        let mut notes: Vec<_> = part
+            .notes
+            .iter()
+            .filter(|note| {
+                clip.is_none_or(|(origin, limit)| {
+                    let start = ticks(note.start);
+                    start < limit && release_tick(note, start) > origin
+                })
+            })
+            .collect();
+        notes.sort_by_key(|note| (note.start, note.midi));
+        let base = notes
+            .iter()
+            .map(|note| note.pitch.cents())
+            .min_by_key(|cents| cents.abs())
+            .unwrap_or(0);
+        let mut channels = BTreeMap::from([(base, channel)]);
+        for note in &notes {
+            let cents = note.pitch.cents();
+            if channel == 9 && cents != 0 {
+                return Err(invalid(
+                    "MIDI channel 10 cannot render microtonal percussion",
+                ));
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) = channels.entry(cents) {
+                entry.insert(available.next().ok_or_else(|| {
+                    invalid("MIDI has no free channels for the distinct tunings in this passage")
+                })?);
+            }
+        }
+        if player.is_none_or(|selected| selected == index) {
+            routed.push(RoutedTrack {
+                part,
+                channels,
+                notes,
+            });
+            if player.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(routed)
 }
 
 impl MidiExporter {
@@ -127,23 +223,13 @@ impl MidiExporter {
         cue: Option<&Cue>,
         player: Option<usize>,
     ) -> Result<Vec<u8>> {
-        let explicitly_routed = player.filter(|&index| performance.tracks[index].channel.is_some());
-        if explicitly_routed.is_none() && performance.tracks.len() > 16 {
-            return Err(invalid("MIDI export supports up to 16 part channels"));
-        }
-        let mut used = BTreeSet::new();
-        for (index, track) in performance.tracks.iter().enumerate() {
-            let Some(channel) = track.channel else {
-                continue;
-            };
-            if explicitly_routed.is_some_and(|selected| selected != index) {
-                continue;
+        let routed = match (route_tracks(&performance.tracks, clip, player), player) {
+            // An explicit channel still works on its own when the ensemble cannot fit.
+            (Err(_), Some(index)) if performance.tracks[index].channel.is_some() => {
+                route_tracks(std::slice::from_ref(&performance.tracks[index]), clip, None)?
             }
-            if !(1..=16).contains(&channel) || !used.insert(channel - 1) {
-                return Err(invalid("MIDI parts need distinct channels from 1 to 16"));
-            }
-        }
-        let mut available = (0..16).filter(|ch| *ch != 9 && !used.contains(ch));
+            (result, _) => result?,
+        };
         let (origin, limit) = clip.unwrap_or((0, ticks(performance.length)));
         let end = limit - origin;
         let mut output = b"MThd\x00\x00\x00\x06".to_vec();
@@ -213,47 +299,18 @@ impl MidiExporter {
             clock.clear();
         }
 
-        for (index, part) in performance.tracks.iter().enumerate() {
-            if explicitly_routed.is_some_and(|selected| index != selected) {
-                continue;
-            }
-            let channel = if let Some(channel) = part.channel {
-                channel - 1
-            } else {
-                available
-                    .next()
-                    .ok_or_else(|| invalid("No MIDI channel is available for another part"))?
-            };
-            if player.is_some_and(|selected| selected != index) {
-                continue;
-            }
+        for RoutedTrack {
+            part,
+            channels,
+            notes,
+        } in routed
+        {
             let mut active_pitch: [[Option<(u64, usize, usize)>; 128]; 16] = [[None; 128]; 16];
             let mut events: Vec<(u64, u8, u8, u8, u8)> =
-                Vec::with_capacity(part.notes.len() * 2 + part.programs.len());
-            let mut ordered_notes: Vec<_> = part.notes.iter().collect();
-            ordered_notes.sort_by_key(|note| (note.start, note.midi));
-            let base_cents = ordered_notes
-                .iter()
-                .filter(|note| {
-                    clip.is_none()
-                        || (ticks(note.sounding_end) > origin && ticks(note.start) < limit)
-                })
-                .map(|note| note.pitch.cents())
-                .min_by_key(|cents| cents.abs())
-                .unwrap_or(0);
-            if channel == 9 && base_cents != 0 {
-                return Err(invalid(
-                    "MIDI channel 10 cannot render microtonal percussion",
-                ));
-            }
-            let mut channels = BTreeMap::from([(base_cents, channel)]);
-            for note in ordered_notes {
+                Vec::with_capacity(notes.len() * 2 + part.programs.len());
+            for note in notes {
                 let start = ticks(note.start);
-                let written_end = ticks(note.end);
-                let end = ticks(note.sounding_end).max(start + 1).min(written_end);
-                if clip.is_some() && (end <= origin || start >= limit) {
-                    continue;
-                }
+                let end = release_tick(note, start);
                 let (start, end) = (start.max(origin) - origin, end.min(limit) - origin);
                 if start >= end {
                     return Err(invalid(format!(
@@ -261,20 +318,7 @@ impl MidiExporter {
                         part.name
                     )));
                 }
-                let cents = note.pitch.cents();
-                let note_channel = match channels.entry(cents) {
-                    std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
-                    std::collections::btree_map::Entry::Vacant(entry) => {
-                        if channel == 9 {
-                            return Err(invalid(
-                                "MIDI channel 10 cannot render microtonal percussion",
-                            ));
-                        }
-                        *entry.insert(available.next().ok_or_else(|| {
-                            invalid("MIDI has no free channels for the distinct tunings in this passage")
-                        })?)
-                    }
-                };
+                let note_channel = channels[&note.pitch.cents()];
                 if let Some((prev_start, prev_on, prev_off)) =
                     active_pitch[note_channel as usize][note.midi as usize]
                 {
@@ -325,9 +369,7 @@ impl MidiExporter {
             let mut cursor = 0;
             for (&cents, &note_channel) in channels.iter().filter(|(cents, _)| **cents != 0) {
                 // Set the bend range explicitly and deselect the RPN before any note starts.
-                for (control, value) in
-                    [(101, 0), (100, 0), (6, 2), (38, 0), (101, 127), (100, 127)]
-                {
+                for (control, value) in parameter_controls(PITCH_RANGE, [MIDI_BEND_RANGE, 0]) {
                     write_event(
                         &mut track,
                         &mut cursor,
@@ -335,7 +377,8 @@ impl MidiExporter {
                         &[note_channel | 0xb0, control, value],
                     )?;
                 }
-                let bend = (8192.0 + f64::from(cents) * (8192.0 / 200.0)).round() as u16;
+                let range = f64::from(MIDI_BEND_RANGE) * 100.0;
+                let bend = (8192.0 + f64::from(cents) * (8192.0 / range)).round() as u16;
                 write_event(
                     &mut track,
                     &mut cursor,
@@ -413,7 +456,8 @@ impl MidiExporter {
     fn encode_mpe(performance: &Performance, cue: Option<&Cue>) -> Result<Vec<u8>> {
         let end = ticks(performance.length);
         let mut output = b"MThd\x00\x00\x00\x06".to_vec();
-        let tracks = performance.tracks.len() as u16 + 1;
+        let lanes = mpe_events(performance)?;
+        let tracks = u16::try_from(lanes.len() + 1).map_err(|_| invalid("Too many MPE tracks"))?;
         output.extend_from_slice(&1u16.to_be_bytes());
         output.extend_from_slice(&tracks.to_be_bytes());
         output.extend_from_slice(&PPQ.to_be_bytes());
@@ -470,7 +514,7 @@ impl MidiExporter {
         }
         // Set ±48 semitone pitch-bend sensitivity on member channels 1..=15
         for ch in 1u8..=15 {
-            for (ctrl, val) in [(101, 0), (100, 0), (6, 48), (38, 0), (101, 127), (100, 127)] {
+            for (ctrl, val) in parameter_controls(PITCH_RANGE, [MPE_BEND_RANGE, 0]) {
                 write_event(&mut tempo_track, &mut cursor, 0, &[ch | 0xb0, ctrl, val])?;
             }
         }
@@ -481,64 +525,14 @@ impl MidiExporter {
         tempo_track.extend_from_slice(&[0xff, 0x2f, 0]);
         chunk(&mut output, &tempo_track)?;
 
-        // A member channel belongs to the whole MPE zone, even across player tracks.
-        let mut attacks =
-            Vec::with_capacity(performance.tracks.iter().map(|part| part.notes.len()).sum());
-        for (index, part) in performance.tracks.iter().enumerate() {
-            for note in &part.notes {
-                attacks.push((ticks(note.start), index, note));
-            }
-        }
-        attacks.sort_by_key(|&(start, _, _)| start);
-        let mut channels = [0u64; 15];
-        let mut assigned = vec![Vec::new(); performance.tracks.len()];
-        for (start, index, note) in attacks {
-            let end = ticks(note.sounding_end).max(start + 1).min(ticks(note.end));
-            if end <= start {
-                return Err(invalid("Note is too short for MPE MIDI"));
-            }
-            let slot = channels.iter().position(|&release| release <= start)
-                .ok_or_else(|| invalid("MPE requires more than 15 member channels at this point. Reduce overlapping notes."))?;
-            channels[slot] = end;
-            assigned[index].push((start, end, (slot + 1) as u8, note));
-        }
-        for (part, notes) in performance.tracks.iter().zip(assigned) {
-            let mut mpe_events: Vec<(u64, u8, Vec<u8>)> = Vec::with_capacity(notes.len() * 3);
-            for (at, prog) in &part.programs {
-                mpe_events.push((ticks(*at), 0, vec![0xc0, *prog]));
-            }
-            for &(time, event) in &part.midi_events {
-                let at = ticks(time);
-                match event {
-                    MidiEvent::Control(cc, val) => {
-                        mpe_events.push((at, 1, vec![0xb0, cc, val]));
-                    }
-                    MidiEvent::Bend(val) => {
-                        let raw = (i32::from(val) + 8192) as u16;
-                        mpe_events.push((at, 1, vec![0xe0, (raw & 127) as u8, (raw >> 7) as u8]));
-                    }
-                    MidiEvent::Program(_) => {}
-                }
-            }
-            for (start, note_end, ch, note) in notes {
-                let cents = f64::from(note.pitch.cents());
-                let bend = (8192.0 + cents * (8192.0 / 4800.0))
-                    .round()
-                    .clamp(0.0, 16383.0) as u16;
-                mpe_events.push((
-                    start,
-                    2,
-                    vec![ch | 0xe0, (bend & 127) as u8, (bend >> 7) as u8],
-                ));
-                mpe_events.push((start, 3, vec![ch | 0x90, note.midi, note.velocity]));
-                mpe_events.push((note_end, 0, vec![ch | 0x80, note.midi, 0]));
-            }
-            mpe_events.sort_by_key(|(at, prio, _)| (*at, *prio));
+        for MpeTrack { name, mut events } in lanes {
+            // Only forced same-tick handoffs can combine two already ordered timelines.
+            events.sort_by_key(|(at, _)| *at);
             let mut track = vec![0, 0xff, 0x03];
-            delta(&mut track, part.name.len() as u64)?;
-            track.extend_from_slice(part.name.as_bytes());
+            delta(&mut track, name.len() as u64)?;
+            track.extend_from_slice(name.as_bytes());
             let mut tcursor = 0;
-            for (at, _, bytes) in mpe_events {
+            for (at, bytes) in events {
                 write_event(&mut track, &mut tcursor, at, &bytes)?;
             }
             delta(&mut track, end - tcursor)?;
@@ -547,6 +541,316 @@ impl MidiExporter {
         }
         Ok(output)
     }
+}
+
+fn parameter_default(parameter: Parameter) -> [u8; 2] {
+    match parameter {
+        PITCH_RANGE => [MIDI_BEND_RANGE, 0],
+        (101, 0, 1 | 2) => [64, 0],
+        _ => [0, 0],
+    }
+}
+
+#[derive(Default)]
+struct MpeTrack {
+    name: String,
+    events: Vec<(u64, Vec<u8>)>,
+}
+
+impl MpeTrack {
+    fn parameter(&mut self, at: u64, ch: u8, parameter: Parameter, data: [u8; 2]) {
+        for (cc, value) in parameter_controls(parameter, data) {
+            self.events.push((at, vec![ch | 0xb0, cc, value]));
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct MpeState {
+    program: Option<u8>,
+    controls: BTreeMap<u8, u8>,
+    selected: Option<Parameter>,
+    parameters: BTreeMap<Parameter, [u8; 2]>,
+    bend: i16,
+}
+
+impl MpeState {
+    fn apply(&mut self, event: MidiEvent) {
+        match event {
+            MidiEvent::Program(program) => self.program = Some(program - 1),
+            MidiEvent::Bend(value) => self.bend = value,
+            MidiEvent::Control(121, _) => {
+                // Reset All Controllers leaves bank, mix, effects and parameter values intact.
+                self.controls.retain(
+                    |cc, _| matches!(cc, 0 | 7 | 8 | 10 | 32 | 39 | 40 | 42 | 70..=79 | 91..=95),
+                );
+                self.selected = None;
+                self.bend = 0;
+            }
+            MidiEvent::Control(cc @ 98..=101, value) => {
+                let select = cc | 1;
+                let (_, mut msb, mut lsb) = self
+                    .selected
+                    .filter(|p| p.0 == select)
+                    .unwrap_or((select, 127, 127));
+                if cc == select {
+                    msb = value;
+                } else {
+                    lsb = value;
+                }
+                self.selected = ((msb, lsb) != (127, 127)).then_some((select, msb, lsb));
+            }
+            MidiEvent::Control(cc @ (6 | 38 | 96 | 97), value) => {
+                if let Some(parameter) = self.selected {
+                    let data = self
+                        .parameters
+                        .entry(parameter)
+                        .or_insert_with(|| parameter_default(parameter));
+                    match cc {
+                        6 => data[0] = value,
+                        38 => data[1] = value,
+                        96 => data[0] = data[0].saturating_add(1).min(127),
+                        _ => data[0] = data[0].saturating_sub(1),
+                    }
+                }
+            }
+            MidiEvent::Control(cc, value) if cc < 120 => {
+                self.controls.insert(cc, value);
+            }
+            MidiEvent::Control(..) => {}
+        }
+    }
+
+    fn pedal(&self) -> bool {
+        self.controls.get(&64).is_some_and(|&v| v >= 64)
+    }
+
+    fn pitch(&self, ch: u8, cents: i16) -> Vec<u8> {
+        // Keep the member's ±48 sensitivity fixed. RPN 0 sets the source wheel's range.
+        let [semitones, fine] = self
+            .parameters
+            .get(&PITCH_RANGE)
+            .copied()
+            .unwrap_or_else(|| parameter_default(PITCH_RANGE));
+        let range = f64::from(semitones) * 100.0 + f64::from(fine);
+        let member_range = f64::from(MPE_BEND_RANGE) * 100.0;
+        let raw = (8192.0
+            + (f64::from(self.bend) * range + f64::from(cents) * 8192.0) / member_range)
+            .round()
+            .clamp(0.0, 16383.0) as u16;
+        vec![ch | 0xe0, (raw & 127) as u8, (raw >> 7) as u8]
+    }
+
+    fn setup(&self, previous: &Self, track: &mut MpeTrack, at: u64, ch: u8) {
+        for &cc in previous.controls.keys() {
+            if !self.controls.contains_key(&cc) {
+                let default = match cc {
+                    70..=79 => 64,
+                    _ => controller_default(cc).unwrap_or(0),
+                };
+                track.events.push((at, vec![ch | 0xb0, cc, default]));
+            }
+        }
+        for (&cc, &value) in &self.controls {
+            if previous.controls.get(&cc) != Some(&value) {
+                track.events.push((at, vec![ch | 0xb0, cc, value]));
+            }
+        }
+        for &param in previous.parameters.keys() {
+            if param != PITCH_RANGE && !self.parameters.contains_key(&param) {
+                track.parameter(at, ch, param, parameter_default(param));
+            }
+        }
+        for (&param, &data) in &self.parameters {
+            if param != PITCH_RANGE && previous.parameters.get(&param) != Some(&data) {
+                track.parameter(at, ch, param, data);
+            }
+        }
+        let bank_changed = [0, 32]
+            .iter()
+            .any(|cc| self.controls.get(cc) != previous.controls.get(cc));
+        if self.program != previous.program || (bank_changed && self.program.is_some()) {
+            track
+                .events
+                .push((at, vec![ch | 0xc0, self.program.unwrap_or(0)]));
+        }
+    }
+}
+
+#[derive(Default)]
+struct MpeMember<'a> {
+    player: usize,
+    note: Option<&'a PerformanceNote>,
+    sustained: bool,
+    released: u64,
+    previous: MpeState,
+}
+
+impl MpeMember<'_> {
+    fn finish(&mut self, player: &MpeState, track: &mut MpeTrack, at: u64, ch: u8) {
+        if self
+            .note
+            .take()
+            .is_some_and(|note| note.pitch.cents() != 0 || player.bend != 0)
+        {
+            track.events.push((at, vec![ch | 0xe0, 0, 64]));
+        }
+        self.released = at;
+        self.sustained = false;
+        self.previous.clone_from(player);
+    }
+}
+
+fn mpe_events(performance: &Performance) -> Result<Vec<MpeTrack>> {
+    enum Action<'a> {
+        Change(MidiEvent),
+        Release(&'a PerformanceNote),
+        Attack(&'a PerformanceNote),
+    }
+    let mut actions = Vec::new();
+    for (index, part) in performance.tracks.iter().enumerate() {
+        for &(at, event) in &part.midi_events {
+            actions.push((ticks(at), index, Action::Change(event)));
+        }
+        for (&at, &program) in &part.programs {
+            actions.push((
+                ticks(at),
+                index,
+                Action::Change(MidiEvent::Program(program + 1)),
+            ));
+        }
+        for note in &part.notes {
+            let start = ticks(note.start);
+            let release = release_tick(note, start);
+            if release <= start {
+                return Err(invalid("Note is too short for MPE MIDI"));
+            }
+            actions.push((start, index, Action::Attack(note)));
+            actions.push((release, index, Action::Release(note)));
+        }
+    }
+    actions.sort_by_key(|(at, _, action)| {
+        (
+            *at,
+            match action {
+                Action::Change(_) => 0,
+                Action::Release(_) => 1,
+                Action::Attack(_) => 2,
+            },
+        )
+    });
+    let mut players = vec![MpeState::default(); performance.tracks.len()];
+    let mut members: [MpeMember; 15] = Default::default();
+    let mut lanes: Vec<_> = (0..players.len()).collect();
+    let mut tracks: Vec<_> = performance
+        .tracks
+        .iter()
+        .map(|part| MpeTrack {
+            name: part.name.clone(),
+            events: Vec::with_capacity(part.notes.len() * 3),
+        })
+        .collect();
+    for (at, index, action) in actions {
+        let player = &mut players[index];
+        let lane = lanes[index];
+        match action {
+            Action::Change(event) => {
+                let track = &mut tracks[lane];
+                player.apply(event);
+                for (slot, member) in members.iter_mut().enumerate() {
+                    let Some(note) = member.note.filter(|_| member.player == index) else {
+                        continue;
+                    };
+                    let ch = slot as u8 + 1;
+                    let pitch = || player.pitch(ch, note.pitch.cents());
+                    match event {
+                        MidiEvent::Control(98..=101, _) => {}
+                        MidiEvent::Control(6 | 38 | 96 | 97, _) => match player.selected {
+                            Some(PITCH_RANGE) => track.events.push((at, pitch())),
+                            Some(param) => {
+                                track.parameter(at, ch, param, player.parameters[&param])
+                            }
+                            None => {}
+                        },
+                        MidiEvent::Control(cc, value) => {
+                            track.events.push((at, vec![ch | 0xb0, cc, value]));
+                            if cc == 121 {
+                                track.events.push((at, pitch()));
+                            }
+                        }
+                        MidiEvent::Bend(_) => track.events.push((at, pitch())),
+                        MidiEvent::Program(p) => track.events.push((at, vec![ch | 0xc0, p - 1])),
+                    }
+                    if member.sustained && !player.pedal() {
+                        member.finish(player, track, at, ch);
+                    }
+                }
+            }
+            Action::Release(note) => {
+                let (slot, member) = members
+                    .iter_mut()
+                    .enumerate()
+                    .find(|(_, m)| m.note.is_some_and(|n| std::ptr::eq(n, note)))
+                    .ok_or_else(|| invalid("Missing MPE member at key release"))?;
+                let track = &mut tracks[lane];
+                let ch = slot as u8 + 1;
+                track.events.push((at, vec![ch | 0x80, note.midi, 0]));
+                if player.pedal() {
+                    member.sustained = true;
+                } else {
+                    member.finish(player, track, at, ch);
+                }
+            }
+            Action::Attack(note) => {
+                let (slot, member) = members.iter_mut().enumerate()
+                    .filter(|(_, m)| m.note.is_none())
+                    // Reattacks can reuse their own release, leaving idle members for new players.
+                    .min_by_key(|(_, m)| match (at > 0 && m.released == at, lanes[m.player] == lane) {
+                        (true, true) => 0,
+                        (false, _) => 1,
+                        (true, false) => 2,
+                    })
+                    .ok_or_else(|| invalid("MPE requires more than 15 member channels at this point. Reduce overlapping notes."))?;
+                // SMF gives no ordering across tracks. If no spare member exists,
+                // serialize the two players in one lane without retiming either note.
+                if at > 0 && member.released == at && lanes[member.player] != lane {
+                    let old = lanes[member.player];
+                    let mut previous = std::mem::take(&mut tracks[old]);
+                    tracks[lane].name.push_str(" / ");
+                    tracks[lane].name.push_str(&previous.name);
+                    tracks[lane].events.append(&mut previous.events);
+                    for id in &mut lanes {
+                        if *id == old {
+                            *id = lane;
+                        }
+                    }
+                }
+                let ch = slot as u8 + 1;
+                let track = &mut tracks[lane];
+                player.setup(&member.previous, track, at, ch);
+                member.player = index;
+                member.note = Some(note);
+                track
+                    .events
+                    .push((at, player.pitch(ch, note.pitch.cents())));
+                track
+                    .events
+                    .push((at, vec![ch | 0x90, note.midi, note.velocity]));
+            }
+        }
+    }
+    let end = ticks(performance.length);
+    for (slot, member) in members.iter_mut().enumerate().filter(|(_, m)| m.sustained) {
+        let ch = slot as u8 + 1;
+        let track = &mut tracks[lanes[member.player]];
+        track.events.push((end, vec![ch | 0xb0, 64, 0]));
+        member.finish(&players[member.player], track, end, ch);
+    }
+    Ok(tracks
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, track)| (lanes[i] == i).then_some(track))
+        .collect())
 }
 
 pub struct MidiMpeExporter;

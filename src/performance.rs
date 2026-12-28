@@ -4,8 +4,8 @@ use crate::common::fraction::Fraction;
 use crate::core::traits::Transpose;
 use crate::core::{
     context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
-    Attribute, Chord, Cue, Duration, Dynamic, EventContent, MetadataKey, MetadataValue, MidiEvent,
-    MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
+    Attribute, Chord, ContextChange, Cue, Duration, Dynamic, EventContent, MetadataKey,
+    MetadataValue, MidiEvent, MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
 use crate::interpreter::Value;
@@ -136,6 +136,65 @@ fn span() -> Span {
 
 pub(crate) fn invalid(message: impl Into<String>) -> CarmenError {
     ErrorSource::Music(message.into()).with_span(span())
+}
+
+pub(crate) struct TempoRamp {
+    pub range: Range<Fraction>,
+    pub from: f64,
+    pub target: f64,
+    pub label: String,
+    pub implicit_end: bool,
+}
+
+pub(crate) fn timeline_tempos(
+    timeline: &Timeline,
+    context: &[ContextChange],
+    duration: Fraction,
+) -> Result<(BTreeMap<Fraction, f64>, Vec<TempoRamp>)> {
+    let marks = timeline_settings(timeline, context, "tempos", |change| {
+        match (&change.key, &change.value) {
+            (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
+            _ => None,
+        }
+    })?;
+    let mut ramps = Vec::new();
+    let (mut previous_end, mut previous_target) = (ZERO, 120.0);
+    for (range, target, label) in crate::core::context::tempo_ramps(timeline, context, duration)? {
+        use std::ops::Bound::Excluded;
+        if marks
+            .range((Excluded(range.start), Excluded(range.end)))
+            .next()
+            .is_some()
+        {
+            return Err(invalid(
+                "A static @tempo change cannot lie inside a @tempo_ramp",
+            ));
+        }
+        // A mark at the endpoint takes over there, without changing the preceding curve.
+        let from = marks
+            .range(previous_end..=range.start)
+            .next_back()
+            .map_or(previous_target, |(_, &bpm)| bpm);
+        let label = label.unwrap_or_else(|| {
+            if target < from {
+                "rit.".into()
+            } else if target > from {
+                "accel.".into()
+            } else {
+                String::new()
+            }
+        });
+        previous_end = range.end;
+        previous_target = target;
+        ramps.push(TempoRamp {
+            implicit_end: !marks.contains_key(&range.end),
+            range,
+            from,
+            target,
+            label,
+        });
+    }
+    Ok((marks, ramps))
 }
 
 impl Performance {
@@ -288,7 +347,7 @@ impl Performance {
                         for &(_, event) in &source.midi_events[split..] {
                             match event {
                                 MidiEvent::Control(controller, _) if controller < 120 => {
-                                    if let Some(default) = repeat_controller_default(controller) {
+                                    if let Some(default) = controller_default(controller) {
                                         controls
                                             .entry(controller)
                                             .or_insert(MidiEvent::Control(controller, default));
@@ -346,40 +405,22 @@ impl Performance {
                 .chain(&timeline.context_changes)
                 .cloned()
                 .collect();
-            let mut tempos = timeline_settings(timeline, &ctx, "tempos", |change| {
-                match (&change.key, &change.value) {
-                    (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
-                    _ => None,
-                }
-            })?;
+            let (mut tempos, ramps) = timeline_tempos(timeline, &ctx, duration)?;
             tempos.entry(ZERO).or_insert(120.0);
-            let ramps = crate::core::context::tempo_ramps(timeline, &ctx, duration)?;
-            for (range, target_bpm, _) in ramps {
-                if tempos
-                    .range((
-                        std::ops::Bound::Excluded(range.start),
-                        std::ops::Bound::Excluded(range.end),
-                    ))
-                    .next()
-                    .is_some()
-                {
-                    return Err(invalid(
-                        "A static @tempo change cannot lie inside a @tempo_ramp",
-                    ));
-                }
-                let start_bpm = tempos
-                    .range(..=range.start)
-                    .next_back()
-                    .map_or(120.0, |(_, &bpm)| bpm);
+            for ramp in ramps {
+                let range = ramp.range;
                 let steps = ((range.end - range.start).to_f64() * 16.0)
                     .round()
                     .clamp(4.0, 32.0) as u32;
                 let span_len = range.end - range.start;
-                for step in 1..=steps {
+                for step in 1..steps {
                     let at =
                         (range.start + span_len * Fraction::new(step, steps)).checked(span())?;
                     let phase = f64::from(step) / f64::from(steps);
-                    tempos.insert(at, start_bpm + (target_bpm - start_bpm) * phase);
+                    tempos.insert(at, ramp.from + (ramp.target - ramp.from) * phase);
+                }
+                if ramp.implicit_end {
+                    tempos.insert(range.end, ramp.target);
                 }
             }
             let fermata_spans = collect_fermata_spans(timeline);
@@ -585,7 +626,7 @@ fn copy_settings<T: Copy + PartialEq>(
     Ok(())
 }
 
-fn repeat_controller_default(controller: u8) -> Option<u8> {
+pub(crate) fn controller_default(controller: u8) -> Option<u8> {
     match controller {
         7 => Some(100),
         8 | 10 => Some(64),

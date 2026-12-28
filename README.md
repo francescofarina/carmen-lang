@@ -26,7 +26,7 @@
 
 - **Expressive Musical Notation:** Define pitches, durations, chords, rests, dynamics, and 18 performance articulations with a clear, concise syntax.
 - **Hierarchical Structure:** Organize music into independent parameter streams, sequences, multi-voice parts, staves, timelines, movements, and scores.
-- **Programmatic Control & Functional Library:** Use lexical closures (`fn(...) => expr`), negative-aware indexing, loops, and a 12-category library of 186 built-in functions across parameter streams (`make_phrase`, `extract_*`), math, strings, and list combinators.
+- **Programmatic Control & Functional Library:** Use lexical closures (`fn(...) => expr`), negative-aware indexing, loops, and a 12-category library of 191 built-in functions across parameter streams (`make_phrase`, `extract_*`), math, strings, and list combinators.
 - **Harmony, Counterpoint & Set Theory:** Work with 43 named scales, 25 chord qualities (`tonality_map`, `harmonic_path`), Fuxian species 1–5 counterpoint (`counterpoint_species`), 2–6 voice harmonization, Roman numeral harmonic analysis, and all 224 Allen Forte set classes (`forte_name`, `forte_set`, `z_mate`, `row_form`, `invariance_matrix`).
 - **Stochastic, Chaos & Vector Engine:** Generate seeded distributions (`gaussian`, `exponential`, `poisson`, `cauchy`, `beta_dist`), variable-order Markov chains, Brownian bridges, 1D/2D cellular automata, and wave/noise curves mapped to music.
 - **Context & Picture Sync:** Control tempo, time signatures, key signatures, clefs, and SMPTE cues (`23.976`–`60` and `"29.97df"` drop-frame) at any point in the score.

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expose an unambiguous integer seed and its editable range in [composition graph](docs/language_manual.md#inspect-a-composition-graph) JSON.
+- Add Rust APIs to inspect written harmony without playback ornaments, reuse evaluated values for plots, and cancel audio imports, previews and inlay hints.
+
+### Fixed
+
+- Respect explicit tempos at ramp boundaries and use the preceding target for adjacent ramps in playback and notation.
+- Preserve fractional tempos in MIDI rendered by LilyPond 2.26 while keeping scores compatible with LilyPond 2.24.
+- Preserve Carmen tempo ramps, free meter, supported barlines and ties across tempo or meter changes on [MusicXML round trips](docs/language_manual.md#importing-musicxml). Keep free passages unnumbered in Studio’s Instant preview.
+- Keep tuning channels consistent between single-player MIDI clips and the same passage exported for all players.
+- Keep MPE bends, controllers and programs with their part, reserve sustained notes’ channels and order same-tick releases before new attacks.
+- Show exact written lengths in whole notes in CLI summaries.
+- Report initial BPM and playback seconds including repeats and fermatas in MCP `check_score`. Compare the selected movement in `try_passage`.
+- Resolve definitions and references by scope across included drafts. Preserve multiline strings when formatting.
+- Point `--eval` and `--audition` errors to the original file or the supplied expression.
+- Return `[[]]` for `permutations([])` and check the work limit before copying large nested lists.
+
 ## [0.18.2](https://github.com/francescofarina/carmen-lang/compare/v0.18.1...v0.18.2) - 2026-12-27
 
 ### Fixed

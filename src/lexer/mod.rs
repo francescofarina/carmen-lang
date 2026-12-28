@@ -16,6 +16,7 @@ use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 
 mod highlighting;
 
+pub(crate) use highlighting::{draft_tokens, identifier_bindings};
 pub use highlighting::{source_bindings, source_indentation, syntax_spans, SyntaxKind, SyntaxSpan};
 
 /// Represents the different types of tokens that can be produced by the lexer.

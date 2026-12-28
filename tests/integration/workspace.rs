@@ -1582,6 +1582,92 @@ fn written_analysis(source: &str) -> ScoreAnalysis {
 }
 
 #[test]
+fn written_harmony_keeps_ornamented_notes_whole_without_changing_playback() {
+    let Value::Score(score) = run(r#"score { @tempo 120; timeline {
+        part "Clarinet" {
+            @transpose_instrument (-1, -2);
+            1/4 tune(c4, -25) f trill;
+            @tempo 60; 1/4 tune(c4, -25) tremolo;
+            with_grace(1/4 g4 staccato, 1/16 d5); 1/4 ~;
+        };
+        part "Bass" { 1/8 tune(c3, -25); 1/8 ~; 1/2 e3; 1/4 ~; };
+    }; };"#)
+    .unwrap() else {
+        panic!("Expected score")
+    };
+    let zero = Fraction::new(0, 1);
+    let quarter = Fraction::new(1, 4);
+    let half = Fraction::new(1, 2);
+    let release = Fraction::new(3, 4);
+    let analysis = ScoreAnalysis::from_score(&score).unwrap();
+    let harmony = analysis.written_harmony();
+    assert_eq!(
+        harmony.changes,
+        [
+            (zero, vec![1175]),
+            (quarter, vec![400, 1175]),
+            (half, vec![400, 700]),
+            (release, vec![]),
+        ]
+    );
+    let notes: Vec<_> = harmony
+        .notes
+        .iter()
+        .filter(|note| note.voice.part == 0)
+        .map(|note| (note.time.clone(), note.written, note.cents, note.velocity))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            (zero..quarter, "tune(c4, -25)", 5975, 96),
+            (quarter..half, "tune(c4, -25)", 5975, 96),
+            (half..release, "g4", 6700, 96),
+        ]
+    );
+
+    let performance = Performance::from_score(&score).unwrap();
+    let played = &performance.tracks[0].notes;
+    assert!(played.iter().any(|n| n.start < quarter && n.midi == 60));
+    assert!(played.iter().any(|n| quarter < n.start && n.start < half));
+    assert!(carmen_lang::analysis::harmonic_changes(&performance)
+        .iter()
+        .any(|(at, classes)| *at < quarter && classes.contains(&175)));
+}
+
+#[test]
+fn written_harmony_joins_only_tied_pitches_and_keeps_reattacks_across_movements() {
+    let analysis = written_analysis(
+        r#"score {
+            movement "Opening" { timeline { part {
+                1/4 (c4, e4) tie; 1/4 (bs3, g4); 1/4 (c4, g4);
+            }; }; };
+            movement "Answer" { timeline { part { 1/4 (c5, g5); }; }; };
+        };"#,
+    );
+    let harmony = analysis.written_harmony();
+    let zero = Fraction::new(0, 1);
+    let quarter = Fraction::new(1, 4);
+    assert_eq!(
+        harmony.changes,
+        [(zero, vec![0, 400]), (quarter, vec![0, 700])]
+    );
+    let roots: Vec<_> = harmony
+        .notes
+        .iter()
+        .filter(|note| note.cents % 1200 == 0)
+        .map(|note| (note.voice.movement, note.time.clone(), note.written))
+        .collect();
+    assert_eq!(
+        roots,
+        [
+            (0, zero..Fraction::new(1, 2), "c4"),
+            (0, Fraction::new(1, 2)..Fraction::new(3, 4), "c4"),
+            (1, Fraction::new(3, 4)..Fraction::new(1, 1), "c5"),
+        ]
+    );
+}
+
+#[test]
 fn rhythm_alignment_preserves_exact_voice_attacks_and_ignores_sustains_and_rests() {
     let source = include_str!("../fixtures/workspace/interference.carmen");
     let a = written_analysis(source);

@@ -4,9 +4,10 @@ use crate::ast::{Expression, Literal, SpannedExpression, SpannedStatement, State
 use crate::common::fraction::Fraction;
 use crate::core::{PitchClass, PitchClassSet};
 use crate::errors::{Position, Span};
-use crate::interpreter::builtins::{forte_label_for_pcs, function_help, search_functions};
-use crate::lexer::{source_bindings, syntax_spans, SyntaxKind, TokenType};
+use crate::interpreter::builtins::{forte_label_for_pcs, search_functions};
+use crate::lexer::{identifier_bindings, source_bindings, syntax_spans, SyntaxKind, TokenType};
 use crate::project::ProjectSource;
+use crate::EvaluationCancellation;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -141,6 +142,14 @@ pub fn source_completions_detailed(
 }
 
 pub fn source_signature_help(source: &str, cursor: usize) -> Option<SignatureHelp> {
+    signature_help_in_project(source, cursor, [])
+}
+
+pub(crate) fn signature_help_in_project(
+    source: &str,
+    cursor: usize,
+    project_names: impl IntoIterator<Item = String>,
+) -> Option<SignatureHelp> {
     let prefix = source.get(..cursor)?;
     let spans = syntax_spans(source);
     if spans.iter().any(|span| {
@@ -184,7 +193,7 @@ pub fn source_signature_help(source: &str, cursor: usize) -> Option<SignatureHel
                         .len();
                     let ident = &before[start..];
                     if !ident.is_empty() && !ident.starts_with(|c: char| c.is_ascii_digit()) {
-                        let help = function_help(ident)?;
+                        let (_, help) = super::source_hover(source, start, project_names)?;
                         open_call = Some((idx, help));
                         break;
                     }
@@ -281,6 +290,7 @@ pub fn source_definition(
     entry: Option<&Path>,
     drafts: &HashMap<PathBuf, String>,
 ) -> Option<DefinitionTarget> {
+    let entry = entry.filter(|_| source.contains("include"));
     if let Some(path) = include_path_at_cursor(source, cursor, entry) {
         return Some(DefinitionTarget {
             file: Some(path),
@@ -288,34 +298,22 @@ pub fn source_definition(
         });
     }
 
-    let name = identifier_at(source, cursor)?;
-    if let Some(range) = find_declaration_range(source, name) {
-        return Some(DefinitionTarget { file: None, range });
-    }
-
-    if let Some(entry_path) = entry.filter(|_| source.contains("include")) {
-        let mut found: Option<DefinitionTarget> = None;
-        let _ = ProjectSource::outline_with_sources(
-            entry_path,
-            source.to_owned(),
-            drafts,
-            |source_path, text| {
-                if found.is_none() && source_path != entry_path {
-                    if let Some(range) = find_declaration_range(text, name) {
-                        found = Some(DefinitionTarget {
-                            file: Some(source_path.to_path_buf()),
-                            range,
-                        });
-                    }
-                }
-            },
-        );
-        if found.is_some() {
-            return found;
-        }
-    }
-
-    None
+    let mut target = None;
+    visit_references(
+        source,
+        cursor,
+        entry,
+        drafts,
+        |file, text, span, declaration| {
+            if declaration {
+                target = Some(DefinitionTarget {
+                    file: file.map(Path::to_owned),
+                    range: span_byte_range(text, &span),
+                });
+            }
+        },
+    );
+    target
 }
 
 pub fn source_inlay_hints(
@@ -323,7 +321,23 @@ pub fn source_inlay_hints(
     entry: Option<&Path>,
     drafts: &HashMap<PathBuf, String>,
 ) -> Vec<InlayHint> {
+    inlay_hints(source, entry, drafts, None)
+}
+
+fn inlay_hints(
+    source: &str,
+    entry: Option<&Path>,
+    drafts: &HashMap<PathBuf, String>,
+    signal: Option<&EvaluationCancellation>,
+) -> Vec<InlayHint> {
+    let cancelled = || signal.is_some_and(EvaluationCancellation::is_cancelled);
+    if cancelled() {
+        return Vec::new();
+    }
     let mut interpreter = crate::Interpreter::new();
+    if let Some(signal) = signal {
+        interpreter = interpreter.with_cancellation(signal.clone());
+    }
     let statements = if !source.contains("include") {
         let Ok(prog) = crate::parse(source) else {
             return Vec::new();
@@ -334,10 +348,13 @@ pub fn source_inlay_hints(
         let Ok(statements) = super::entry_statements(source) else {
             return Vec::new();
         };
-        if let Some(entry_path) = entry {
+        if let Some(entry_path) = entry.filter(|_| !cancelled()) {
             if let Ok(project) =
                 ProjectSource::expand_with_drafts(entry_path, source.to_owned(), drafts)
             {
+                if cancelled() {
+                    return Vec::new();
+                }
                 if let Ok(prog) = crate::parse(&project.source) {
                     let _ = interpreter.interpret(&prog);
                 }
@@ -348,6 +365,10 @@ pub fn source_inlay_hints(
 
     let mut hints = Vec::new();
     for stmt in &statements {
+        // Ordinary runtime errors retain earlier bindings; cancelled drafts must not.
+        if cancelled() {
+            return Vec::new();
+        }
         collect_stmt_hints(source, stmt, &interpreter, &mut hints);
     }
     hints.sort_by_key(|hint| hint.offset);
@@ -554,11 +575,24 @@ pub fn source_inlay_hints_json(
     entry: Option<&Path>,
     drafts: &HashMap<PathBuf, String>,
 ) -> String {
-    let hints = source_inlay_hints(source, entry, drafts);
+    source_inlay_hints_json_cancellable(source, entry, drafts, None)
+}
+
+/// Like [`source_inlay_hints_json`], returning an empty array on cancellation.
+pub fn source_inlay_hints_json_cancellable(
+    source: &str,
+    entry: Option<&Path>,
+    drafts: &HashMap<PathBuf, String>,
+    signal: Option<&EvaluationCancellation>,
+) -> String {
+    let hints = inlay_hints(source, entry, drafts, signal);
     let mut byte_cursor = 0usize;
     let mut utf16_cursor = 0usize;
     let mut out = Vec::with_capacity(hints.len());
     for hint in hints {
+        if signal.is_some_and(EvaluationCancellation::is_cancelled) {
+            return "[]".into();
+        }
         let offset = clamp_char_boundary(source, hint.offset);
         if offset >= byte_cursor {
             utf16_cursor += source[byte_cursor..offset].encode_utf16().count();
@@ -605,7 +639,7 @@ pub fn source_code_actions_json(
 fn include_path_at_cursor(source: &str, cursor: usize, entry: Option<&Path>) -> Option<PathBuf> {
     let base_dir = entry?.parent()?;
     let root = base_dir.canonicalize().ok()?;
-    let tokens = crate::tokenize(source).ok()?;
+    let tokens = crate::lexer::draft_tokens(source);
     for pair in tokens.windows(2) {
         if matches!(&pair[0].token_type, TokenType::Identifier(kw) if kw == "include") {
             if let TokenType::String(rel) = &pair[1].token_type {
@@ -626,79 +660,53 @@ fn include_path_at_cursor(source: &str, cursor: usize, entry: Option<&Path>) -> 
     None
 }
 
-fn find_declaration_range(source: &str, name: &str) -> Option<Range<usize>> {
-    let tokens = crate::tokenize(source).ok()?;
-    let mut index = 0;
-    while index + 1 < tokens.len() {
-        match &tokens[index].token_type {
-            TokenType::Let | TokenType::Def => {
-                if let TokenType::Identifier(ident) = &tokens[index + 1].token_type {
-                    if ident == name {
-                        return Some(span_byte_range(source, &tokens[index + 1].span));
-                    }
-                }
-            }
-            TokenType::Identifier(kw) if kw == "control" => {
-                if let TokenType::Identifier(ident) = &tokens[index + 1].token_type {
-                    if ident == name {
-                        return Some(span_byte_range(source, &tokens[index + 1].span));
-                    }
-                }
-            }
-            TokenType::Part => {
-                if let TokenType::String(part_name) = &tokens[index + 1].token_type {
-                    if part_name == name {
-                        return Some(span_byte_range(source, &tokens[index + 1].span));
-                    }
-                }
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
-}
-
-pub(crate) fn identifier_occurrences(source: &str, name: &str) -> Vec<Range<usize>> {
-    if let Ok(tokens) = crate::tokenize(source) {
-        let mut ranges = Vec::new();
-        for token in tokens {
-            if let TokenType::Identifier(ident) = token.token_type {
-                if ident == name {
-                    ranges.push(span_byte_range(source, &token.span));
-                }
-            }
-        }
-        return ranges;
-    }
-    let mut ranges = Vec::new();
-    let comment_or_str: Vec<_> = syntax_spans(source)
-        .into_iter()
-        .filter(|s| matches!(s.kind, SyntaxKind::Comment | SyntaxKind::String))
-        .collect();
-    let bytes = source.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            if &source[start..i] == name
-                && !comment_or_str
-                    .iter()
-                    .any(|s| s.range.start <= start && start < s.range.end)
-            {
-                ranges.push(start..i);
-            }
+/// Resolve in evaluation order, then map locations back to the original drafts.
+pub(crate) fn visit_references(
+    source: &str,
+    cursor: usize,
+    entry: Option<&Path>,
+    drafts: &HashMap<PathBuf, String>,
+    mut visit: impl FnMut(Option<&Path>, &str, Span, bool),
+) {
+    let Some(name) = identifier_at(source, cursor) else {
+        return;
+    };
+    let project = entry
+        .filter(|_| source.contains("include"))
+        .and_then(|path| ProjectSource::for_navigation(path, source.to_owned(), drafts));
+    let expanded = project.as_ref().map_or(source, |p| p.source.as_str());
+    let origin = |line| {
+        if let Some(project) = &project {
+            let (path, text, line, entry) = project.line_origin(line);
+            ((!entry).then_some(path), text, line)
         } else {
-            i += 1;
+            (None, source, line)
+        }
+    };
+    let prefix = &source[..cursor];
+    let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+    let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+    let occurrences = identifier_bindings(expanded, name);
+    let Some(&(_, target)) = occurrences.iter().find(|(span, _)| {
+        let (file, _, local_line) = origin(span.start.line);
+        file.is_none()
+            && local_line == line
+            && (span.start.column..=span.end.column).contains(&column)
+    }) else {
+        return;
+    };
+    for (mut span, binding) in occurrences {
+        if binding == target {
+            let declaration = Some(span) == target;
+            let (file, text, local_line) = origin(span.start.line);
+            span.start.line = local_line;
+            span.end.line = local_line;
+            visit(file, text, span, declaration);
         }
     }
-    ranges
 }
 
-pub(crate) fn identifier_at(source: &str, cursor: usize) -> Option<&str> {
+fn identifier_at(source: &str, cursor: usize) -> Option<&str> {
     super::identifier_range(source, cursor)
         .filter(|r| !r.is_empty())
         .map(|r| &source[r])
@@ -845,9 +853,10 @@ fn extract_bad_identifier(
             return Some((bad, range));
         }
     }
-    let occurrences = identifier_occurrences(source, &bad);
-    let best = occurrences
+    let best = identifier_bindings(source, &bad)
         .into_iter()
+        .map(|(span, _)| span_byte_range(source, &span))
+        .filter(|range| source[range.clone()] == bad)
         .min_by_key(|r| r.start.abs_diff(sel_start))?;
     Some((bad, best))
 }
@@ -1117,6 +1126,34 @@ mod tests {
         let sig3 = source_signature_help(kw, kw.len()).unwrap();
         assert_eq!(sig3.name, "chord");
         assert_eq!(sig3.active_parameter, 3);
+
+        let shadowed = "def transform(chord) { chord(c4, ";
+        assert!(source_signature_help(shadowed, shadowed.len()).is_none());
+        assert!(signature_help_in_project(kw, kw.len(), ["chord".into()]).is_none());
+    }
+
+    #[test]
+    fn definitions_follow_initializers_loops_lambdas_and_rebindings() {
+        let source = concat!(
+            "let motif = [c4];\n",
+            "for (motif in motif) { let motif = motif; motif; };\n",
+            "map(motif, fn(motif) => motif);\n",
+            "let motif = motif; motif;\n",
+        );
+        let offsets: Vec<_> = source.match_indices("motif").map(|(i, _)| i).collect();
+        for (i, expected) in [0, 1, 0, 3, 1, 3, 0, 7, 7, 9, 0, 9].into_iter().enumerate() {
+            let target = source_definition(source, offsets[i], None, &HashMap::new()).unwrap();
+            assert_eq!(target.range.start, offsets[expected], "occurrence {i}");
+        }
+        let source = "part \"Flute\" { 1/4 c4; }; Flute;";
+        let target = source_definition(
+            source,
+            source.rfind("Flute").unwrap(),
+            None,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(&source[target.range], "\"Flute\"");
     }
 
     #[test]
@@ -1151,7 +1188,54 @@ mod tests {
             .is_some_and(|p| p.ends_with("defs.carmen")));
         assert_eq!(sym_target.range, 4..16);
 
+        let draft = "def local(shared_theme) { shared_theme; };\nlet shared_theme = c4;\n";
+        let drafts = HashMap::from([(inc.clone(), draft.to_owned())]);
+        let source = "include \"defs.carmen\";\nlet shared_theme = shared_theme; shared_theme;";
+        let rhs = source.find("= shared_theme").unwrap() + 2;
+        let target = source_definition(source, rhs, Some(&entry), &drafts).unwrap();
+        assert_eq!(target.file.as_ref(), Some(&inc));
+        assert_eq!(target.range.start, draft.rfind("shared_theme").unwrap());
+        let last = source.rfind("shared_theme").unwrap();
+        let target = source_definition(source, last, Some(&entry), &drafts).unwrap();
+        assert_eq!(target.file, None);
+        assert_eq!(target.range.start, source.find("shared_theme").unwrap());
+
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn navigation_keeps_valid_nested_drafts_but_never_resolves_outside_the_entry_folder() {
+        let entry = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/return-project/Return.carmen");
+        let root = entry.parent().unwrap().canonicalize().unwrap();
+        let phrases = root.join("Material/Phrases.carmen");
+        let outside = root
+            .join("../workspace/gesture-study.carmen")
+            .canonicalize()
+            .unwrap();
+        let drafts = HashMap::from([
+            (
+                root.join("Material/Sections.carmen"),
+                "include \"Missing.carmen\";\ninclude \"Phrases.carmen\";\n".to_owned(),
+            ),
+            (phrases.clone(), "let theme = d4;".to_owned()),
+            (outside, "let forbidden = f4;".to_owned()),
+        ]);
+        let source = concat!(
+            "include \"Material/Sections.carmen\";\n",
+            "include \"../workspace/gesture-study.carmen\";\n",
+            "let solo = theme;\nforbidden;\n",
+            "include \"unfinished",
+        );
+        let definition =
+            |name| source_definition(source, source.find(name).unwrap(), Some(&entry), &drafts);
+        assert_eq!(
+            definition("Sections.carmen").unwrap().file,
+            Some(root.join("Material/Sections.carmen"))
+        );
+        assert_eq!(definition("theme").unwrap().file, Some(phrases));
+        assert!(definition("gesture-study").is_none());
+        assert!(definition("forbidden").is_none());
     }
 
     #[test]

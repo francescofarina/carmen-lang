@@ -1,19 +1,17 @@
 //! Comment-preserving source formatter for Carmen files.
 
 use crate::errors::Result;
+use crate::lexer::{syntax_spans, SyntaxKind};
 
 /// Format valid Carmen source code while preserving comments, strings, and line groupings.
 pub fn format_source(source: &str) -> Result<String> {
     crate::editor::entry_statements(source)?;
-    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
-    let raw_lines: Vec<&str> = normalized.split('\n').collect();
-
-    let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len());
-    let mut stack: Vec<char> = Vec::new();
+    let mut out_lines = Vec::new();
+    let mut depth = 0usize;
     let mut in_block_comment = false;
     let mut prev_blank = true; // trims leading blank lines
 
-    for raw in raw_lines {
+    for raw in logical_lines(source) {
         let trimmed_end = raw.trim_end_matches([' ', '\t']);
         if in_block_comment {
             let trimmed_start = trimmed_end.trim_start_matches([' ', '\t']);
@@ -23,7 +21,7 @@ pub fn format_source(source: &str) -> Result<String> {
                     prev_blank = true;
                 }
             } else {
-                let indent = "    ".repeat(stack.len());
+                let indent = "    ".repeat(depth);
                 out_lines.push(format!("{indent} {trimmed_start}"));
                 prev_blank = false;
             }
@@ -41,9 +39,8 @@ pub fn format_source(source: &str) -> Result<String> {
         }
 
         let leading_closers = count_leading_closers(content);
-        let indent_depth = stack.len().saturating_sub(leading_closers);
-        let formatted_content = normalize_line_spacing(content, &mut in_block_comment);
-        update_delimiter_stack(content, &mut stack, &mut false);
+        let indent_depth = depth.saturating_sub(leading_closers);
+        let formatted_content = normalize_line_spacing(content, &mut in_block_comment, &mut depth);
 
         let indent = "    ".repeat(indent_depth);
         out_lines.push(format!("{indent}{formatted_content}"));
@@ -59,6 +56,32 @@ pub fn format_source(source: &str) -> Result<String> {
         result.push('\n');
     }
     Ok(result)
+}
+
+// Keep each string on one logical line so even its original line endings survive.
+fn logical_lines(source: &str) -> impl Iterator<Item = &str> {
+    let mut strings = syntax_spans(source)
+        .into_iter()
+        .filter(|span| span.kind == SyntaxKind::String)
+        .peekable();
+    let mut start = 0;
+    source
+        .match_indices(['\r', '\n'])
+        .chain(std::iter::once((source.len(), "")))
+        .filter_map(move |(end, _)| {
+            while strings.next_if(|s| s.range.end <= end).is_some() {}
+            if end < start || strings.peek().is_some_and(|s| s.range.contains(&end)) {
+                return None;
+            }
+            let line = &source[start..end];
+            start = end
+                + if source[end..].starts_with("\r\n") {
+                    2
+                } else {
+                    1
+                };
+            Some(line)
+        })
 }
 
 fn scan_block_comment_only(line: &str) -> bool {
@@ -85,69 +108,7 @@ fn count_leading_closers(line: &str) -> usize {
     count
 }
 
-fn update_delimiter_stack(line: &str, stack: &mut Vec<char>, started_in_block: &mut bool) {
-    let chars: Vec<char> = line.chars().collect();
-    let mut i = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut in_block = *started_in_block;
-
-    while i < chars.len() {
-        let ch = chars[i];
-        if in_block {
-            if ch == '*' && chars.get(i + 1) == Some(&'/') {
-                in_block = false;
-                i += 2;
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == '/' && chars.get(i + 1) == Some(&'/') {
-            break;
-        }
-        if ch == '/' && chars.get(i + 1) == Some(&'*') {
-            in_block = true;
-            i += 2;
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' | '[' | '(' => stack.push(ch),
-            '}' => {
-                if let Some(pos) = stack.iter().rposition(|c| *c == '{') {
-                    stack.drain(pos..);
-                }
-            }
-            ']' => {
-                if let Some(pos) = stack.iter().rposition(|c| *c == '[') {
-                    stack.drain(pos..);
-                }
-            }
-            ')' => {
-                if let Some(pos) = stack.iter().rposition(|c| *c == '(') {
-                    stack.drain(pos..);
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    *started_in_block = in_block;
-}
-
-fn normalize_line_spacing(line: &str, in_block_comment: &mut bool) -> String {
+fn normalize_line_spacing(line: &str, in_block_comment: &mut bool, depth: &mut usize) -> String {
     let chars: Vec<char> = line.chars().collect();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
@@ -212,6 +173,11 @@ fn normalize_line_spacing(line: &str, in_block_comment: &mut bool) -> String {
             pending_space = !out.is_empty();
             i += 1;
             continue;
+        }
+        match ch {
+            '{' | '[' | '(' => *depth += 1,
+            '}' | ']' | ')' => *depth = depth.saturating_sub(1),
+            _ => {}
         }
         if matches!(ch, ',' | ';') {
             out.push(ch);
