@@ -175,10 +175,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     "Usage: --eval <entry.carmen> <expression>".into(),
                 ));
             };
-            let source = read_file_source(file, None)?;
-            let trial = crate::editor::experiment_source(&source.source, expression)
-                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
-            let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let value = evaluate_experiment(file, expression, None)?;
             if !matches!(value, Value::Nil) {
                 println!("{value}");
             }
@@ -190,10 +187,7 @@ fn run_cli_app() -> Result<(), ErrorSource> {
                     "Usage: --audition <entry.carmen> <expression> <preview.wav>".into(),
                 ));
             };
-            let source = read_file_source(file, Some(destination))?;
-            let trial = crate::editor::experiment_source(&source.source, expression)
-                .map_err(|error| ErrorSource::Cli(error.to_string()))?;
-            let value = run(&trial).map_err(|error| ErrorSource::Cli(error.to_string()))?;
+            let value = evaluate_experiment(file, expression, Some(destination))?;
             let preview = crate::audition::render(&value).map_err(ErrorSource::Cli)?;
             write_export_file(destination, |file| {
                 file.write_all(&preview.wav).map_err(|error| {
@@ -648,13 +642,37 @@ fn read_file_source(filename: &str, output: Option<&str>) -> Result<ProjectSourc
 
 fn report_file_error(source: &ProjectSource, error: CarmenError) -> ErrorSource {
     let diagnostic = source.diagnose(error);
-    let _ = reporter::report(
-        &mut io::stderr(),
+    report_source_error(
         diagnostic.source,
-        &diagnostic.error,
+        diagnostic.error,
         &diagnostic.path.to_string_lossy(),
-    );
+    )
+}
+
+fn report_source_error(source: &str, error: CarmenError, filename: &str) -> ErrorSource {
+    let _ = reporter::report(&mut io::stderr(), source, &error, filename);
     ErrorSource::Cli(String::new())
+}
+
+fn evaluate_experiment(
+    filename: &str,
+    expression: &str,
+    output: Option<&str>,
+) -> Result<Value, ErrorSource> {
+    let project = read_file_source(filename, output)?;
+    let report_expression = |error| report_source_error(expression, error, "<expression>");
+    let trial =
+        crate::editor::experiment_source(&project.source, expression).map_err(report_expression)?;
+    run(&trial).map_err(|mut error| {
+        // The expression starts on a fresh line outside the project's include map.
+        let prefix_lines = project.source.split('\n').count();
+        if error.span.start.line <= prefix_lines {
+            return report_file_error(&project, error);
+        }
+        error.span.start.line -= prefix_lines;
+        error.span.end.line -= prefix_lines;
+        report_expression(error)
+    })
 }
 
 /// Executes a Carmen script file and prints the result.

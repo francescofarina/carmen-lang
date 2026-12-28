@@ -1,11 +1,10 @@
 use super::{byte_offset, project_drafts, text_range, Document, Documents};
 use crate::ast::{Expression, Literal, SpannedExpression, SpannedStatement, Statement};
 use crate::editor::{
-    entry_statements, format_source, identifier_at, identifier_occurrences, source_code_actions,
-    source_definition, source_inlay_hints, span_byte_range,
+    entry_statements, format_source, source_code_actions, source_definition, source_inlay_hints,
+    span_byte_range, visit_references,
 };
 use crate::errors::Span;
-use crate::project::ProjectSource;
 use lsp_server::{Request, Response};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -77,38 +76,28 @@ fn references(params: &Value, docs: &Documents) -> Value {
     let Some((uri, doc, cursor)) = doc_and_cursor(params, docs) else {
         return json!([]);
     };
-    let Some(name) = identifier_at(&doc.text, cursor) else {
-        return json!([]);
-    };
-
+    let include_declaration = params["context"]["includeDeclaration"]
+        .as_bool()
+        .unwrap_or(true);
     let mut locations = Vec::new();
-    let mut seen_uris = HashSet::new();
-    for range in identifier_occurrences(&doc.text, name) {
-        locations.push(json!({
-            "uri": uri,
-            "range": text_range(&doc.text, range),
-        }));
-    }
-    seen_uris.insert(uri.to_string());
-
-    if let Some(entry_path) = doc.path.as_ref().filter(|_| doc.text.contains("include")) {
-        let _ = ProjectSource::outline_with_sources(
-            entry_path,
-            doc.text.clone(),
-            &project_drafts(docs),
-            |source_path, text| {
-                let target_uri = uri_for_path(source_path, docs);
-                if seen_uris.insert(target_uri.clone()) {
-                    for range in identifier_occurrences(text, name) {
-                        locations.push(json!({
-                            "uri": target_uri,
-                            "range": text_range(text, range),
-                        }));
-                    }
+    let mut seen = HashSet::new();
+    visit_references(
+        &doc.text,
+        cursor,
+        doc.path.as_deref(),
+        &project_drafts(docs),
+        |file, text, span, declaration| {
+            if !declaration || include_declaration {
+                let target = file.map_or_else(|| uri.to_owned(), |path| uri_for_path(path, docs));
+                if seen.insert((target.clone(), span.start.line, span.start.column)) {
+                    locations.push(json!({
+                        "uri": target,
+                        "range": text_range(text, span_byte_range(text, &span)),
+                    }));
                 }
-            },
-        );
-    }
+            }
+        },
+    );
 
     Value::Array(locations)
 }

@@ -111,6 +111,36 @@ fn evaluation_limits_report_errors_and_allow_the_next_command() {
 }
 
 #[test]
+fn permutations_check_nested_music_before_returning_to_the_interpreter() {
+    use carmen_lang::{
+        errors::{ErrorSource, Position, Span},
+        interpreter::builtins::BuiltinRegistry,
+    };
+
+    // Calling the builtin directly excludes the interpreter's post-return budget check.
+    let phrase = run("[1/8 c4, 1/8 d4, 1/8 e4, 1/8 f4] * 4;").unwrap();
+    let input = Value::List(vec![phrase; 7]);
+    let span = Span::single(Position::start());
+    let error = BuiltinRegistry::new()
+        .call("permutations", &[input], &[], &span)
+        .unwrap_err();
+    assert_eq!(
+        error.source,
+        ErrorSource::Runtime("Evaluation exceeded its work limit".into())
+    );
+    assert_eq!(error.span, span);
+}
+
+#[test]
+fn permutations_keep_heap_order_and_include_the_empty_arrangement() {
+    assert_eq!(run("permutations([]);").unwrap(), run("[[]];").unwrap());
+    assert_eq!(
+        run("permutations([c4, d4, e4]);").unwrap(),
+        run("[[c4,d4,e4], [d4,c4,e4], [e4,c4,d4], [c4,e4,d4], [d4,e4,c4], [e4,d4,c4]];").unwrap()
+    );
+}
+
+#[test]
 fn rhythmic_arithmetic_reduces_before_checking_storage_range() {
     let sum = Fraction::new(1, 65536) + Fraction::new(1, 65536);
     assert_eq!(sum, Fraction::new(1, 32768));

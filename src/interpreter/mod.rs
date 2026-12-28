@@ -186,7 +186,7 @@ impl fmt::Display for Value {
 
                 if !part.staves.is_empty() {
                     result.push_str(&format!(
-                        " ({} staves, {} events, {:.1}s)",
+                        " ({} staves, {} events, {} whole notes)",
                         part.staves.len(),
                         event_count,
                         part.total_duration()
@@ -218,7 +218,7 @@ impl fmt::Display for Value {
                     }
                 } else {
                     result.push_str(&format!(
-                        " ({} events, {:.1}s)",
+                        " ({} events, {} whole notes)",
                         event_count,
                         part.total_duration()
                     ));
@@ -233,7 +233,7 @@ impl fmt::Display for Value {
                 let voice_str = if voices_count == 1 { "voice" } else { "voices" };
                 write!(
                     f,
-                    "Staff {} ({} {}, {} events, {:.1}s)",
+                    "Staff {} ({} {}, {} events, {} whole notes)",
                     staff.number,
                     voices_count,
                     voice_str,
@@ -248,7 +248,7 @@ impl fmt::Display for Value {
                     timeline.parts.iter().map(|p| p.staves.len().max(1)).sum();
 
                 let mut result = format!(
-                    "Timeline ({} parts, {} staves, {} events, {:.1}s)",
+                    "Timeline ({} parts, {} staves, {} events, {} whole notes)",
                     timeline.parts.len(),
                     total_staves,
                     total_events,
@@ -300,7 +300,7 @@ impl fmt::Display for Value {
                     .map(|p| p.total_event_count())
                     .sum();
                 result.push_str(&format!(
-                    " ({} parts, {} events, {:.1}s)",
+                    " ({} parts, {} events, {} whole notes)",
                     movement.timeline.parts.len(),
                     total_events,
                     movement.total_duration()
@@ -347,7 +347,7 @@ impl fmt::Display for Value {
                     let total_events: usize = parts.map(Part::total_event_count).sum();
 
                     result.push_str(&format!(
-                        " ({} movements, {} parts total, {} events, {:.1}s)",
+                        " ({} movements, {} parts total, {} events, {} whole notes)",
                         score.movements.len(),
                         total_parts,
                         total_events,
@@ -381,7 +381,7 @@ impl fmt::Display for Value {
                     let total_events: usize =
                         timeline.parts.iter().map(|p| p.total_event_count()).sum();
                     result.push_str(&format!(
-                        " ({} parts, {} events, {:.1}s)",
+                        " ({} parts, {} events, {} whole notes)",
                         timeline.parts.len(),
                         total_events,
                         score.total_duration()

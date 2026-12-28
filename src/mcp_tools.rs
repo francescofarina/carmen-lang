@@ -1,4 +1,5 @@
 use crate::analysis::{harmonic_changes, FormChangeKind, ScoreAnalysis};
+use crate::audio::Clock;
 use crate::common::utils::quote;
 use crate::core::{EventContent, Score};
 use crate::editor::{passage_trial_source, source_graph};
@@ -35,7 +36,7 @@ pub(super) fn extra_tools() -> [Value; 8] {
         ),
         tool(
             "check_score",
-            "Evaluate Carmen source or file path (with includes) and inspect score summary.",
+            "Evaluate Carmen source or file path (with includes). Reports written whole notes, playback seconds and initial playback tempo in BPM.",
             json!({
                 "source": {"type": "string"},
                 "path": {"type": "string"}
@@ -79,7 +80,7 @@ pub(super) fn extra_tools() -> [Value; 8] {
         ),
         tool(
             "try_passage",
-            "Apply a trial Carmen expression to one written voice over a range of bars and validate the revised score.",
+            "Apply a trial expression to one voice and compare the selected movement (one-based, default 1) on its written bars.",
             json!({
                 "source": {"type": "string"},
                 "voice": {"type": "string"},
@@ -163,15 +164,25 @@ fn load_score(args: &Value) -> Result<(Score, String), String> {
 fn check_score(args: &Value) -> Result<Value, String> {
     let (score, _) = load_score(args)?;
     let (performance, movements) =
-        Performance::from_score_with_movements(&score).map_err(|e| e.to_string())?;
+        Performance::delivery_with_movements(&score).map_err(|e| e.to_string())?;
     let analysis = ScoreAnalysis::from_score(&score).map_err(|e| e.to_string())?;
     let parts: Vec<_> = analysis
         .voices
         .iter()
         .map(|v| v.address.name.clone())
         .collect();
-    let seconds = performance_seconds(&performance);
-    let initial_tempo = performance.tempos.values().next().copied().unwrap_or(120);
+    let seconds = Clock::new(&performance).seconds(performance.length.to_f64());
+    let micros = performance
+        .tempos
+        .first_key_value()
+        .map_or(500_000.0, |(_, &us)| f64::from(us));
+    let bpm = 60_000_000.0 / micros;
+    // Preserve integer BPM when rounding to MIDI microseconds accounts for the difference.
+    let initial_tempo = if (60_000_000.0 / bpm.round()).round() == micros {
+        json!(bpm.round() as u32)
+    } else {
+        json!(bpm)
+    };
     let initial_meter = performance
         .meters
         .values()
@@ -181,7 +192,7 @@ fn check_score(args: &Value) -> Result<Value, String> {
         .unwrap_or_else(|| "4/4".to_string());
     Ok(json!({
         "valid": true,
-        "wholeNotes": performance.length.to_string(),
+        "wholeNotes": score.total_duration().to_string(),
         "seconds": seconds,
         "tempo": initial_tempo,
         "meter": initial_meter,
@@ -190,32 +201,6 @@ fn check_score(args: &Value) -> Result<Value, String> {
         "parts": parts,
         "sections": analysis.form_sections().len(),
     }))
-}
-
-fn performance_seconds(performance: &Performance) -> f64 {
-    let total = performance.length;
-    if total.numerator == 0 {
-        return 0.0;
-    }
-    let mut elapsed = 0.0;
-    let mut cursor = crate::common::fraction::Fraction::new(0, 1);
-    let mut current_bpm = 120u32;
-    for (&at, &bpm) in &performance.tempos {
-        if at >= total {
-            break;
-        }
-        if at > cursor {
-            let span = (at - cursor).to_f64();
-            elapsed += span * 4.0 * 60.0 / f64::from(current_bpm.max(1));
-            cursor = at;
-        }
-        current_bpm = bpm;
-    }
-    if total > cursor {
-        let span = (total - cursor).to_f64();
-        elapsed += span * 4.0 * 60.0 / f64::from(current_bpm.max(1));
-    }
-    elapsed
 }
 
 fn compare_scores(args: &Value) -> Result<Value, String> {
@@ -407,23 +392,37 @@ fn try_passage(args: &Value) -> Result<Value, String> {
     let voice = args["voice"]
         .as_str()
         .ok_or_else(|| "Expected a string argument named 'voice'".to_string())?;
-    let first = args["first_bar"]
-        .as_u64()
-        .ok_or_else(|| "Expected an integer argument named 'first_bar'".to_string())?
-        as usize;
-    let last = args["last_bar"]
-        .as_u64()
-        .ok_or_else(|| "Expected an integer argument named 'last_bar'".to_string())?
-        as usize;
+    let number = |name: &str| {
+        args[name]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&n| n > 0)
+            .ok_or_else(|| format!("Expected a positive integer argument named '{name}'"))
+    };
+    let first = number("first_bar")?;
+    let last = number("last_bar")?;
     let expression = args["expression"]
         .as_str()
         .ok_or_else(|| "Expected a string argument named 'expression'".to_string())?;
-    let movement = args["movement"].as_u64().unwrap_or(1) as usize;
+    let movement = if args["movement"].is_null() {
+        1
+    } else {
+        number("movement")?
+    };
 
-    let before = super::score(source).map_err(|e| format!("Before: {e}"))?;
+    let select = |source: &str, label: &str| {
+        let score = super::score(source).map_err(|e| format!("{label}: {e}"))?;
+        if !score.is_multi_movement() && movement == 1 {
+            return Ok(score);
+        }
+        score
+            .movement_score(movement)
+            .ok_or_else(|| format!("No movement {movement}"))
+    };
+    let before = select(source, "Before")?;
     let revised_source = passage_trial_source(source, voice, movement, first, last, expression)
         .map_err(|e| e.to_string())?;
-    let after = super::score(&revised_source).map_err(|e| format!("Trial: {e}"))?;
+    let after = select(&revised_source, "Trial")?;
     let comparison = super::compare(&before, &after, None)?;
     Ok(json!({
         "valid": true,

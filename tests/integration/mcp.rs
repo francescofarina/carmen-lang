@@ -179,6 +179,8 @@ fn mcp_exposes_eight_composition_and_theory_tools() {
         json!({"name":"check_score", "arguments":{"path":main_file.to_string_lossy()}}),
     );
     assert_eq!(path_check["result"]["structuredContent"]["valid"], true);
+    assert_eq!(path_check["result"]["structuredContent"]["tempo"], 120);
+    assert_eq!(path_check["result"]["structuredContent"]["seconds"], 2.0);
     assert_eq!(
         path_check["result"]["structuredContent"]["tracks"],
         json!(["Flute"])
@@ -227,6 +229,67 @@ fn mcp_exposes_eight_composition_and_theory_tools() {
         .as_str()
         .unwrap()
         .contains("transform_passage"));
+    assert_eq!(
+        trial["result"]["structuredContent"]["comparison"]["status"],
+        "comparable"
+    );
+
+    let suite = include_str!("../fixtures/score_fidelity/two_movements.carmen");
+    let piano_trial = |movement: i32| {
+        json!({"name":"try_passage", "arguments":{
+            "source":suite, "voice":"Piano", "movement":movement, "first_bar":1, "last_bar":1,
+            "expression":"transpose(phrase, 2)"
+        }})
+    };
+    let trial = send(9, "tools/call", piano_trial(2));
+    let comparison = &trial["result"]["structuredContent"]["comparison"];
+    assert_eq!(comparison["status"], "comparable");
+    assert_eq!(comparison["changes"][0]["kinds"], json!(["pitch"]));
+    assert_eq!(comparison["changes"][0]["startWholeNotes"], "0/1");
+    let invalid_trial = send(14, "tools/call", piano_trial(-1));
+    assert_eq!(invalid_trial["result"]["isError"], true);
+
+    for (id, source, written, seconds, bpm) in [
+        (10, suite, "1/1", 2.333334, 120.0),
+        (
+            11,
+            r#"score { @tempo 120; timeline { part "P" { 1/1 c4; @tempo 60; 1/2 d4 fermata; }; }; };"#,
+            "3/2",
+            5.5,
+            120.0,
+        ),
+        (
+            12,
+            include_str!("../fixtures/workspace/gesture-study.carmen"),
+            "2/1",
+            10.0,
+            96.0,
+        ),
+        (
+            13,
+            r#"score { @tempo 120; timeline { @tempo_ramp (0, 1/4, 60); part "P" { 1/2 c4; }; }; };"#,
+            "1/2",
+            1.634524,
+            120.0,
+        ),
+        (
+            15,
+            r#"score { @tempo 84.5; timeline { part "P" { 1/1 c4; }; }; };"#,
+            "1/1",
+            2.840236,
+            84.5,
+        ),
+    ] {
+        let response = send(
+            id,
+            "tools/call",
+            json!({"name":"check_score", "arguments":{"source":source}}),
+        );
+        let summary = &response["result"]["structuredContent"];
+        assert_eq!(summary["wholeNotes"], written, "{response}");
+        assert!((summary["seconds"].as_f64().unwrap() - seconds).abs() < 1e-6);
+        assert!((summary["tempo"].as_f64().unwrap() - bpm).abs() < 1e-4);
+    }
 
     let theory = send(
         8,

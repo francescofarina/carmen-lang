@@ -11,7 +11,7 @@ use crate::core::{
     MetadataValue, MusicalEvent, Part, Score,
 };
 use crate::errors::{Position, Result, Span};
-use crate::performance::invalid;
+use crate::performance::{invalid, timeline_tempos};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -1302,6 +1302,7 @@ fn write_initial_context(
     out: &mut String,
     staves: &[Staff],
     measure: &Measure,
+    starts_free: bool,
     grid: u32,
     transposition: Option<(i8, i8)>,
 ) {
@@ -1314,7 +1315,9 @@ fn write_initial_context(
             initial.push_str(&key_element(index + 1, key));
         }
     }
-    if let Some((n, d)) = measure.meter {
+    if starts_free {
+        initial.push_str("<time><senza-misura/></time>");
+    } else if let Some((n, d)) = measure.meter {
         write!(
             initial,
             "<time><beats>{n}</beats><beat-type>{d}</beat-type></time>"
@@ -1335,6 +1338,10 @@ fn write_initial_context(
     if !initial.is_empty() {
         writeln!(out, "<attributes>{initial}</attributes>").unwrap();
     }
+}
+
+fn write_metronome(out: &mut String, bpm: f64) {
+    writeln!(out, "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{bpm}</per-minute></metronome></direction-type><sound tempo=\"{bpm}\"/></direction>").unwrap();
 }
 
 fn voice_marks(
@@ -1367,7 +1374,7 @@ fn voice_marks(
         .into_iter()
         .flat_map(|map| map.range(measure.start..measure.end))
     {
-        writeln!(marks.entry(at).or_default(), "<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>{bpm}</per-minute></metronome></direction-type><sound tempo=\"{bpm}\"/></direction>").unwrap();
+        write_metronome(marks.entry(at).or_default(), bpm);
     }
     marks
 }
@@ -1408,20 +1415,14 @@ impl MusicXmlExporter {
         if meter.values().any(|&(n, d)| n == 0 || d == 0) {
             return Err(invalid("MusicXML needs positive time-signature terms"));
         }
-        let tempo = timeline_settings(timeline, &global, "tempos", |change| {
-            match (&change.key, &change.value) {
-                (MetadataKey::Tempo, MetadataValue::Number(bpm)) => Some(*bpm),
-                _ => None,
-            }
-        })?;
+        let length = checked(timeline.total_duration())?;
+        let (tempo, ramps) = timeline_tempos(timeline, &global, length)?;
         if let Some((&at, _)) = tempo
             .iter()
             .find(|(_, bpm)| !bpm.is_finite() || **bpm <= 0.0)
         {
             return Err(invalid(format!("Invalid tempo at {at} whole notes")));
         }
-        let length = checked(timeline.total_duration())?;
-        let ramps = crate::core::context::tempo_ramps(timeline, &global, length)?;
         let rehearsal = rehearsal_marks(timeline, &global)?;
         if length == ZERO || timeline.parts.is_empty() {
             return Err(invalid("MusicXML needs a score with timed material"));
@@ -1470,6 +1471,7 @@ impl MusicXmlExporter {
                     out.push(Measure {
                         start: cursor,
                         end: next,
+                        // Free-meter segments must stay implicit so readers don't number them.
                         partial: true,
                         meter: None,
                     });
@@ -1523,9 +1525,9 @@ impl MusicXmlExporter {
         for &at in tempo.keys().chain(rehearsal.keys()) {
             include_denominator(&mut grid, at)?;
         }
-        for (range, _, _) in &ramps {
-            include_denominator(&mut grid, range.start)?;
-            include_denominator(&mut grid, range.end)?;
+        for ramp in &ramps {
+            include_denominator(&mut grid, ramp.range.start)?;
+            include_denominator(&mut grid, ramp.range.end)?;
         }
         let parts: Vec<_> = timeline
             .parts
@@ -1594,11 +1596,20 @@ impl MusicXmlExporter {
                 if let Some(m) = bar.meter {
                     active_meter = m;
                 }
-                let is_pickup = bar_index == 0 && bar.partial;
-                let implicit = if bar.partial { " implicit=\"yes\"" } else { "" };
+                let starts_free = free_spans
+                    .binary_search_by_key(&bar.start, |span| span.start)
+                    .is_ok();
+                let is_pickup = bar_index == 0 && pickup.is_some();
+                let implicit = if bar.partial
+                    && (is_pickup || starts_free || bar_index > 0 || bar.end == length)
+                {
+                    " implicit=\"yes\""
+                } else {
+                    ""
+                };
                 let bar_number = bar_index + usize::from(pickup.is_none());
                 writeln!(out, "<measure number=\"{bar_number}\"{implicit}>").unwrap();
-                write_initial_context(&mut out, staves, bar, grid, *transposition);
+                write_initial_context(&mut out, staves, bar, starts_free, grid, *transposition);
                 let opens = openings.contains(&bar.start);
                 if opens || starts.contains_key(&bar.start) {
                     out.push_str("<barline location=\"left\">");
@@ -1637,25 +1648,15 @@ impl MusicXmlExporter {
                 }
 
                 if index == 0 {
-                    for &(ref range, target_bpm, ref label) in &ramps {
+                    for ramp in &ramps {
+                        let range = &ramp.range;
                         if range.start >= bar.start && range.start < bar.end {
-                            let start_bpm = tempo
-                                .range(..=range.start)
-                                .next_back()
-                                .map_or(120.0, |(_, &bpm)| bpm);
-                            let text = label.clone().unwrap_or_else(|| {
-                                if target_bpm < start_bpm {
-                                    "rit.".to_string()
-                                } else if target_bpm > start_bpm {
-                                    "accel.".to_string()
-                                } else {
-                                    String::new()
-                                }
-                            });
+                            // Dashes alone do not identify a tempo curve or its target before a new mark.
                             writeln!(
                                 out,
-                                "<direction placement=\"above\"><direction-type><words font-style=\"italic\">{}</words></direction-type><direction-type><dashes type=\"start\"/></direction-type><offset>{}</offset></direction>",
-                                escape(&text),
+                                "<direction placement=\"above\"><direction-type><words font-style=\"italic\">{}</words></direction-type><direction-type><dashes type=\"start\"/></direction-type><direction-type><other-direction print-object=\"no\">carmen:tempo-ramp {}</other-direction></direction-type><offset>{}</offset></direction>",
+                                escape(&ramp.label),
+                                ramp.target,
                                 ticks(grid, range.start - bar.start)
                             )
                             .unwrap();
@@ -1663,12 +1664,16 @@ impl MusicXmlExporter {
                         if (range.end >= bar.start && range.end < bar.end)
                             || (range.end == bar.end && bar.end == length)
                         {
-                            writeln!(
+                            write!(
                                 out,
-                                "<direction placement=\"above\"><direction-type><dashes type=\"stop\"/></direction-type><offset>{}</offset><sound tempo=\"{target_bpm}\"/></direction>",
+                                "<direction placement=\"above\"><direction-type><dashes type=\"stop\"/></direction-type><offset sound=\"yes\">{}</offset>",
                                 ticks(grid, range.end - bar.start)
                             )
                             .unwrap();
+                            if ramp.implicit_end {
+                                write!(out, "<sound tempo=\"{}\"/>", ramp.target).unwrap();
+                            }
+                            out.push_str("</direction>\n");
                         }
                     }
                     for (&at, labels) in rehearsal.range(bar.start..bar.end) {
@@ -1705,6 +1710,11 @@ impl MusicXmlExporter {
                         if let Some(d) = voice_dyn {
                             last_dynamics.insert(voice_number, d);
                         }
+                    }
+                }
+                if index == 0 && bar.end == length {
+                    if let Some(&bpm) = tempo.get(&length) {
+                        write_metronome(&mut out, bpm);
                     }
                 }
                 let closes = closings.get(&bar.end);

@@ -68,9 +68,13 @@ fn format_tempo(bpm: f64) -> String {
     if bpm.fract() == 0.0 {
         format!("\\tempo 4 = {bpm}")
     } else {
-        // LilyPond's numeric tempo syntax takes integers. Set the exact rate for MIDI
-        // and use a metronome mark for the same value in the engraving.
-        format!("\\tempo \\markup {{ \\concat {{ \\note {{4}} #1 \" = {bpm}\" }} }} \\set Score.tempoWholesPerMinute = #(ly:make-moment (/ #e{bpm} 4))")
+        // Keep the decimal mark; LilyPond 2.24 expects a moment, 2.26 an exact rational.
+        format!(
+            "\\tempo \\markup {{ \\concat {{ \\note {{4}} #1 \" = {bpm}\" }} }} \
+             \\set Score.tempoWholesPerMinute = #(let ((rate (/ #e{bpm} 4))) \
+             (if ((object-property 'tempoWholesPerMinute 'translation-type?) rate) \
+             rate (ly:make-moment rate)))"
+        )
     }
 }
 

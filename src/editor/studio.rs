@@ -9,36 +9,48 @@ use crate::exporter::Exporter;
 use crate::interpreter::builtins::{forte_label_for_pcs, forte_z_mate_for_pcs};
 use crate::interpreter::Value;
 use crate::performance::{audition_score, Performance};
+use crate::EvaluationCancellation;
 use serde_json::{json, Value as JsonValue};
 
 /// Evaluate a source + expression (or expression alone) and classify it into a plot/preview payload.
 pub fn evaluate_plot_json(source: &str, expression: &str) -> String {
+    evaluate_plot_json_cancellable(source, expression, None)
+}
+
+/// Evaluate a standalone preview against already-expanded source. For a completed
+/// workspace run, use [`value_plot_json`] instead of evaluating the source again.
+pub fn evaluate_plot_json_cancellable(
+    source: &str,
+    expression: &str,
+    signal: Option<&EvaluationCancellation>,
+) -> String {
+    if signal.is_some_and(EvaluationCancellation::is_cancelled) {
+        return json!({"ok": false, "error": "Evaluation cancelled"}).to_string();
+    }
     let trimmed_expr = expression.trim();
     if trimmed_expr.is_empty() {
         return json!({"ok": false, "error": "Enter a Carmen expression to inspect"}).to_string();
     }
 
-    let script = if source.trim().is_empty() {
-        match super::experiment_source("", trimmed_expr) {
-            Ok(s) => s,
-            Err(err) => return json!({"ok": false, "error": err.to_string()}).to_string(),
-        }
-    } else {
-        match super::experiment_source(source, trimmed_expr) {
-            Ok(s) => s,
-            Err(err) => return json!({"ok": false, "error": err.to_string()}).to_string(),
-        }
-    };
-
-    let value = match crate::run(&script) {
-        Ok(v) => v,
-        Err(err) => return json!({"ok": false, "error": err.to_string()}).to_string(),
-    };
-
-    classify_value_json(&value).to_string()
+    let source = if source.trim().is_empty() { "" } else { source };
+    let result = super::experiment_source(source, trimmed_expr).and_then(|script| match signal {
+        Some(signal) => crate::run_cancellable(&script, signal),
+        None => crate::run(&script),
+    });
+    match result {
+        Ok(value) => data_plot(&value).unwrap_or_else(|| musical_or_text_preview(&value)),
+        Err(err) => json!({"ok": false, "error": err.to_string()}),
+    }
+    .to_string()
 }
 
-fn classify_value_json(value: &Value) -> JsonValue {
+/// Classify an evaluated vector, matrix, pitch sequence or pitch-class set.
+/// Other results use Studio's existing score or text presentation.
+pub fn value_plot_json(value: &Value) -> Option<String> {
+    data_plot(value).map(|plot| plot.to_string())
+}
+
+fn data_plot(value: &Value) -> Option<JsonValue> {
     if let Value::List(items) = value {
         if !items.is_empty() && items.iter().all(|v| matches!(v, Value::Number(_))) {
             let nums: Vec<f64> = items
@@ -51,14 +63,14 @@ fn classify_value_json(value: &Value) -> JsonValue {
             if nums.len() == items.len() {
                 let min = nums.iter().copied().fold(f64::INFINITY, f64::min);
                 let max = nums.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                return json!({
+                return Some(json!({
                     "ok": true,
                     "kind": "numeric_vector",
                     "values": nums,
                     "min": min,
                     "max": max,
                     "display": value.to_string(),
-                });
+                }));
             }
         }
 
@@ -87,7 +99,7 @@ fn classify_value_json(value: &Value) -> JsonValue {
                 }
             }
             let cols_count = rows.first().map_or(0, Vec::len);
-            return json!({
+            return Some(json!({
                 "ok": true,
                 "kind": "matrix_2d",
                 "rows": rows,
@@ -96,7 +108,7 @@ fn classify_value_json(value: &Value) -> JsonValue {
                 "min": if min.is_finite() { min } else { 0.0 },
                 "max": if max.is_finite() { max } else { 1.0 },
                 "display": value.to_string(),
-            });
+            }));
         }
 
         if !items.is_empty() && items.iter().all(|v| matches!(v, Value::Pitch(_))) {
@@ -114,13 +126,13 @@ fn classify_value_json(value: &Value) -> JsonValue {
                     _ => None,
                 })
                 .collect();
-            return json!({
+            return Some(json!({
                 "ok": true,
                 "kind": "pitch_sequence",
                 "pitches": pitches,
                 "midi": midi,
                 "display": value.to_string(),
-            });
+            }));
         }
     }
 
@@ -135,7 +147,7 @@ fn classify_value_json(value: &Value) -> JsonValue {
                 "classes": z.classes.iter().map(|pc| pc.0).collect::<Vec<_>>(),
             })
         });
-        return json!({
+        return Some(json!({
             "ok": true,
             "kind": "pitch_class_set",
             "classes": classes,
@@ -144,9 +156,12 @@ fn classify_value_json(value: &Value) -> JsonValue {
             "forteName": forte,
             "zMate": z_mate,
             "display": value.to_string(),
-        });
+        }));
     }
+    None
+}
 
+fn musical_or_text_preview(value: &Value) -> JsonValue {
     if let Some(score) = audition_score(value) {
         if let Ok(perf) = Performance::from_score(&score) {
             let mut notes = Vec::new();

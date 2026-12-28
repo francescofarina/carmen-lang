@@ -11,6 +11,12 @@ use std::path::{Path, PathBuf};
 const MAX_EXPANDED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_INCLUDE_DEPTH: usize = 32;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncludeMode {
+    Strict,
+    Navigation,
+}
+
 #[derive(Debug)]
 pub struct ProjectError {
     pub path: PathBuf,
@@ -113,8 +119,20 @@ impl ProjectSource {
             return Ok(project);
         }
         let mut loader = Loader::new(entry, source, drafts)?;
-        loader.file(0)?;
+        loader.file(0, IncludeMode::Strict)?;
         Ok(loader.expanded)
+    }
+
+    /// Keep the usual include order, origin map and path checks even when part
+    /// of the draft is unavailable. Never use this partial source for execution.
+    pub(crate) fn for_navigation(
+        entry: &Path,
+        source: String,
+        drafts: &HashMap<PathBuf, String>,
+    ) -> Option<Self> {
+        let mut loader = Loader::new(entry, source, drafts).ok()?;
+        loader.file(0, IncludeMode::Navigation).ok()?;
+        Some(loader.expanded)
     }
 
     /// Discover nested includes without evaluating music. Missing or invalid links
@@ -183,7 +201,19 @@ impl ProjectSource {
     }
 
     pub fn diagnose(&self, mut error: CarmenError) -> ProjectDiagnostic<'_> {
-        let expanded_line = error.span.start.line;
+        let (path, source, line, in_entry) = self.line_origin(error.span.start.line);
+        error.span.start.line = line;
+        error.span.end.line = line;
+        ProjectDiagnostic {
+            path,
+            source,
+            error,
+            in_entry,
+        }
+    }
+
+    /// Resolve an expanded line to its file, original draft, line number and entry status.
+    pub(crate) fn line_origin(&self, expanded_line: usize) -> (&Path, &str, usize, bool) {
         let (file, line) = self
             .lines
             .get(expanded_line.saturating_sub(1))
@@ -195,14 +225,7 @@ impl ProjectSource {
             })
             .unwrap_or((0, expanded_line));
         let original = &self.files[file];
-        error.span.start.line = line;
-        error.span.end.line = line;
-        ProjectDiagnostic {
-            path: &original.path,
-            source: &original.text,
-            error,
-            in_entry: file == 0,
-        }
+        (&original.path, &original.text, line, file == 0)
     }
 
     /// Find the original file and UTF-16 line start for one line of expanded source.
@@ -286,7 +309,7 @@ impl<'a> Loader<'a> {
             issue: None,
         };
         self.active.push(index);
-        match directives(&file.path, &source.text) {
+        match directives(&file.path, &source.text, IncludeMode::Strict) {
             Ok(includes) => {
                 for (reference, span) in includes.into_values() {
                     let target = self.dependency(&file.path, &reference, span).map(|child| {
@@ -303,7 +326,7 @@ impl<'a> Loader<'a> {
         files.insert(index, file);
     }
 
-    fn file(&mut self, index: usize) -> Result<(), ProjectError> {
+    fn file(&mut self, index: usize, mode: IncludeMode) -> Result<(), ProjectError> {
         let file = &self.expanded.files[index];
         // Include-only files still take work even when they produce no expanded text.
         self.remaining_expansion = self
@@ -319,13 +342,16 @@ impl<'a> Loader<'a> {
         self.active.push(index);
         let text = file.text.clone();
         let path = file.path.clone();
-        let includes = directives(&path, &text)?;
+        let includes = directives(&path, &text, mode)?;
         let mut utf16_start = 0;
         for (line_index, line) in text.split_inclusive('\n').enumerate() {
             let number = line_index + 1;
             if let Some((relative, span)) = includes.get(&number) {
-                let child = self.dependency(&path, relative, *span)?;
-                self.file(child)?;
+                match self.dependency(&path, relative, *span) {
+                    Ok(child) => self.file(child, mode)?,
+                    Err(_) if mode == IncludeMode::Navigation => {}
+                    Err(error) => return Err(error),
+                }
             } else {
                 let newline = self.active.len() > 1 && !line.ends_with('\n');
                 if self.expanded.source.len() + line.len() + usize::from(newline)
@@ -436,14 +462,21 @@ impl<'a> Loader<'a> {
     }
 }
 
-fn directives(path: &Path, source: &str) -> Result<BTreeMap<usize, (PathBuf, Span)>, ProjectError> {
+fn directives(
+    path: &Path,
+    source: &str,
+    mode: IncludeMode,
+) -> Result<BTreeMap<usize, (PathBuf, Span)>, ProjectError> {
     if !source.contains("include") {
         return Ok(BTreeMap::new());
     }
-    let tokens = crate::tokenize(source).map_err(|error| ProjectError {
-        path: path.into(),
-        error,
-    })?;
+    let tokens = match mode {
+        IncludeMode::Strict => crate::tokenize(source).map_err(|error| ProjectError {
+            path: path.into(),
+            error,
+        })?,
+        IncludeMode::Navigation => crate::lexer::draft_tokens(source),
+    };
     let tokens: Vec<_> = tokens
         .iter()
         .filter(|token| !matches!(token.token_type, TokenType::Comment(_) | TokenType::Eof))
@@ -475,6 +508,9 @@ fn directives(path: &Path, source: &str) -> Result<BTreeMap<usize, (PathBuf, Spa
                     })
                     || following.is_some_and(|token| token.span.start.line == line)
                 {
+                    if mode == IncludeMode::Navigation {
+                        continue;
+                    }
                     return Err(problem(
                         path,
                         token.span,
@@ -537,7 +573,7 @@ mod tests {
         let budget = source.len() + nested.len();
         let mut loader = Loader::new(&entry, source, &drafts).unwrap();
         loader.remaining_expansion = budget;
-        let error = loader.file(0).unwrap_err();
+        let error = loader.file(0, IncludeMode::Strict).unwrap_err();
         assert_eq!(error.path, sections);
         assert!(error.to_string().contains("Expanded project exceeds"));
         assert!(loader.expanded.source.is_empty());

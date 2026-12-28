@@ -172,7 +172,7 @@ settings such as tempo and clef follow the [context hierarchy](#score-context-hi
 
 - **Attribute:** Written markings on a note or chord.
   - Carmen supports `staccato`, `accent`, `tenuto`, `fermata`, `slur_start`, and `slur_end`.
-  - `fermata` marks a written hold in LilyPond and MusicXML. Set explicit tempo changes when the hold should change the playback clock.
+  - `fermata` marks a hold in LilyPond and MusicXML. Studio, MIDI and WAV automatically stretch the marked span to 1.75 times its normal playback duration across all parts. Overlapping holds do not multiply. The written duration stays the same.
   - Attributes apply only to the specific note/chord they follow and do not persist like dynamics.
   - LilyPond and MusicXML carry these markings. Studio and MIDI shorten
     staccato notes to half their written duration and add 12 velocity units
@@ -535,6 +535,13 @@ Sets the tempo in quarter-note beats per minute. Playback and MIDI use 120 when 
 @tempo 120; // Set initial tempo to 120 BPM
 ```
 
+`@tempo_ramp (0, 1, 60);` slows from 120 toward 60 BPM over one whole
+note. An explicit `@tempo` at the start sets the starting rate. A mark at
+the end takes effect there without changing the preceding curve. For example,
+`@tempo (90, 1/1);` starts the next bar at 90 BPM in 4/4. Adjacent ramps
+start at the preceding target unless a mark overrides it. Ramps cannot
+overlap or contain an `@tempo` strictly between their endpoints.
+
 **2. `time_signature`:**
 Sets the time signature as `@time_signature NUMERATOR/DENOMINATOR`. LilyPond export uses it for measure layout.
 
@@ -543,7 +550,7 @@ Sets the time signature as `@time_signature NUMERATOR/DENOMINATOR`. LilyPond exp
 @time_signature 3/4; // Waltz time (3 beats per measure, quarter note gets the beat)
 ```
 
-Playback, bar navigation where available, and MusicXML use 4/4 when a score supplies no time signature. LilyPond can leave the default meter implicit.
+Without a time signature, playback, bar navigation, MusicXML and Studio’s Instant preview use 4/4. LilyPond hides the time signature and automatic interior barlines when there is no pickup. To omit those barlines in both previews, use `@time_signature "free";`. The final barline remains.
 
 To place a shared change at an exact position, use `@tempo (100, 3/8);` or `@time_signature ((3, 4), 3/8);` in the timeline. The position is a duration measured from its start. Use this form when a change falls inside a held note or between attacks in all voices.
 
@@ -734,6 +741,7 @@ Function Lab let you test the same functions on your material.
 
 - `length(list)` returns the item count. `at(list, index)` retrieves an item by its zero-based index and reports an error for an index outside the list.
 - `range(start, end)` produces ascending integers from `start` up to the exclusive `end`. It returns an empty list when `end` is at or below `start`.
+- `permutations(list)` returns every arrangement of up to seven items. `permutations([])` returns `[[]]`. Large nested lists can exceed the evaluation work limit.
 - `choose(list, seed)` draws one item from a nonempty list. `random_int(minimum, maximum, seed)` draws an integer with both bounds included. The bounds and seeds are signed 32-bit integers. Each call uses its own seed, so a later call with the same arguments repeats the result.
 
 ```carmen
@@ -1272,7 +1280,7 @@ Run `carmen --version` to check which CLI build is active. In Studio, open **Car
 
 ### Editor integration
 
-Start the language server with `carmen --lsp`. It communicates over standard input and output and provides name completion, built-in hover help, and syntax and include diagnostics. The editor integrations provide syntax highlighting. Open project includes in the same editor session to use their unsaved contents.
+Start the language server with `carmen --lsp`. It communicates over standard input and output and provides name completion, built-in hover help, and syntax and include diagnostics. **Go to Definition** and **Find References** distinguish local bindings from outer names. The editor integrations provide syntax highlighting. Open project includes in the same editor session to use their unsaved contents.
 
 Install the [VS Code extension](../editors/vscode/README.md) or the [Neovim runtime files](../editors/neovim/README.md). Point your editor at the `carmen` executable if it is outside your `PATH`. Hover over a built-in such as `range` to find its arguments and purpose. The CLI's `--functions` command searches the same catalog. The VS Code extension also bundles a TextMate grammar and commands for **Export Bitwig / DAWproject**, **Export Microtonal MPE MIDI**, and **Copy MCP Server Configuration**.
 
@@ -1288,9 +1296,13 @@ your `carmen` executable, and pass `--mcp` as the only argument. Studio includes
 the executable at `Contents/MacOS/carmen` inside its app bundle.
 
 - `find_functions` searches Carmen’s function names, signatures, and descriptions.
-- `check_score` evaluates a draft and checks whether its score can play.
+- `check_score` evaluates a draft or project path. It reports written length
+  (`wholeNotes`), initial playback tempo (`tempo`, in quarter notes per minute)
+  and playback time (`seconds`), including tempo changes, ramps, fermatas and repeats.
 - `compare_scores` reports written changes by bar and voice. Supply a movement
   name when comparing multi-movement scores.
+- `try_passage` returns revised source and compares bars in the selected
+  movement. Pass a one-based `movement` number (default `1`).
 
 Give the tools standalone source text. They evaluate in memory and return
 results to your AI client. To try a revision, provide the original Countercurrent
@@ -1317,7 +1329,8 @@ carmen counterpoint.carmen
 carmen --export wav counterpoint.carmen counterpoint.wav
 ```
 
-Running a file prints its final value. Export commands expect that value
+Running a file prints its final value. Compact score and part summaries show
+written duration in whole notes. Export commands expect the final value
 to be a score. A file that ends in a list of pitches or a phrase can be
 useful for inspection or audition, then wrapped in a `score` for export.
 
@@ -1379,7 +1392,9 @@ in the directory where you started it.
 Run `carmen --graph score.carmen` to print the entry's top-level nodes,
 connections, and editable source ranges as JSON. Ranges use zero-based
 UTF-16 offsets with an exclusive end. Connections follow references to
-earlier bindings in the same file. [Composition Graph in Studio](studio_guide.md#composition-graph)
+earlier bindings in the same file. When a node has one unambiguous built-in
+seed argument written as an integer literal, `seed.value` gives the number
+and `seed.range` covers just that literal. [Composition Graph in Studio](studio_guide.md#composition-graph)
 lets you edit these expressions and audition a node from the same source.
 
 Append `dot` to get a diagram source for Graphviz. Use `--graph-edit` to
@@ -1562,14 +1577,22 @@ source. The importer retains written pitches, chords, rests, independent
 voices, basic clefs and keys, regular meters, opening pickups, playback tempos,
 constant part transposition and a single General MIDI program per part. Numeric
 metronome marks supply the tempo when playback tempo is absent. Named dynamics
-at a unique compatible event onset keep their scope. Unsupported composite or unmeasured meters stop the
-import with the affected part and measure. It joins adjacent tied notes and chords when their written
-pitches match. Shared changes use a staff that has room for the change at that beat, so a note held by another player can keep sounding. Import messages report partial or interrupted ties and other
+at a unique compatible event onset keep their scope. Carmen imports
+`<senza-misura/>` as free meter, not a pickup, and retains supported explicit
+barlines. It reports composite meters it can combine and rejects unsupported
+ones. Tempo and meter changes use timeline offsets so matching tied notes
+and chords can rejoin across a change. Import messages report partial or interrupted ties and other
 unsupported notation. The importer retains pitched grace notes before a
 note or chord, hairpins, pizzicato and arco, plain repeats, and paired
 first and second endings. Other repeat patterns and complex jumps are
 reported for review in the written form. Compare the
 import messages and the engraved score against the source before delivery.
+
+Carmen exports a tempo ramp as a label and dashed line with a hidden
+`carmen:tempo-ramp` marker in a MusicXML `other-direction` element. Carmen
+uses the marker and the end of the line to restore the curve. Other editors
+may play only the tempo marks or discard the marker. Without it, Carmen
+does not infer a ramp from text and dashes alone.
 
 ### Importing MIDI
 
@@ -1586,7 +1609,7 @@ In Studio, choose **File → Import MIDI…** and pick **Original Timing** or a 
 
 Edit `@midi_event` declarations at the start of a part. Each has a part-relative offset in whole notes, then a message. Use `"cc"` with a controller and value from 0 to 127, `"bend"` with a signed MIDI bend from −8192 to +8191, or `"program"` with a General MIDI program from 1 to 128. For example, `@midi_event (1/8, "cc", 11, 96);` sets expression at an eighth-note offset. Sustain works through CC 64 and written note durations still follow the key releases. [Pedal and Bend](../tests/fixtures/workspace/expressive-midi.carmen)
 
-Carmen applies channel messages before simultaneous note events on export. Keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
+Carmen applies channel messages before simultaneous note events on export. For standard MIDI, keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
 
 ### Importing Audio (Draft)
 
@@ -1633,8 +1656,22 @@ Use a separate output path for exports, clips, inspection and audition.
 Carmen checks the destination against the entry and included files before writing.
 Existing unrelated outputs can still be replaced.
 
-MPE reserves a member channel for each sounding note across all parts.
-If more than 15 notes overlap, reduce the overlap or export separate groups of parts.
+MPE reserves channel 1 for the zone and channels 2–16 for sounding notes,
+including notes held by sustain. If more than 15 notes overlap, reduce the
+overlap or export separate groups of parts. A player can reuse a channel it
+releases on the same tick. If a new attack must use a channel another player
+releases on that tick, Carmen combines their tracks (for example, `A / B`).
+MIDI files do not guarantee the order of simultaneous events across tracks.
+One track keeps the release before the attack without shifting either note.
+
+MPE sends a part’s controllers, programs and bends to its active member
+channels. CC 64 takes effect before a simultaneous key release. CC 121 resets
+the wheel and sustain but retains volume, pan, bank and parameter values.
+Data entry applies to the selected registered or non-registered parameter
+(RPN or NRPN). RPN 0 sets the source wheel range (default ±2 semitones).
+Carmen combines that bend with each note’s tuning and sends the result at
+the member’s fixed ±48-semitone range. Check your receiver’s support for
+member-channel programs and device-specific controllers.
 
 ```bash
 carmen --export <format> <input_file> [output_file]

@@ -19,11 +19,11 @@ fn benchmark_metal_cqt() {
                 (0.25 * wave * (80.0 * t).min(1.0) * (-3.0 * t).exp()) as f32
             })
             .collect();
-        let (cpu, center) = constant_q(&audio, sr, hop);
+        let (cpu, center) = constant_q(&audio, sr, hop, None).unwrap();
         let mut times = [0.0; 5];
         for ms in &mut times {
             let start = Instant::now();
-            std::hint::black_box(constant_q(&audio, sr, hop));
+            std::hint::black_box(constant_q(&audio, sr, hop, None).unwrap());
             *ms = start.elapsed().as_secs_f64() * 1000.0;
         }
         times.sort_by(f64::total_cmp);
@@ -54,8 +54,9 @@ fn benchmark_metal_cqt() {
                 max_audible = max_audible.max((a - b).abs());
             }
         }
-        let notes =
-            |frames: &[_]| notes_from_frames(frames, sr, hop, center, audio.len() as f64 / sr);
+        let notes = |frames: &[_]| {
+            notes_from_frames(frames, sr, hop, center, audio.len() as f64 / sr, None).unwrap()
+        };
         let expected = notes(&cpu);
         eprintln!(
             "maximum error {max_db:.6} dB ({max_audible:.6} at or above -56 dB); {} notes",

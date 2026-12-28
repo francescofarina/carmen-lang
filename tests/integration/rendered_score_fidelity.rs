@@ -339,7 +339,21 @@ fn rendered_corpus_preserves_notes_and_context() {
         scoped.notes,
         [(48, zero, half), (67, zero, whole), (50, half, half)]
     );
-    assert_eq!(scoped.tempos, [(zero, 521_739), (half, 666_666)]);
+    // Before 2.25.23 LilyPond truncated 115.5 to 115 BPM when writing MIDI.
+    let legacy = Command::new("lilypond")
+        .args([
+            "-e",
+            "(begin (display (ly:version? < '(2 25 23))) (exit 0))",
+        ])
+        .output()
+        .unwrap();
+    assert!(legacy.status.success(), "{legacy:?}");
+    let initial_tempo = match legacy.stdout.as_slice() {
+        b"#t" => 521_739,
+        b"#f" => 519_480,
+        _ => panic!("Unexpected LilyPond version response: {legacy:?}"),
+    };
+    assert_eq!(scoped.tempos, [(zero, initial_tempo), (half, 666_666)]);
     assert_eq!(
         scoped.keys,
         [(zero, 2, false), (zero, 2, false), (half, -5, true)]

@@ -74,6 +74,7 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     let source = "include \"Motif.carmen\";\r\nlet title = \"🎹\"; let theme = range(0, 4);\r\n\
                   for (loop_pitch in [c4]) { loop_pi; };\r\nshared_mo;";
     let changed = "let title = \"🎹\"; let ?;";
+    let partial = "include \"Motif.carmen\";\nlet solo = theme;\ninclude \"Missing.carmen\";\ndef echo(theme) { theme; };";
 
     let mut process = Command::new(env!("CARGO_BIN_EXE_carmen"))
         .arg("--lsp")
@@ -87,12 +88,17 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
     };
     let notify = |method: &str, params| Message::from(Notification::new(method.into(), params));
     let at = |line, character| json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": character}});
+    let theme_references = |id, include| {
+        let mut params = at(1, 12);
+        params["context"] = json!({"includeDeclaration":include});
+        request(id, "textDocument/references", params)
+    };
     for message in [
         request(1_i32, "initialize", json!({"capabilities": {}})),
         notify("initialized", json!({})),
         notify(
             "textDocument/didOpen",
-            json!({"textDocument": {"uri":include_uri, "languageId":"carmen", "version":1, "text":"let shared_motif = c4;"}}),
+            json!({"textDocument": {"uri":include_uri, "languageId":"carmen", "version":1, "text":"let shared_motif = c4;\nlet theme = c4;"}}),
         ),
         notify(
             "textDocument/didOpen",
@@ -135,6 +141,13 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             "workspace/executeCommand",
             json!({"command":"carmen.tryPassage","arguments":[uri,{"voice":"Lead","movement":1,"first":1,"last":1,"expression":"phrase |> transpose(7)"}]}),
         ),
+        notify(
+            "textDocument/didChange",
+            json!({"textDocument":{"uri":uri,"version":5},"contentChanges":[{"text":partial}]}),
+        ),
+        request(12, "textDocument/definition", at(1, 12)),
+        theme_references(13, false),
+        theme_references(14, true),
         notify("textDocument/didClose", json!({"textDocument":{"uri":uri}})),
         request(5, "shutdown", Value::Null),
         notify("exit", Value::Null),
@@ -165,7 +178,25 @@ fn stdio_lsp_completes_open_drafts_and_reports_utf16_diagnostics() {
             _ => {}
         }
     }
-    assert_eq!(responses.len(), 11);
+    assert_eq!(responses.len(), 14);
+    let definition = &responses[10];
+    assert_eq!(definition["uri"], include_uri);
+    assert_eq!(
+        definition["range"]["start"],
+        json!({"line":1,"character":4})
+    );
+    let usage = json!({"uri":uri, "range":{"start":{"line":1,"character":11},"end":{"line":1,"character":16}}});
+    assert_eq!(responses[11], json!([usage]));
+    assert_eq!(responses[12], json!([definition, usage]));
+    let missing = diagnostics
+        .iter()
+        .find(|params| params["version"] == 5)
+        .unwrap();
+    assert_eq!(missing["diagnostics"][0]["range"]["start"]["line"], 2);
+    assert!(missing["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Missing.carmen"));
     let trial = &responses[9];
     assert_eq!(trial["version"], 4);
     assert_ne!(trial["before"], trial["after"]);
@@ -265,6 +296,10 @@ fn lsp_provides_definition_references_symbols_formatting_actions_and_inlay_hints
         "    };\n",
         "  };\n",
         "};\n",
+        "let theme = c4;\n",
+        "def octave(theme) { transpose(theme, 12); };\n",
+        "def echo(shared_theme) { shared_theme; };\n",
+        "let label = \"🎹\"; octave(theme);\n",
     );
     std::fs::write(&main_path, main_text).unwrap();
     let main_uri = format!("file://{}", main_path.display());
@@ -337,6 +372,31 @@ fn lsp_provides_definition_references_symbols_formatting_actions_and_inlay_hints
                 "range":{"start":{"line":0, "character":0}, "end":{"line":13, "character":0}}
             }),
         )),
+        Message::Request(Request::new(
+            10.into(),
+            "textDocument/definition".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":14, "character":31}}),
+        )),
+        Message::Request(Request::new(
+            11.into(),
+            "textDocument/references".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":13, "character":6}, "context":{"includeDeclaration":false}}),
+        )),
+        Message::Request(Request::new(
+            12.into(),
+            "textDocument/references".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":14, "character":11}, "context":{"includeDeclaration":true}}),
+        )),
+        Message::Request(Request::new(
+            13.into(),
+            "textDocument/references".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":9, "character":13}, "context":{"includeDeclaration":false}}),
+        )),
+        Message::Request(Request::new(
+            14.into(),
+            "textDocument/references".into(),
+            json!({"textDocument":{"uri":main_uri}, "position":{"line":9, "character":13}, "context":{"includeDeclaration":true}}),
+        )),
         Message::Request(Request::new(9.into(), "shutdown".into(), Value::Null)),
         Message::Notification(Notification::new("exit".into(), Value::Null)),
     ] {
@@ -370,6 +430,29 @@ fn lsp_provides_definition_references_symbols_formatting_actions_and_inlay_hints
     assert_eq!(by_id[&3]["range"]["start"]["character"], 4);
 
     assert_eq!(by_id[&4].as_array().unwrap().len(), 2);
+    assert_eq!(
+        by_id[&10]["range"]["start"],
+        json!({"line":14,"character":11})
+    );
+    let starts = |id| {
+        by_id[&id]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|loc| loc["range"]["start"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(starts(11), [json!({"line":16,"character":25})]);
+    assert_eq!(
+        starts(12),
+        [
+            json!({"line":14,"character":11}),
+            json!({"line":14,"character":30})
+        ]
+    );
+    assert_eq!(starts(13), [json!({"line":9,"character":11})]);
+    assert_eq!(starts(14).len(), 2);
+    assert!(by_id[&14].as_array().unwrap().contains(&by_id[&3]));
 
     let symbols = by_id[&5].as_array().unwrap();
     assert!(symbols.iter().any(|s| s["name"] == "score \"LSP IDE\""));

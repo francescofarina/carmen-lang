@@ -106,17 +106,22 @@ uses of the shared answer. [Saved takes and comparisons](studio_guide.md#saved-t
 
 1. Select the take you want to deliver. Use **Clear Range** in the transport,
    then restore the full mix in **Parts**.
-2. Choose **Export → PDF · Full Score…**, then use **PDF · Player Part**
-   for the Flute and Cello. If Studio asks for LilyPond,
-   [see the engraving instructions](studio_guide.md#notation-and-export).
+2. In **Notation**, choose **Instant (Built-in)** from the renderer menu.
+   Once the duet appears, choose **File → Print…**, then **PDF → Save as PDF**.
+   In **Full Score**, choose the movement, then **Flute**. Click the up-arrow
+   button (**Export this player’s PDF**). Repeat for **Cello**. No LilyPond
+   installation is needed.
 3. Choose **Export → WAV · Current Audition…**. Listen for both players
-   and all three sections. Check that the PDFs show the player names,
-   rehearsal marks and the final thin–thick barline.
+   and all three sections.
+
+For the engraved layout shown below, [install LilyPond separately](studio_guide.md#notation-and-export).
+Choose **Export → PDF · Full Score…**, then **PDF · Player Part** for each player.
+Check the player names, rehearsal marks and final thin–thick barline.
 
 ![Countercurrent flute part marked Opening, Answer and Return, with a final thin–thick double barline.](figures/countercurrent-flute-part.webp)
 
 *The flute part has the same rehearsal labels as the source and ends with a final barline.*
 
-For a package of printed parts, editable notation, MIDI, reference audio
-and aligned stems, use **Export → Deliver Movement…**.
+With LilyPond installed, **Export → Deliver Movement…** packages the printed
+parts, editable notation, MIDI, reference audio and aligned stems.
 [Delivery reference](studio_guide.md#cue-sheets-and-delivery)
