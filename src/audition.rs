@@ -1,8 +1,10 @@
 //! Bounded WAV previews for musical expressions in the CLI and editor clients.
 
-use crate::audio::Clock;
+use crate::audio::{charge_preview, AudioRender, AudioRenderOptions, Clock, SAMPLE_RATE};
+use crate::core::Score;
 use crate::interpreter::Value;
 use crate::performance::{audition_score, Performance};
+use crate::spectra::Patch;
 use std::io::Cursor;
 
 const RATE: u32 = 22_050;
@@ -35,7 +37,7 @@ pub fn render_source(source: &str) -> Result<SourceRender, String> {
         Performance::from_score_with_movements(&score).map_err(|error| error.to_string())?;
     let clock = Clock::new(&performance);
     let total_seconds = clock.seconds(performance.length.to_f64());
-    let preview = render_window(&performance, &clock, 0.0, total_seconds)?;
+    let preview = render_window(&score, &performance, &clock, 0.0, total_seconds)?;
     let shown_seconds = total_seconds.min(PREVIEW_SECONDS);
     let mut notes = Vec::new();
     for (track_index, track) in performance.tracks.iter().enumerate() {
@@ -99,10 +101,11 @@ pub(crate) fn render_bars(
     let clock = Clock::new(&performance);
     let origin = clock.seconds(window.start.to_f64());
     let duration = clock.seconds(window.end.to_f64()) - origin;
-    render_window(&performance, &clock, origin, duration)
+    render_window(&score, &performance, &clock, origin, duration)
 }
 
 fn render_window(
+    score: &Score,
     performance: &Performance,
     clock: &Clock,
     origin: f64,
@@ -116,15 +119,26 @@ fn render_window(
         return Err("The expression has no sounding notes".into());
     }
 
+    let spectra: Vec<_> = score
+        .timelines()
+        .flat_map(|(t, _)| &t.parts)
+        .map(|part| part.soundfont().is_none() && Patch::for_part(part).is_some())
+        .collect();
+    let has_patch = spectra.contains(&true);
+    let rate = if has_patch { SAMPLE_RATE } else { RATE };
     let truncated = duration > PREVIEW_SECONDS;
-    let sample_count = (duration.min(PREVIEW_SECONDS) * f64::from(RATE)).ceil() as usize;
+    let sample_count = (duration.min(PREVIEW_SECONDS) * f64::from(rate)).ceil() as usize;
     let mut samples = vec![0.0_f64; sample_count];
-    let mut work = 0;
+    let mut remaining = 8_000_000;
     let frame = |time: crate::common::fraction::Fraction| {
-        ((clock.seconds(time.to_f64()) - origin).clamp(0.0, PREVIEW_SECONDS) * f64::from(RATE))
+        ((clock.seconds(time.to_f64()) - origin).clamp(0.0, PREVIEW_SECONDS) * f64::from(rate))
             .round() as usize
     };
-    for track in &performance.tracks {
+    for (index, track) in performance.tracks.iter().enumerate() {
+        if spectra[index] {
+            // The renderer knows the sounding duration including pedal.
+            continue;
+        }
         for note in &track.notes {
             let start = frame(note.start);
             if start >= sample_count {
@@ -134,15 +148,10 @@ fn render_window(
             if end <= start {
                 continue;
             }
-            work += end - start;
-            if work > 8_000_000 {
-                return Err(
-                    "The preview is too dense. Audition a shorter musical expression".into(),
-                );
-            }
+            charge_preview(&mut remaining, end - start).map_err(|e| e.source.to_string())?;
             let pitch = f64::from(note.midi) + f64::from(note.pitch.cents()) / 100.0;
             let step = std::f64::consts::TAU * 440.0 * 2.0_f64.powf((pitch - 69.0) / 12.0)
-                / f64::from(RATE);
+                / f64::from(rate);
             let vel = f64::from(note.velocity) / 127.0;
             // Squared velocity curve (GM2/SF2 standard) matching audio::AudioRender.
             let level = 0.25 * vel * vel;
@@ -163,7 +172,8 @@ fn render_window(
             for (offset, sample) in samples[start..end].iter_mut().enumerate() {
                 let age = offset as f64;
                 let remaining = (end - start - offset - 1) as f64;
-                let envelope = (age / 110.0).min(remaining / 500.0).min(1.0);
+                let scale = f64::from(RATE) / f64::from(rate);
+                let envelope = ((age / 110.0).min(remaining / 500.0) * scale).min(1.0);
                 let sin2 = 2.0 * cos * sin;
                 let sin3 = 2.0 * cos * sin2 - sin;
                 let sin4 = 2.0 * cos * sin3 - sin2;
@@ -175,12 +185,35 @@ fn render_window(
             }
         }
     }
+    if has_patch {
+        // Keep the compact preview's density limit and mono format, but do not
+        // substitute its stock oscillator for an explicitly designed voice.
+        let range =
+            clock.score_time(origin)..clock.score_time(origin + duration.min(PREVIEW_SECONDS));
+        let render = AudioRender::prepare(
+            score,
+            performance,
+            range,
+            |i| spectra[i],
+            None,
+            &AudioRenderOptions::default(),
+            Some(remaining),
+        )
+        .map_err(|error| error.source.to_string())?;
+        let (mut left, mut right) = ([0.0; 1024], [0.0; 1024]);
+        for (index, chunk) in samples.chunks_mut(left.len()).enumerate() {
+            let count = render.fill(index * left.len(), &mut left, &mut right);
+            for i in 0..count.min(chunk.len()) {
+                chunk[i] += f64::from(left[i] + right[i]) / 1.64;
+            }
+        }
+    }
     let mut wav = Vec::new();
     let mut writer = hound::WavWriter::new(
         Cursor::new(&mut wav),
         hound::WavSpec {
             channels: 1,
-            sample_rate: RATE,
+            sample_rate: rate,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         },

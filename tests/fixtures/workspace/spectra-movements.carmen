@@ -1,0 +1,21 @@
+let reed = ("spectra", [1, 0.3], (12, 80, 0.8, 40, [], 3000), [],
+    [("gain", [(1, 0), (2, 1)])]);
+
+score "Late entry" {
+    movement "Prelude" {
+        @tempo 240;
+        timeline {
+            @repeat (0, 1, 2);
+            part "Opening" { 1/1 c3; };
+        };
+    };
+    movement "Answer" {
+        @tempo 120;
+        @time_signature 2/4;
+        timeline {
+            @repeat (0, 1, 2);
+            part "Reed" { @synth reed; 1/2 a4; 1/4 e5; };
+            part "Tacit" { 1/1 ~; };
+        };
+    };
+};

@@ -1,0 +1,27 @@
+// The two players share one sound. Each attack excites the filter anew;
+// its underlying cutoff sweeps through both lines in written score time.
+let glass = (
+    "spectra",
+    [1, 0.15, 0.6, 0.08, 0.32, 0.16],
+    (12, 210, 0.6, 140, [0.6, 1, 0.08], 2400),
+    [("envelope", "cutoff", 0.32, 0), ("lfo", "morph", 0.17, 4.5)],
+    [("cutoff", [(0, 280), (3/4, 2600), (5/4, 5400), (2, 380)])]
+);
+
+score "Reflected Light" {
+    @tempo 84;
+    timeline {
+        @time_signature "free";
+        @tempo (66, 5/4);
+        part "Light" {
+            @synth glass;
+            1/4 a4 mp; 1/8 [e5, b4]; 3/8 d5;
+            1/8 [c5, b4, e5]; 3/4 a4 p;
+        };
+        part "Reflection" {
+            @synth glass;
+            1/4 ~; 1/2 a3 p; 1/4 e4; 1/4 b3;
+            1/4 [d4, e4, a3];
+        };
+    };
+};

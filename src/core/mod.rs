@@ -930,6 +930,7 @@ pub enum MetadataValue {
     Number(f64),
     Harmonics(Vec<f64>),
     Synth(SynthSettings),
+    Spectra(Box<crate::spectra::Patch>),
     SoundFont(Box<crate::soundfont::SoundFontChoice>),
     MidiEvent(Fraction, MidiEvent),
     Hairpin(Fraction, Fraction, bool),
@@ -1022,6 +1023,7 @@ impl std::fmt::Display for MetadataValue {
             MetadataValue::Volta(start, middle, end) => write!(f, "({start}, {middle}, {end})"),
 
             MetadataValue::Harmonics(levels) => write!(f, "{levels:?}"),
+            MetadataValue::Spectra(patch) => f.write_str(&patch.source()),
             MetadataValue::Synth(settings) => write!(
                 f,
                 "({}, {}, {}, {}, {:?}, {})",
@@ -1282,7 +1284,7 @@ impl Staff {
 ///
 /// Parts can contain events directly or organize them into multiple staves
 /// (e.g., piano parts typically have two staves for left and right hands).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct Part {
     pub name: Option<String>,                // Display name of the part
     pub instrument: Option<String>,          // Instrument name
@@ -1291,6 +1293,20 @@ pub struct Part {
     pub events: Vec<MusicalEvent>,           // Events not assigned to specific staves
     pub context_changes: Vec<ContextChange>, // Part-level context changes
     pub staves: Vec<Staff>,                  // Multiple staves (e.g., piano grand staff)
+    /// Origin of the opening part and its sound in a traced evaluation.
+    pub source: Option<Box<Span>>,
+}
+
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.instrument == other.instrument
+            && self.channel == other.channel
+            && self.offset == other.offset
+            && self.events == other.events
+            && self.context_changes == other.context_changes
+            && self.staves == other.staves
+    }
 }
 
 impl Default for Part {
@@ -1303,6 +1319,7 @@ impl Default for Part {
             events: Vec::new(),
             context_changes: Vec::new(),
             staves: Vec::new(),
+            source: None,
         }
     }
 }
@@ -1478,6 +1495,8 @@ impl Part {
     ///
     /// A new `Part` containing the merged musical content.
     pub fn merge(&self, other: &Part) -> Part {
+        // Keep the opening sound's origin: editing the left operand would
+        // also change this concatenated track.
         let mut new_part = self.clone();
         let base_offset = self.total_duration() - self.offset + other.offset;
 
@@ -1709,13 +1728,41 @@ impl Score {
     /// Select a one-based movement in score order. A standalone timeline comes first.
     /// The result retains score and movement context and starts at the movement's own time zero.
     pub fn movement_score(&self, number: usize) -> Option<Self> {
-        let (timeline, movement) = self.timelines().nth(number.checked_sub(1)?)?;
-        Some(Self {
+        let mut timelines = self.timelines();
+        let mut written_offset = Fraction::new(0, 1);
+        let mut first_track = 0;
+        for _ in 0..number.checked_sub(1)? {
+            let (previous, _) = timelines.next()?;
+            written_offset += previous.total_duration();
+            first_track += previous.parts.len();
+        }
+        let (timeline, movement) = timelines.next()?;
+        let mut result = Self {
             name: self.name.clone(),
             movements: movement.cloned().into_iter().collect(),
             timeline: movement.is_none().then(|| timeline.clone()),
             context_changes: self.context_changes.clone(),
-        })
+        };
+        // Only the performance clock resets on extraction. A patch's lanes
+        // stay in the original written score, before delivery expands repeats.
+        let selected = result
+            .timeline
+            .as_mut()
+            .or_else(|| result.movements.first_mut().map(|m| &mut m.timeline))?;
+        let players = selected.parts.len();
+        for (player, part) in selected.parts.iter_mut().enumerate() {
+            for change in &mut part.context_changes {
+                if let MetadataValue::Spectra(patch) = &mut change.value {
+                    patch.placement.get_or_insert(crate::spectra::Placement {
+                        written_offset,
+                        track: first_track + player,
+                        player,
+                        players,
+                    });
+                }
+            }
+        }
+        Some(result)
     }
 
     /// Render a one-based player part directly from its movement, retaining the shared

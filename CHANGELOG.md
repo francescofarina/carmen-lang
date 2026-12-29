@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Define a reusable [Spectra instrument](docs/language_manual.md#programmable-synthesis) with `@synth`. [Reflected Light](examples/spectra.carmen) combines per-note modulation with a filter sweep shared by two players in free meter.
+- [Fit a pitched recording](docs/studio_guide.md#shape-a-sound-with-spectra) to editable harmonics and an envelope. The saved score plays in Studio and renders to WAV without the recording.
+- [Explore variations](docs/studio_guide.md#explore-variations) in a passage, compare a Tonnetz move or a score-defined alternative, and keep a choice as an undoable source edit.
+
 ## [0.18.3](https://github.com/francescofarina/carmen-lang/compare/v0.18.2...v0.18.3) - 2026-12-28
 
 ### Fixed

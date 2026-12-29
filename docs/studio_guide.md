@@ -45,6 +45,12 @@ Rest the pointer on a built-in name such as `range` or `with_rhythm` to read its
 
 Use **Run Score** (⌘↵) to evaluate your edits and **Play** (⇧⌘P) to listen. In the entry file, **Run Selection** (⌥↵) evaluates the selected top-level expression with preceding definitions in scope. With nothing selected, it runs the current line, or the whole score on a blank line or one starting with `//`. A musical result plays as a temporary excerpt. **Return to Score** restores the earlier range, mix and zoom. Non-musical values appear beside the last playable result.
 
+Use **Layout** above the score to switch tasks. **Compose** puts project
+files and source beside notation. **Arrange** shows the piano roll, velocity
+and Parts. **Sound** opens Spectra for the active player and shows score
+automation below the roll. **Perform** brings up Parts and the Live Coding
+Console. Each layout remembers its divider positions in this window.
+
 With **Loop** off, **Play** normally starts at the playhead. If it is past
 the range's last audible note, playback starts at the beginning of that range
 when it contains audible music.
@@ -80,7 +86,9 @@ Run the draft, then open **Parts** in the piano-roll inspector and click the
 piano-keys button for a player. Pick a built-in instrument such as Cello or
 Flute directly from the menu, even before the first Save. The choice updates
 the part's opening General MIDI program and preserves its notes, transposition,
-and later program changes.
+and later program changes. With Spectra or an Audio Unit, the menu says
+**MIDI Program Only**. Remove any assigned SoundFont preset before changing
+the program on those parts.
 
 For a custom sampled sound, choose **SoundFont Preset…**, open a `.sf2` SoundFont,
 pick a preset by name, and click **Apply**. If the score is untitled, Studio
@@ -91,15 +99,80 @@ To host a third-party instrument, assign an **AUv3** plug-in to any part from
 the same menu. Studio auto-opens the plug-in's native resizing window, defaults
 to **MIDI Channel 1**, provides per-part **gain/pan** and **articulation
 keyswitches**, and persists the rig in a `.carmen-studio.json` sidecar file
-beside the score. Offline WAV export and aligned delivery stems perform hybrid
-AUv3 + SoundFont bounces.
+beside the score. Studio mixes hosted instruments with the other players’
+sounds in WAV exports and aligned delivery stems.
 
-Save the score to keep SoundFont or program choices in its Carmen source. To remove a
-SoundFont preset, open **SoundFont Preset…** and choose **Use Built-in Sound**.
-The SoundFont preset applies to Studio Audio, WAV exports and delivery stems.
-It stays with that player in the selected movement when you reorder the
+Save the score to keep SoundFont or program choices in its Carmen source.
+Choose **SoundFont Preset… → Remove SoundFont** to restore the part’s
+underlying sound. An assigned Audio Unit takes precedence over the preset
+in Studio Audio, WAV exports and delivery stems.
+The preset stays with that player in the selected movement when you reorder the
 parts. Keep SoundFonts in the project folder when moving the score. Save
 comparisons alongside the score to share the same banks. [SoundFont declarations](language_manual.md#auditioning-with-soundfonts)
+
+### Shape a sound with Spectra
+
+Give two players the colour of one recorded note without changing their
+pitches or rhythms. To try the example’s [Spectra patch](language_manual.md#programmable-synthesis)
+without a recording, skip steps 2 and 3.
+
+1. Open **File → Open Example → Technique Exercises → Carmen Spectra · Reflected Light**.
+   Run it, listen with **Studio Audio**, then choose **Layout → Sound**.
+2. In **From Audio → Choose Audio…**, open a local mono or stereo file
+   (8–192 kHz). Set **Start** and **Duration** to isolate 0.2–4 seconds of
+   one steady note, including its attack and fade. Click **Hear Segment**.
+   To specify the fundamental (50–2000 Hz), turn off **Detect pitch**.
+3. Click **Fit to Preview**. Compare the measured outlines with the fitted
+   bars and check the warnings. **Harmonic energy** estimates the share of
+   sound explained by harmonics, not the accuracy of the fit. You get two
+   spectra and an envelope, keeping connections and lanes. Chords, noise
+   and pitch bends won’t carry over.
+4. Toggle **Audition** (⌥Space) and vary pitch, length and velocity. This
+   loops one note from score time zero at 120 BPM, independent of the
+   playhead. In **Panel**, lengthen **Attack** and move the second **Target**
+   bar to hear the octave fade in or out. Drag or focus the bars and use ←/→ to
+   select and ↑/↓ to adjust. In **Patch**, vary **LFO → Morph** depth and
+   rate below the grid. Click a cell to connect or disconnect it.
+5. Inspect the proposed expression in **Source**. **Cancel** discards the
+   preview. Confirm **Apply to All Uses…** to change `glass` for both players.
+6. Below the roll, choose **Cutoff** and select the point at `5/4`. Press
+   **Return** or click the pencil, try `800` Hz, then **Audition** to hear
+   that part near the point. **Apply** and confirm the shared edit. Play the
+   score to hear both parts darken.
+7. Save as `Light.carmen`. Reopen and run it or use
+   `carmen --export wav Light.carmen Light.wav`. The score stores the
+   instrument values, not the recording.
+
+The lane menu also offers **Gain** and **Morph**. Click to add a point,
+drag to preview its position and release to apply on a 1/384 whole-note grid.
+Use **+** to start at the playhead, ←/→ to seek points, or **Delete** to
+remove one. Use exact fractions from score start even in free meter.
+**Show Automation Source** locates the definition. One **Undo** in the
+source editor reverses each applied edit.
+
+**One player only?** Open **Carmen Spectra…** in that player’s piano-keys
+menu in **Parts**. Studio refuses a local edit if it could change another
+part. Changes to a shared `let`, including lane edits, affect every part
+that uses it. To change just one part, give it a separate copy in source.
+
+**Converting an existing sound?** If Spectra can represent the sound
+exactly, conversion alone preserves every audio sample. If the part sets
+only `@harmonics` or only the six-field `@synth`, the proposed patch may
+approximate settings supplied by the instrument program. Try different
+pitches and dynamics: tone and loudness can change. For an approximation,
+automation stays locked until you confirm **Replace Sound** in Spectra.
+
+**Preview only?** Run the current single-file draft, not a selection or a
+saved take, then reopen Spectra. Edit formulas, expressions containing
+comments, included files and generated parts in source or through their
+[named controls](#trial-a-change-in-the-draft).
+
+**Hear a different instrument?** Spectra overrides the default SoundFont,
+but an explicit preset locks the patch. **Remove SoundFont** restores
+Spectra without changing the patch. If an Audio Unit is still assigned,
+use **Audio Unit (AUv3) → Remove Audio Unit** to hear the patch in Studio
+Audio. External MIDI plays the receiver’s sound. The CLI uses the score,
+not Studio’s plug-ins.
 
 ## Passage navigation
 
@@ -150,7 +223,7 @@ If one file fails during a project save, Studio restores earlier writes from tha
 
 In the multi-file *Return* example, `Return.carmen` includes `Material/Sections.carmen`, which includes `Phrases.carmen` from its own folder. Edit a phrase and run the score to update every part that uses it. The first **Save**, or **File → Copy Return Project…**, creates a writable project folder with your edits.
 
-Studio keeps instrument assignments, MIDI channels and mappings, mixer settings and scenes in a separate file next to the score. Save after changing them. Keep the file ending in `.carmen-studio.json` with the score when moving it. If Studio cannot read the settings or they changed on disk, use a new filename to keep both setups.
+Studio keeps Audio Unit assignments, MIDI channels and mappings, mixer settings and scenes in a separate file next to the score. Save after changing them. Keep the file ending in `.carmen-studio.json` with the score when moving it. If Studio cannot read the settings or they changed on disk, use a new filename to keep both setups.
 
 Give a part a stable ID such as `@player "Wind 1";` so its Audio Unit, channel, keyswitches, volume and pan follow it across renames, reordering and take changes. Without an ID, Studio matches by part name. Name movements to distinguish recurring players. If there’s no unique match, Studio retains the settings without assigning them by position.
 
@@ -211,6 +284,35 @@ Open **Analysis → 3D Harmonic Space** (or the **3D Space** quick-tab) to inspe
 Drag anywhere on the stage to orbit, use the zoom buttons to inspect close intervals, or choose a preset from **Camera** (**Isometric**, **Front**, **Top**). During playback, a live 3D playhead plane and floor resonance rings track active attacks. Click any note beam to inspect its pitch and jump to its notation or Carmen source, or click **Export PNG…** to save a high-resolution image.
 
 ## Auditioning variations
+
+### Explore Variations
+
+1. Run **Countercurrent** as a single-file draft. Choose bars 5–6 with
+   **Go to Bars…**, then **Analysis → Explore Variations…** or right-click
+   the roll. Use whole bars in one movement and a named player with no
+   notes crossing the selection edges. Confirm the enclosing bars if
+   you selected only part of a bar.
+2. Select **Flute** and **Pitch**. Enable **Lock first & last attacks**,
+   then click **Turn back** to reverse the middle pitches. Or try
+   **Rhythm → Long–short**: pairs of durations, including rests, divide
+   2:1 without changing pitch order or total time.
+3. A valid card plays **B · Variation**. Compare **A · Original** (⌥A)
+   and **B** (⌥B) against the cello, or use **Player only** and **Loop**.
+   Only **Keep Variation** edits the draft. Use **Undo** to restore it.
+
+For harmony, run `1/1 (e4, g3, c5);` in a named part. In **Analysis →
+Tonnetz**, click **Explore neighbors…**. Use the arrows to find a written
+major or minor triad. From C major, **P** lowers E to E♭, **R** raises G
+to A and **L** lowers C to B. Each move holds the other two tones.
+Studio doesn’t round offset pitches. A doubled tone, one held across the
+selection edge or one belonging to another player can block a move.
+
+For **Suspension Study**, select bars 2–4 and **All rule voices**. When
+Studio detects a supported solver, **Score rules** replaces free transforms.
+It offers up to three other in-range ranks from 1–4 through the first matching
+`realization`, `revision`, `solution` or `alternative` control. Without a
+supported control or a valid result that respects the passage and player
+locks, there’s no variation to keep.
 
 ### Function Lab
 
@@ -323,6 +425,13 @@ the bar span, the rest of the ensemble, and the saved takes.
 
 ### Trial a change in the draft
 
+For a quick edit, run **Harmonic Envelope** and put the caret on the first
+`0` in `control filtered(0, 0, 1);`. Move the inline slider or stepper to
+`1` and click the checkmark (**Apply Control**). Studio validates the
+change and edits just that integer, leaving the cutoff formula intact.
+This also works in an included file. **Undo** restores the old value.
+[Named score controls](language_manual.md#named-score-controls)
+
 Choose **Try Transposition** on a generated note in the evaluated draft to audition another integer interval over the current range and mix. **Apply to Draft** replaces the one literal argument as an undoable edit. Audition is private to the preview, and the named takes are available for comparison throughout.
 
 Open **File → Open Example → Technique Exercises → Rhythm Study**, then go to bar 2. In the
@@ -358,7 +467,6 @@ After evaluating a named control with **Audition**, use **Save Trial Source…**
 | **Dynamics Study** | Edit the markings in `with_dynamics` to change the shape of the answer over the same pulse. |
 | **Voicing Study** | Set `close_voicing` to `1` and compare chord spacing. Set `detached` to `1` and hear the shortened chords and accent. |
 | **Rhythm Study** | Change the four durations in `with_rhythm`, keeping their total. Use **Form Outline** to compare the theme and answer. |
-| **Harmonic Envelope** | Set `filtered` to `1` and listen to the same passage with a lower cutoff. [Synthesis reference](language_manual.md#programmable-synthesis) |
 
 ## Notation and export
 
@@ -474,7 +582,7 @@ Open **View → Visual Composer…** for a three-column visual builder: click bi
 
 - **Audition on Select** (`ear` toggle) previews the pitch with its cent offset. For example, `tune(c4, 75)` sounds 25 cents below C♯4.
 - **Pitch Nudging**: Open the entry file, run the current draft and select a literal note in the Piano Roll. Press `↑`/`↓` (`±1` semitone) or `⇧↑`/`⇧↓` (`±12` semitones) to transpose it directly in source with full undo. For a pitch defined in an included file, use **Original Note** to locate it. Generated notes offer quick access to **Try Function in Score…** (`Quick Transform Passage…` in the Piano Roll context menu).
-- **Expression / Velocity Lane** (`waveform` toggle) plots per-note velocity stems aligned beneath the Piano Roll.
+- **Expression lane** (`waveform` toggle) shows per-note velocity or [Spectra automation](#shape-a-sound-with-spectra) beneath the Piano Roll.
 - **Pitch-Class Clock & Roman Numerals**: The **Pitch Classes** inspector shows a 12-point circular pitch-class polygon, Allen Forte set-class label, Z-mate, and active Roman numeral harmonic labels.
 
 ### Live Coding Console (`⌥⌘L`) and OSC Streaming

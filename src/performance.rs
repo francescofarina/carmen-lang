@@ -68,6 +68,8 @@ impl PerformanceArticulation {
 #[derive(Clone)]
 pub struct PerformanceNote {
     pub start: Fraction,
+    /// Position before repeats are unfolded, for written-time automation.
+    pub(crate) written_start: Fraction,
     pub end: Fraction,
     /// Audible release in whole notes. The written duration still ends at `end`.
     pub sounding_end: Fraction,
@@ -315,6 +317,7 @@ impl Performance {
                             continue;
                         }
                         let mut note = note.clone();
+                        note.written_start = note.start.max(segment.start);
                         note.start = (at + (note.start.max(segment.start) - segment.start))
                             .checked(span())?;
                         note.end =
@@ -901,6 +904,7 @@ fn append_notes(
                     let idx = notes.len();
                     notes.push(PerformanceNote {
                         start,
+                        written_start: start,
                         end,
                         sounding_end: if has_tie && !ornament {
                             end
