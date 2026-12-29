@@ -1,0 +1,54 @@
+// A plucked string gives way to a cloud an octave above the chord.
+// To hear the body after the drive instead, swap their order by changing
+// the destinations of send, colour and push to hot.in, choir.in and wood.in.
+let prism = (
+    "spectra",
+    [1, 0.4, 0.25],
+    (4, 240, 0.8, 180, [], 0),
+    [],
+    [
+        ("macro.shine", [(0, 0.18), (1/2, 0.55), (1, 0.86), (2, 0.32)]),
+        ("main.pan", [(0, -0.6), (1, 0.65), (2, 0)])
+    ],
+    (
+        [
+            ("string", "pluck", 20, 20, [("decay", 3), ("damping", 0.26)]),
+            ("air", "wavetable", 20, 280, [("detune", 4), ("position", 0.5)]),
+            ("dust", "granular", 260, 280, [("pitch", 12), ("spread", 18), ("density", 45), ("size", 86)]),
+            ("pair", "mix", 260, 20, [("balance", 0.36)]),
+            ("cloud", "mix", 500, 20, [("balance", 0.25)]),
+            ("tone", "filter", 740, 20, [("cutoff", 3800), ("resonance", 0.2)]),
+            ("wood", "convolution", 980, 20, [("color", 0.24), ("mix", 0.78)]),
+            ("hot", "drive", 1220, 20, [("drive", 3), ("mix", 0.44)]),
+            ("choir", "chorus", 1220, 280, [("rate", 0.42), ("depth", 2.3), ("mix", 0.3)]),
+            ("room", "reverb", 980, 280, [("room", 0.68), ("damping", 0.33), ("mix", 0.32)]),
+            ("main", "output", 740, 280, [("level", 0.88)])
+        ],
+        [
+            ("attack", "string.out", "pair.a", 1),
+            ("breath", "air.out", "pair.b", 1),
+            ("body", "pair.out", "cloud.a", 1),
+            ("spray", "dust.out", "cloud.b", 1),
+            ("focus", "cloud.out", "tone.in", 1),
+            ("send", "tone.out", "wood.in", 1),
+            ("colour", "wood.out", "hot.in", 1),
+            ("push", "hot.out", "choir.in", 1),
+            ("space", "choir.out", "room.in", 1),
+            ("finish", "room.out", "main.in", 1)
+        ],
+        [("shine", "Shine", 0.5, [("air.position", 0.45), ("cloud.balance", 0.28), ("wood.color", 0.3)])]
+    )
+);
+
+score "Prism" {
+    @tempo 88;
+    timeline {
+        @time_signature 4/4;
+        part "Prism" {
+            @synth prism;
+            1/1 (d3, a3, e4, f4) mf;
+            1/8 [a4, c5, d5, e5];
+            1/2 (g3, d4, a4, c5) mp;
+        };
+    };
+};

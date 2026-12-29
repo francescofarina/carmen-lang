@@ -1,5 +1,8 @@
 //! Shared stereo score renderer for Studio and WAV export.
 
+mod modular;
+pub use modular::{LiveControls, LiveRender};
+
 use crate::core::{MetadataValue, MidiEvent, Part, Score, SynthSettings};
 use crate::errors::Result;
 use crate::exporter::Exporter;
@@ -17,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 pub const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 8192;
+const MODULAR_BUDGET: usize = 4096;
 
 pub(crate) fn charge_preview(remaining: &mut usize, frames: usize) -> Result<()> {
     *remaining = remaining.checked_sub(frames).ok_or_else(|| {
@@ -132,16 +136,12 @@ struct Curve {
     points: Vec<(f64, f64)>,
 }
 
-impl Curve {
-    fn at(&self, time: f64) -> f64 {
-        let next = self.points.partition_point(|&(t, _)| t <= time);
-        let (start, from) = self.points[next.saturating_sub(1)];
-        match self.points.get(next) {
-            Some(&(end, to)) if end > start => {
-                from + (to - from) * ((time - start) / (end - start))
-            }
-            _ => from,
-        }
+fn interpolate(points: &[(f64, f64)], time: f64) -> f64 {
+    let next = points.partition_point(|&(t, _)| t <= time);
+    let (start, from) = points[next.saturating_sub(1)];
+    match points.get(next) {
+        Some(&(end, to)) if end > start => from + (to - from) * ((time - start) / (end - start)),
+        _ => from,
     }
 }
 
@@ -163,13 +163,15 @@ impl Motion {
         let curves = patch
             .lanes
             .iter()
-            .map(|lane| Curve {
-                parameter: lane.parameter,
-                points: lane
-                    .points
-                    .iter()
-                    .map(|(at, v)| (at.to_f64(), *v))
-                    .collect(),
+            .filter_map(|lane| {
+                Some(Curve {
+                    parameter: Parameter::parse(&lane.parameter).ok()?,
+                    points: lane
+                        .points
+                        .iter()
+                        .map(|(at, v)| (at.to_f64(), *v))
+                        .collect(),
+                })
             })
             .collect();
         Some(Arc::new(Self {
@@ -185,47 +187,48 @@ impl Motion {
         }))
     }
 
-    fn at(&self, tone: &Tone, frame: i64, envelope: f64, mut morph: f64) -> (f64, f64, f64) {
-        let mut gain = 1.0;
-        let mut cutoff = self.cutoff;
+    fn apply_lanes(&self, frame: i64, written_delta: f64, shape: &mut Shape) {
+        shape.cutoff = self.cutoff;
         if !self.curves.is_empty() {
             let seconds = (self.origin + frame) as f64 / f64::from(SAMPLE_RATE);
-            let time = self.clock.score_time(seconds) + tone.written_delta;
+            let time = self.clock.score_time(seconds) + written_delta;
             for curve in &self.curves {
-                let value = curve.at(time);
+                let value = interpolate(&curve.points, time);
                 match curve.parameter {
-                    Parameter::Gain => gain = value,
-                    Parameter::Morph => morph = value,
-                    Parameter::Cutoff => cutoff = value,
+                    Parameter::Gain => shape.gain = value,
+                    Parameter::Morph => shape.morph = value,
+                    Parameter::Cutoff => shape.cutoff = value,
                 }
             }
         }
+    }
+
+    fn modulate(&self, velocity: f64, envelope: f64, shape: &mut Shape) {
         let mut octaves = 0.0;
         for route in &self.routes {
             let signal = match route.source {
-                Modulator::Lfo => {
-                    (std::f64::consts::TAU * route.rate_hz * (frame - tone.start) as f64
-                        / f64::from(SAMPLE_RATE))
-                    .sin()
-                }
-                Modulator::Velocity => tone.velocity,
+                Modulator::Lfo => (std::f64::consts::TAU * route.rate_hz * shape.age
+                    / f64::from(SAMPLE_RATE))
+                .sin(),
+                Modulator::Velocity => velocity,
                 Modulator::Envelope => envelope,
             };
             let amount = signal * route.depth;
             match route.destination {
-                Parameter::Morph => morph += amount,
+                Parameter::Morph => shape.morph += amount,
                 Parameter::Cutoff => octaves += 4.0 * amount,
                 // Positive unipolar gain cables open the VCA toward unity.
                 Parameter::Gain if route.source != Modulator::Lfo && route.depth > 0.0 => {
-                    gain += amount - route.depth;
+                    shape.gain += amount - route.depth;
                 }
-                Parameter::Gain => gain += amount,
+                Parameter::Gain => shape.gain += amount,
             }
         }
-        if octaves != 0.0 {
-            cutoff = (cutoff * octaves.exp2()).clamp(20.0, 22050.0);
+        if octaves != 0.0 && shape.cutoff > 0.0 {
+            shape.cutoff = (shape.cutoff * octaves.exp2()).clamp(20.0, 22050.0);
         }
-        (morph.clamp(0.0, 1.0), gain.clamp(0.0, 1.0), cutoff)
+        shape.morph = shape.morph.clamp(0.0, 1.0);
+        shape.gain = shape.gain.clamp(0.0, 1.0);
     }
 }
 
@@ -243,22 +246,56 @@ struct Tone {
     partials: Vec<(f64, f64)>,
 }
 
+struct Shape {
+    age: f64,
+    level: f64,
+    morph: f64,
+    gain: f64,
+    cutoff: f64,
+}
+
 impl Tone {
-    fn sample(&self, frame: i64, frames: i64) -> f32 {
+    fn pan_gains(&self) -> (f32, f32) {
+        match self.pan {
+            None if self.left => (1.0, 0.64),
+            None => (0.64, 1.0),
+            Some(pan) => {
+                let angle = (pan.clamp(-1.0, 1.0) + 1.0) * 0.5 * std::f32::consts::FRAC_PI_2;
+                (angle.cos() * 1.16, angle.sin() * 1.16)
+            }
+        }
+    }
+
+    fn shape(&self, frame: i64, frames: i64, apply_live: impl FnOnce(&mut Shape)) -> Shape {
         let age = (frame - self.start) as f64;
         let tail = (self.end - frame - 1) as f64;
         let envelope = self.envelope.gain(age, tail);
-        let progress = age / (self.end - self.start) as f64;
-        let (morph, gain, cutoff) = match &self.motion {
-            Some(motion) => motion.at(self, frame, envelope, progress),
-            None => (progress, 1.0, 0.0),
-        };
-        let envelope = envelope
+        let faded = envelope
             .min((frame + 1) as f64 / 160.0)
             .min((frames - frame - 1) as f64 / 160.0);
         // GM2/SF2 velocity curve; preserve expression after the note envelope.
         let level = self.velocity * self.velocity * 0.25;
-        (level * self.gain_at(frame) * envelope * gain * self.wave_at(age, morph, cutoff)) as f32
+        let mut shape = Shape {
+            age,
+            level: level * self.gain_at(frame) * faded,
+            morph: age / (self.end - self.start) as f64,
+            gain: 1.0,
+            cutoff: 0.0,
+        };
+        if let Some(motion) = &self.motion {
+            motion.apply_lanes(frame, self.written_delta, &mut shape);
+        }
+        // A gesture replaces the current lane value, never the note's cables.
+        apply_live(&mut shape);
+        if let Some(motion) = &self.motion {
+            motion.modulate(self.velocity, envelope, &mut shape);
+        }
+        shape
+    }
+
+    fn sample(&self, frame: i64, frames: i64) -> f32 {
+        let shape = self.shape(frame, frames, |_| {});
+        (shape.level * shape.gain * self.wave_at(shape.age, shape.morph, shape.cutoff)) as f32
     }
 
     fn wave_at(&self, age: f64, fraction: f64, cutoff: f64) -> f64 {
@@ -541,8 +578,15 @@ pub struct AudioRender {
     tones: Vec<Tone>,
     latest_ends: Vec<i64>,
     sampled: Vec<Mutex<SampleTrack>>,
+    modular: Vec<Mutex<LiveRender>>,
     reverb: Option<Mutex<StereoReverbState>>,
     use_limiter: bool,
+}
+
+pub(crate) enum Mode<'a> {
+    Offline,
+    Preview(usize),
+    Live(&'a Patch),
 }
 
 impl AudioRender {
@@ -583,7 +627,15 @@ impl AudioRender {
         project: Option<&Path>,
         options: &AudioRenderOptions<'_>,
     ) -> Result<Self> {
-        Self::prepare(score, performance, range, audible, project, options, None)
+        Self::prepare(
+            score,
+            performance,
+            range,
+            audible,
+            project,
+            options,
+            Mode::Offline,
+        )
     }
 
     pub(crate) fn prepare(
@@ -593,8 +645,13 @@ impl AudioRender {
         audible: impl Fn(usize) -> bool,
         project: Option<&Path>,
         options: &AudioRenderOptions<'_>,
-        mut voice_budget: Option<usize>,
+        mode: Mode<'_>,
     ) -> Result<Self> {
+        let mut voice_budget = if let Mode::Preview(remaining) = mode {
+            Some(remaining)
+        } else {
+            None
+        };
         if !range.start.is_finite()
             || !range.end.is_finite()
             || range.start < 0.0
@@ -629,6 +686,8 @@ impl AudioRender {
         };
         let mut tones = Vec::new();
         let mut sampled = Vec::new();
+        let mut modular = Vec::new();
+        let mut modular_budget = MODULAR_BUDGET;
         let mut banks = HashMap::new();
         let mut default_bank = None;
         let parts: Vec<_> = score
@@ -648,10 +707,23 @@ impl AudioRender {
             if !audible(index) {
                 continue;
             }
-            let patch = Patch::for_part(part);
+            let original = Patch::for_part(part);
             let explicit_choice = part.soundfont();
+            let patch = match mode {
+                Mode::Live(_) if explicit_choice.is_some() => {
+                    return Err(invalid(
+                        "Remove the explicit SoundFont before playing this track live",
+                    ))
+                }
+                Mode::Live(patch) => Some(patch),
+                _ => original,
+            };
+            let graph = patch.filter(|p| {
+                explicit_choice.is_none() && (matches!(mode, Mode::Live(_)) || p.graph.is_some())
+            });
+            let first_tone = tones.len();
             let spectra = patch.is_some() && explicit_choice.is_none();
-            let placement = patch.filter(|_| spectra).and_then(|p| p.placement);
+            let placement = original.filter(|_| spectra).and_then(|p| p.placement);
             let (track_index, player, players) = placement
                 .map_or((index, local_index, timeline_parts), |p| {
                     (p.track, p.player, p.players)
@@ -663,8 +735,12 @@ impl AudioRender {
                 ));
             }
             let motion = patch.and_then(|patch| Motion::new(patch, &clock, origin_frame));
-            let dynamic_cutoff = patch.is_some_and(|p| p.modulates(Parameter::Cutoff));
-            let (harmonics, settings) = part_synth(part);
+            let dynamic_cutoff =
+                graph.is_some() || patch.is_some_and(|p| p.modulates(Parameter::Cutoff));
+            let (harmonics, settings) = match patch {
+                Some(p) => (Some(p.harmonics.as_slice()), Some(&p.settings)),
+                None => part_synth(part),
+            };
             let frame = |time: crate::common::fraction::Fraction| {
                 let seconds = clock.seconds(time.to_f64());
                 if spectra {
@@ -927,6 +1003,20 @@ impl AudioRender {
                     partials,
                 });
             }
+            if let Some(patch) = graph {
+                let stream = LiveRender::prepare(
+                    patch,
+                    Arc::clone(&clock),
+                    origin_frame,
+                    frames,
+                    tones.split_off(first_tone),
+                )
+                .map_err(invalid)?;
+                modular_budget = modular_budget.checked_sub(stream.cost()).ok_or_else(|| {
+                    invalid("Too many simultaneous modular voices and effects. Render a smaller section.")
+                })?;
+                modular.push(Mutex::new(stream));
+            }
             if !sample_notes.is_empty() {
                 if let Some(choice) = explicit_choice {
                     let bank = project_bank(project, choice, &mut banks)?;
@@ -1032,6 +1122,7 @@ impl AudioRender {
             tones,
             latest_ends,
             sampled,
+            modular,
             reverb,
             use_limiter,
         })
@@ -1059,26 +1150,22 @@ impl AudioRender {
             if tone.start >= last {
                 break;
             }
-            let (l_gain, r_gain) = match tone.pan {
-                None => {
-                    if tone.left {
-                        (1.0, 0.64)
-                    } else {
-                        (0.64, 1.0)
-                    }
-                }
-                Some(pan) => {
-                    let p = (pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
-                    let angle = p * std::f32::consts::FRAC_PI_2;
-                    (angle.cos() * 1.16, angle.sin() * 1.16)
-                }
-            };
+            let (l_gain, r_gain) = tone.pan_gains();
             for frame in first.max(tone.start)..last.min(tone.end) {
                 let sample = tone.sample(frame, self.frames as i64);
                 let index = (frame - first) as usize;
                 left[index] += sample * l_gain;
                 right[index] += sample * r_gain;
             }
+        }
+        // Only the random-access, shared offline renderer synchronizes. The
+        // real-time stream is extracted by value before the callback starts.
+        for stream in &self.modular {
+            stream.lock().unwrap_or_else(|p| p.into_inner()).mix(
+                start,
+                &mut left[..length],
+                &mut right[..length],
+            );
         }
         for track in &self.sampled {
             track
@@ -1404,17 +1491,18 @@ pub(crate) fn preview_patch(patch: &Patch, midi: u8, velocity: u8, seconds: f64)
     let (envelope, partials) = instrument(
         Some(&patch.harmonics),
         Some(&patch.settings),
-        patch.modulates(Parameter::Cutoff),
+        patch.graph.is_some() || patch.modulates(Parameter::Cutoff),
         None,
         hz,
         true,
     );
+    let clock = Arc::new(Clock(vec![(0.0, 0.0, 2.0)]));
     let tone = Tone {
         start: 0,
         end: frames,
         step: std::f64::consts::TAU * hz / rate,
         velocity: f64::from(velocity) / 127.0,
-        motion: Motion::new(patch, &Arc::new(Clock(vec![(0.0, 0.0, 2.0)])), 0),
+        motion: Motion::new(patch, &clock, 0),
         written_delta: 0.0,
         expression: vec![],
         left: true,
@@ -1422,6 +1510,15 @@ pub(crate) fn preview_patch(patch: &Patch, midi: u8, velocity: u8, seconds: f64)
         envelope,
         partials,
     };
+    if patch.graph.is_some() {
+        let mut stream = LiveRender::prepare(patch, clock, 0, frames as usize, vec![tone])
+            .expect("one validated note at the beginning of the range");
+        stream.mono_preview();
+        let mut left = vec![0.0; frames as usize];
+        let mut right = vec![0.0; frames as usize];
+        stream.fill(0, &mut left, &mut right);
+        return left;
+    }
     (0..frames)
         .map(|frame| tone.sample(frame, frames))
         .collect()

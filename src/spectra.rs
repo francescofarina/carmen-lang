@@ -2,7 +2,9 @@
 //! cables all resolve to one validated patch before any audio is prepared.
 
 mod editor;
+pub(crate) mod graph;
 pub use editor::{edit_json, inspect_json};
+pub use graph::module_catalog_json;
 
 use crate::common::fraction::Fraction;
 use crate::core::{MetadataValue, Part, SynthSettings};
@@ -23,7 +25,7 @@ pub(crate) enum Parameter {
 }
 
 impl Parameter {
-    fn parse(name: &str) -> Result<Self, String> {
+    pub(crate) fn parse(name: &str) -> Result<Self, String> {
         match name {
             "morph" => Ok(Self::Morph),
             "gain" => Ok(Self::Gain),
@@ -68,7 +70,7 @@ pub(crate) struct Route {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Lane {
-    pub parameter: Parameter,
+    pub parameter: String,
     pub points: Vec<(Fraction, f64)>,
 }
 
@@ -88,6 +90,7 @@ pub struct Patch {
     pub(crate) settings: SynthSettings,
     pub(crate) routes: Vec<Route>,
     pub(crate) lanes: Vec<Lane>,
+    pub(crate) graph: Option<Box<graph::Graph>>,
     pub(crate) placement: Option<Placement>,
 }
 
@@ -162,12 +165,17 @@ pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
         validate_settings(&settings)?;
         return Ok(MetadataValue::Synth(settings));
     }
-    let [_, Value::List(initial), Value::Tuple(envelope), Value::List(routes), Value::List(lanes)] =
+    let [_, Value::List(initial), Value::Tuple(envelope), Value::List(routes), Value::List(lanes), extra @ ..] =
         values.as_slice()
     else {
         return Err(PATCH.into());
     };
     let mut patch = Patch::new(levels(initial, HARMONICS)?, settings(envelope)?)?;
+    patch.graph = match extra {
+        [] => None,
+        [value] => Some(Box::new(graph::Graph::from_value(value)?)),
+        _ => return Err(PATCH.into()),
+    };
     for route in routes {
         let Value::Tuple(fields) = route else {
             return Err(ROUTE.into());
@@ -222,6 +230,7 @@ impl Patch {
             settings,
             routes: vec![],
             lanes: vec![],
+            graph: None,
             placement: None,
         })
     }
@@ -237,7 +246,10 @@ impl Patch {
 
     pub(crate) fn modulates(&self, parameter: Parameter) -> bool {
         self.routes.iter().any(|r| r.destination == parameter)
-            || self.lanes.iter().any(|lane| lane.parameter == parameter)
+            || self
+                .lanes
+                .iter()
+                .any(|lane| lane.parameter == parameter.name())
     }
 
     fn connect(
@@ -283,17 +295,23 @@ impl Patch {
         parameter: &str,
         points: impl ExactSizeIterator<Item = Result<(Fraction, f64), String>>,
     ) -> Result<(), String> {
-        let parameter = Parameter::parse(parameter)?;
         if self.lanes.iter().any(|lane| lane.parameter == parameter) {
-            return Err(format!("Duplicate {} lane", parameter.name()));
+            return Err(format!("Duplicate {parameter} lane"));
         }
         if !(1..=1024).contains(&points.len()) {
             return Err(LANE.into());
         }
-        let range = if parameter == Parameter::Cutoff {
-            20.0..=22050.0
-        } else {
-            0.0..=1.0
+        let range = match parameter {
+            "cutoff" => 20.0..=22050.0,
+            "gain" | "morph" => 0.0..=1.0,
+            _ => {
+                let knob = self
+                    .graph
+                    .as_ref()
+                    .and_then(|graph| graph.knobs.iter().find(|k| k.id == parameter))
+                    .ok_or_else(|| format!("Unknown automation parameter '{parameter}'"))?;
+                knob.param.min..=knob.param.max
+            }
         };
         let mut values = Vec::with_capacity(points.len());
         for point in points {
@@ -304,7 +322,7 @@ impl Patch {
             if !range.contains(&value) {
                 return Err(format!(
                     "Set {} between {} and {}",
-                    parameter.name(),
+                    parameter,
                     range.start(),
                     range.end()
                 ));
@@ -312,7 +330,7 @@ impl Patch {
             values.push((time, value));
         }
         self.lanes.push(Lane {
-            parameter,
+            parameter: parameter.to_owned(),
             points: values,
         });
         Ok(())
@@ -327,10 +345,7 @@ impl Patch {
                 .routes
                 .iter()
                 .any(|r| r.destination == Parameter::Cutoff)
-            && !self
-                .lanes
-                .iter()
-                .any(|lane| lane.parameter == Parameter::Cutoff)
+            && !self.lanes.iter().any(|lane| lane.parameter == "cutoff")
         {
             return Err(
                 "Enable the lowpass filter or add a cutoff lane before modulating cutoff".into(),
@@ -375,6 +390,9 @@ impl Patch {
                 lowpass_hz: number(&data["lowpass_hz"])?,
             },
         )?;
+        if !data["graph"].is_null() {
+            patch.graph = Some(Box::new(graph::Graph::from_json(&data["graph"])?));
+        }
         for route in array(&data["routes"])? {
             patch.connect(
                 route["source"].as_str().ok_or(ROUTE)?,
@@ -411,12 +429,16 @@ impl Patch {
                     .iter()
                     .map(|(t, v)| json!({"time":t.to_string(), "value":v}))
                     .collect();
-                json!({"parameter":lane.parameter.name(), "points":points})
+                json!({"parameter":lane.parameter, "points":points})
             })
             .collect();
-        json!({"harmonics":self.harmonics, "attack_ms":s.attack_ms, "decay_ms":s.decay_ms,
+        let mut patch = json!({"harmonics":self.harmonics, "attack_ms":s.attack_ms, "decay_ms":s.decay_ms,
             "sustain":s.sustain, "release_ms":s.release_ms, "target":s.target, "lowpass_hz":s.lowpass_hz,
-            "routes":routes, "lanes":lanes})
+            "routes":routes, "lanes":lanes});
+        if let Some(graph) = &self.graph {
+            patch["graph"] = graph.json();
+        }
+        patch
     }
 
     /// One Carmen expression, safe to use after `@synth` or `let name =`.
@@ -448,12 +470,19 @@ impl Patch {
                 };
                 format!("({time}, {v})")
             }));
-            format!("(\"{}\", {points})", lane.parameter.name())
+            format!("(\"{}\", {points})", lane.parameter)
         }));
-        format!(
-            "(\"spectra\", {initial}, ({}, {}, {}, {}, {target}, {}), {routes}, {lanes})",
+        let envelope = format!(
+            "({}, {}, {}, {}, {target}, {})",
             s.attack_ms, s.decay_ms, s.sustain, s.release_ms, s.lowpass_hz
-        )
+        );
+        match &self.graph {
+            None => format!("(\"spectra\", {initial}, {envelope}, {routes}, {lanes})"),
+            Some(graph) => format!(
+                "(\n    \"spectra\",\n    {initial},\n    {envelope},\n    {routes},\n    {lanes},\n    {}\n)",
+                graph.source()
+            ),
+        }
     }
 }
 

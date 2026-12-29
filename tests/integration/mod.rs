@@ -6,6 +6,7 @@ mod lsp;
 mod manual;
 mod mcp;
 mod midi;
+mod modular;
 mod performance_mpe_osc;
 mod rendered_score_fidelity;
 mod score_fidelity;

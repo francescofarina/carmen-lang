@@ -241,18 +241,23 @@ pub fn edit_json(
         return Err("Replacing a program-dependent sound with Spectra may change its tone and loudness. Confirm the replacement first.".into());
     }
     let mut replacement = patch.source();
+    let prefix = &source[..site.range.start];
+    let indent: String = prefix
+        .rsplit('\n')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take_while(|c| c.is_whitespace())
+        .collect();
+    let insert_line = site.range.is_empty() && source[site.range.start..].starts_with('\n');
+    if replacement.contains('\n') {
+        let extra = if insert_line { "    " } else { "" };
+        replacement = replacement.replace('\n', &format!("\n{indent}{extra}"));
+    }
     if site.statement {
         replacement = format!("@synth {replacement};");
         if site.range.is_empty() {
-            let prefix = &source[..site.range.start];
-            let indent = prefix
-                .rsplit('\n')
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take_while(|c| c.is_whitespace())
-                .collect::<String>();
-            replacement = if source[site.range.start..].starts_with('\n') {
+            replacement = if insert_line {
                 format!("\n{indent}    {replacement}")
             } else {
                 format!(" {replacement} ")
@@ -269,7 +274,7 @@ pub fn edit_json(
         edited.replace_range(range, &text);
     }
     let checked = evaluate(&edited)?;
-    Performance::from_score(&checked).map_err(|e| e.to_string())?;
+    let performance = Performance::from_score(&checked).map_err(|e| e.to_string())?;
     if site.name.is_empty() && other_parts(&score, track).ne(other_parts(&checked, track)) {
         return Err(
             "This edit would change another part. Use a named instrument or edit the source."
@@ -278,6 +283,25 @@ pub fn edit_json(
     }
     if Patch::for_part(part_at(&checked, track)?) != Some(&patch) {
         return Err("The edit did not produce the requested instrument on this track".into());
+    }
+    if patch.graph.is_some() && performance.length.numerator > 0 {
+        // A valid graph can still exceed the voice budget on a chord. Check
+        // all modular parts before committing a shared edit, without opening banks.
+        let modular: Vec<_> = checked
+            .timelines()
+            .flat_map(|(t, _)| &t.parts)
+            .map(|part| {
+                part.soundfont().is_none()
+                    && Patch::for_part(part).is_some_and(|p| p.graph.is_some())
+            })
+            .collect();
+        crate::audio::AudioRender::new(
+            &checked,
+            &performance,
+            0.0..performance.length.to_f64(),
+            |i| modular[i],
+        )
+        .map_err(|e| e.source.to_string())?;
     }
     Ok(edited)
 }

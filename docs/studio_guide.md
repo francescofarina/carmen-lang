@@ -127,11 +127,11 @@ without a recording, skip steps 2 and 3.
    sound explained by harmonics, not the accuracy of the fit. You get two
    spectra and an envelope, keeping connections and lanes. Chords, noise
    and pitch bends won’t carry over.
-4. Toggle **Audition** (⌥Space) and vary pitch, length and velocity. This
-   loops one note from score time zero at 120 BPM, independent of the
+4. Toggle **Play Note** (⌥Space) and vary pitch, length and velocity. This
+   loops one mono note from score time zero at 120 BPM, independent of the
    playhead. In **Panel**, lengthen **Attack** and move the second **Target**
    bar to hear the octave fade in or out. Drag or focus the bars and use ←/→ to
-   select and ↑/↓ to adjust. In **Patch**, vary **LFO → Morph** depth and
+   select and ↑/↓ to adjust. In **Matrix**, vary **LFO → Morph** depth and
    rate below the grid. Click a cell to connect or disconnect it.
 5. Inspect the proposed expression in **Source**. **Cancel** discards the
    preview. Confirm **Apply to All Uses…** to change `glass` for both players.
@@ -173,6 +173,85 @@ Spectra without changing the patch. If an Audio Unit is still assigned,
 use **Audio Unit (AUv3) → Remove Audio Unit** to hear the patch in Studio
 Audio. External MIDI plays the receiver’s sound. The CLI uses the score,
 not Studio’s plug-ins.
+
+### Play a modular instrument
+
+1. Open **File → Open Example → Technique Exercises → Spectra Modular · Lanterns**.
+   Run the draft, choose **Studio Audio** and open **Layout → Sound**.
+   In **Panel**, select the saw (`air`) and find **Detune**.
+2. Click **Play Score** (⌘Return) and move **Detune** while the opening
+   chord sounds. Try **Loop** and move **Light** to change the blend and
+   filter together. Choose **Return to Automation** (⌥⌘R) to hear the
+   written Light lane again.
+3. In **Modular**, follow the round audio jacks from `body` and `air`
+   into `blend`. The diamond control jacks connect `breath` to the filter cutoff.
+   Try **Add → LFO** and connect its output to `blend.balance`. Drag,
+   click two matching jacks or use **Cable**. Connecting to an occupied
+   input replaces its source. Click a cable to adjust depth or disconnect.
+4. In the inspector, choose **Macros → Add Macro → Map Parameter…**.
+   Map `echo.mix` and `echo.feedback`, then try the new control in **Panel**.
+5. Choose **Source → Edit Expression** to edit the complete patch tuple,
+   including lanes, without `@synth` or a trailing semicolon. Choose
+   **Use in Preview** to validate the literal. Edit formulas in the score editor.
+
+**Panel**, **Matrix** and **Modular** edit one instrument. Panel exposes
+the rack’s macros and module controls. Matrix adds per-note modulation.
+Connect a **Spectra** module to hear the Panel harmonics or a **From Audio**
+fit. The **Spectra Modular · Prism** example in the same menu uses a
+plucked string, wavetable and grains instead. Use **Play Score** to hear
+its stereo pan. [Module ports, ranges and examples](language_manual.md#spectra-modular)
+
+**Play Score** previews the selected part dry in the current passage.
+Studio’s room effects and mix limiting may differ from normal playback.
+Other parts using the same sound stay unchanged until you confirm
+**Apply to All Uses…**. If the score is already playing, choose **Hear Live**.
+The player must be audible and free of SoundFont and Audio Unit overrides.
+If a patch switch misses its cue, stop and replay.
+
+**Base** marks a control with a score lane. Moving it during playback
+latches a live override. Stop or use **Return to Automation** to release
+it. Editing the base value alone leaves the lane in charge on replay.
+MIDI Reset All Controllers (CC 121) releases overrides for controls
+mapped to that channel.
+
+#### Record a control gesture
+
+1. To use a MIDI knob, choose a parameter under **MIDI Learn**, then send
+   a 7-bit CC (0–119) to **Carmen Studio In** or use the **MIDI Control Input**
+   selected in the Live Coding Console. Studio learns the channel and CC
+   number for this preview only. Move the knob again to change the parameter.
+2. To record the Panel cutoff, enable **Low-pass filter** first. Arm
+   **Record**, start **Play Score** and move a macro, module parameter or
+   cutoff. Stopping, seeking, muting or reaching the first loop boundary
+   ends the pass. Muting keeps the take and MIDI assignments.
+3. **Keep Take** updates each touched lane in the preview from its first
+   change to the end of the pass. **Discard** drops the recorded points
+   without resetting the controls. Finish the take before rewiring the rack.
+4. Choose **Apply to Part** or confirm **Apply to All Uses…**. Inspect the
+   resulting lanes below the roll or **Undo** the edit in source. Save
+   the score to replay the same curves without the MIDI device. CLI WAV
+   export renders the saved patch and lanes, not temporary overrides.
+
+Recorded values hold between moves, with transitions of one grid tick
+(1/384 of a whole note). Extra points preserve the curve on either side.
+They count toward the 1,024-point limit per lane. If the take won’t fit,
+discard it and record a shorter pass.
+
+#### Reuse a sound
+
+- On this Mac, choose **Modular → Patches → Save Local Preset…**.
+  Use **Recall Local Preset… → Recall into Preview** to try it in another
+  score. **Manage** lets you rename, replace or delete a local preset.
+- To share a sound, use the folder menu **Instrument File → Save Instrument…**
+  and **Load Instrument…**. Load a UTF-8 `.carmen` file up to 1 MiB with
+  one literal `let` definition and no lanes, not a playable score.
+
+Both methods save the Panel, Matrix, rack and macros without score lanes.
+Loading replaces unsaved sound edits in the preview and keeps the
+destination’s automation. Studio refuses a sound if the lanes no longer
+fit, for example if `macro.light` is missing. The built-in racks under
+**Patches** change only the rack, keeping your Panel sound. Apply to
+write the preview to the score or **Cancel** to leave the score alone.
 
 ## Passage navigation
 
