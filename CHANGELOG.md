@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2](https://github.com/francescofarina/carmen-lang/compare/v0.19.1...v0.19.2) - 2026-12-30
+
+### Added
+
+- *(spectra)* add Alternate, MIDI keyboard audition and timbre notation ([#110](https://github.com/francescofarina/carmen-lang/pull/110))
+
 ### Added
 
 - Switch sounds on successive attacks with [Alternate](docs/language_manual.md#alternate-between-two-sounds) in Spectra Modular. Chords take one turn, and Contrast can change while notes are held. Hear it in [Two Hands](examples/spectra-alternate.carmen).
