@@ -130,6 +130,7 @@ enum Op {
 struct Wire {
     source: usize,
     amount: f64,
+    gate: bool,
 }
 
 struct Modulation {
@@ -171,6 +172,8 @@ struct Plan {
     origin: i64,
     cutoff: f64,
     has_spectra: bool,
+    tail_frames: i64,
+    has_tail: bool,
 }
 
 impl Plan {
@@ -218,6 +221,7 @@ impl Plan {
         let mut lanes = vec![];
         let mut nodes = vec![];
         let mut storage = Storage::default();
+        let mut tail_frames = 0;
         if let Some(graph) = &patch.graph {
             for (i, k) in graph.knobs.iter().enumerate() {
                 controls.push(control(&k.id, k.param.min, k.param.max));
@@ -235,11 +239,28 @@ impl Plan {
                     macros.push((m.index, index, depth * (p.max - p.min)));
                 }
             }
+            let mut post_tail = [false; MAX_MODULES];
             for &index in &graph.order {
-                nodes.push(Node::compile(graph, index, &mut storage));
+                let m = &graph.modules[index];
+                let is_tail_fx =
+                    matches!(m.spec.kind, "delay" | "reverb" | "chorus" | "convolution");
+                if matches!(m.spec.kind, "delay" | "reverb") {
+                    tail_frames = tail_frames.max((1.5 * RATE) as i64);
+                } else if matches!(m.spec.kind, "chorus" | "convolution") {
+                    tail_frames = tail_frames.max(2205);
+                }
+                let from_tail = graph.connections.iter().any(|c| {
+                    c.to == index && m.spec.audio.contains(&c.port.as_str()) && post_tail[c.from]
+                });
+                post_tail[index] = is_tail_fx || from_tail;
+            }
+            for &index in &graph.order {
+                nodes.push(Node::compile(graph, index, &mut storage, &post_tail));
             }
         }
         let has_spectra = nodes.is_empty() || nodes.iter().any(|n| matches!(n.op, Op::Spectra));
+        debug_assert!(nodes.len() <= MAX_MODULES);
+        debug_assert!(tail_frames >= 0);
         Self {
             nodes,
             storage,
@@ -251,6 +272,8 @@ impl Plan {
             origin,
             cutoff: patch.settings.lowpass_hz,
             has_spectra,
+            tail_frames,
+            has_tail: tail_frames > 0,
         }
     }
 
@@ -263,6 +286,8 @@ impl Plan {
         ramps: &[Ramp],
         params: &mut [f64],
     ) -> f32 {
+        debug_assert_eq!(params.len(), self.default_values.len());
+        debug_assert_eq!(ramps.len(), self.controls.0.len());
         let mut wet = 0.0;
         let shape = tone.shape(frame, frames, |base| {
             base.gain = ramps[0].apply(base.gain);
@@ -337,7 +362,12 @@ impl Plan {
             };
             let input = |n: usize| {
                 let wire = node.inputs[n];
-                signals[wire.source] * wire.amount
+                let signal = signals[wire.source] * wire.amount;
+                if wire.gate {
+                    signal * shape.envelope
+                } else {
+                    signal
+                }
             };
             let phase = &mut state.phases[i];
             // Linear FM in multiples of the played fundamental.
@@ -368,13 +398,19 @@ impl Plan {
                     dsp::oscillator(Wave::Noise, phase, 0.0, shape.age as u64, seed(id)) * p(0)
                 }
                 Op::Lfo => dsp::oscillator(Wave::Sine, phase, p(0), 0, 0),
-                Op::Adsr => Envelope {
-                    attack: p(0) * RATE / 1000.0,
-                    decay: p(1) * RATE / 1000.0,
-                    sustain: p(2),
-                    release: p(3) * RATE / 1000.0,
+                Op::Adsr => {
+                    if frame >= tone.end {
+                        0.0
+                    } else {
+                        Envelope {
+                            attack: p(0) * RATE / 1000.0,
+                            decay: p(1) * RATE / 1000.0,
+                            sustain: p(2),
+                            release: p(3) * RATE / 1000.0,
+                        }
+                        .gain(shape.age, (tone.end - frame - 1) as f64)
+                    }
                 }
-                .gain(shape.age, (tone.end - frame - 1) as f64),
                 Op::Mix => input(0) * (1.0 - p(0)) + input(1) * p(0),
                 Op::Gain => input(0) * p(0),
                 Op::Filter => state.filters[i].tick(input(0), p(0), p(1)),
@@ -396,7 +432,16 @@ impl Plan {
                 }
                 Op::Output => {
                     state.pan = p(1) as f32;
-                    return (shape.level * gain * (input(0) * p(0)).clamp(-1.0, 1.0)) as f32;
+                    let sample = if self.has_tail {
+                        let tail_fade =
+                            ((tone.end + self.tail_frames - frame) as f64 / 220.0).clamp(0.0, 1.0);
+                        shape.tail_level * tail_fade * gain * (input(0) * p(0)).clamp(-1.0, 1.0)
+                    } else {
+                        shape.level * gain * (input(0) * p(0)).clamp(-1.0, 1.0)
+                    };
+                    let out = sample as f32;
+                    debug_assert!(out.is_finite());
+                    return out;
                 }
             };
             signals[i] = value.clamp(-4.0, 4.0);
@@ -406,7 +451,12 @@ impl Plan {
 }
 
 impl Node {
-    fn compile(graph: &Graph, index: usize, storage: &mut Storage) -> Self {
+    fn compile(
+        graph: &Graph,
+        index: usize,
+        storage: &mut Storage,
+        post_tail: &[bool; MAX_MODULES],
+    ) -> Self {
         let m = &graph.modules[index];
         let seed = || {
             m.id.bytes()
@@ -446,14 +496,18 @@ impl Node {
         let mut inputs = [Wire {
             source: MAX_MODULES,
             amount: 0.0,
+            gate: false,
         }; 2];
         let mut modulation = vec![];
         for connection in graph.connections.iter().filter(|c| c.to == index) {
-            let wire = Wire {
+            let mut wire = Wire {
                 source: connection.from,
                 amount: connection.amount,
+                gate: false,
             };
             if let Some(i) = m.spec.audio.iter().position(|&id| id == connection.port) {
+                wire.gate =
+                    post_tail[index] && wire.source < MAX_MODULES && !post_tail[wire.source];
                 inputs[i] = wire;
             } else {
                 let parameter = m
@@ -610,6 +664,7 @@ impl LiveRender {
         let mut ends = Vec::new();
         let mut slots = Vec::with_capacity(notes.len());
         for note in &notes {
+            let tail_end = note.end + plan.tail_frames;
             let slot = ends
                 .iter()
                 .position(|end| *end <= note.start)
@@ -620,16 +675,20 @@ impl LiveRender {
                         "Modular voices exceed {MAX_VOICES} simultaneous notes on a track"
                     ));
                 }
-                ends.push(note.end);
+                ends.push(tail_end);
             } else {
-                ends[slot] = note.end;
+                ends[slot] = tail_end;
             }
             slots.push(slot);
         }
         if plan.voice_cost() * ends.len() > super::MODULAR_BUDGET {
             return Err("Reduce the number of simultaneous notes or modular effects".into());
         }
-        let voices = (0..ends.len()).map(|_| Voice::new(&plan.storage)).collect();
+        let voices: Vec<_> = (0..ends.len()).map(|_| Voice::new(&plan.storage)).collect();
+        debug_assert!(frames > 0);
+        debug_assert!(voices.len() <= MAX_VOICES);
+        debug_assert_eq!(slots.len(), notes.len());
+        debug_assert!(slots.iter().all(|&s| s < voices.len()));
         let pan = notes.first().map_or((1.0, 1.0), Tone::pan_gains);
         let mut render = Self {
             frames,
@@ -665,7 +724,7 @@ impl LiveRender {
     pub fn has_sounding_notes(&self) -> bool {
         self.notes
             .iter()
-            .any(|note| note.end > 0 && note.start < self.frames as i64)
+            .any(|note| note.end + self.plan.tail_frames > 0 && note.start < self.frames as i64)
     }
 
     pub(super) fn cost(&self) -> usize {
@@ -711,7 +770,7 @@ impl LiveRender {
                 .notes
                 .iter()
                 .take_while(|n| n.start < at)
-                .filter(|n| n.end > at)
+                .filter(|n| n.end + self.plan.tail_frames > at)
             {
                 if tone.start < at - budget {
                     return Err(
@@ -736,7 +795,7 @@ impl LiveRender {
         for (i, note) in self.notes[..self.next]
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.end > at)
+            .filter(|(_, n)| n.end + self.plan.tail_frames > at)
         {
             let state = &mut self.voices[self.slots[i]];
             state.begin(i);
@@ -766,16 +825,22 @@ impl LiveRender {
             .len()
             .min(right.len())
             .min(self.frames.saturating_sub(start));
+        debug_assert!(n <= left.len() && n <= right.len());
         left[..n].fill(0.0);
         right[..n].fill(0.0);
         self.mix(start, &mut left[..n], &mut right[..n]);
         for out in left[..n].iter_mut().chain(&mut right[..n]) {
             *out = out.clamp(-1.0, 1.0);
         }
+        debug_assert!(left[..n]
+            .iter()
+            .chain(&right[..n])
+            .all(|s| s.is_finite() && s.abs() <= 1.0));
         n
     }
 
     pub(super) fn mix(&mut self, start: usize, left: &mut [f32], right: &mut [f32]) {
+        debug_assert_eq!(left.len(), right.len());
         if start == 0 && self.position != 0 {
             self.position = 0;
             self.next = self.notes.partition_point(|n| n.start < 0);
@@ -805,7 +870,7 @@ impl LiveRender {
             for voice in &mut self.voices {
                 let Some(index) = voice.note else { continue };
                 let note = &self.notes[index];
-                if note.end <= frame {
+                if note.end + self.plan.tail_frames <= frame {
                     voice.note = None;
                     continue;
                 }

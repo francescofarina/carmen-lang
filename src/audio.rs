@@ -123,7 +123,9 @@ impl Envelope {
             self.sustain
         };
         let release = if self.release > 0.0 {
-            remaining / self.release
+            (remaining / self.release).max(0.0)
+        } else if remaining < 0.0 {
+            0.0
         } else {
             1.0
         };
@@ -249,6 +251,8 @@ struct Tone {
 struct Shape {
     age: f64,
     level: f64,
+    tail_level: f64,
+    envelope: f64,
     morph: f64,
     gain: f64,
     cutoff: f64,
@@ -268,17 +272,24 @@ impl Tone {
 
     fn shape(&self, frame: i64, frames: i64, apply_live: impl FnOnce(&mut Shape)) -> Shape {
         let age = (frame - self.start) as f64;
-        let tail = (self.end - frame - 1) as f64;
-        let envelope = self.envelope.gain(age, tail);
-        let faded = envelope
-            .min((frame + 1) as f64 / 160.0)
-            .min((frames - frame - 1) as f64 / 160.0);
+        let envelope = if frame < self.end {
+            self.envelope.gain(age, (self.end - frame - 1) as f64)
+        } else {
+            0.0
+        };
+        let edge = ((frame + 1) as f64 / 160.0)
+            .min((frames - frame - 1) as f64 / 160.0)
+            .clamp(0.0, 1.0);
+        let faded = envelope.min(edge);
         // GM2/SF2 velocity curve; preserve expression after the note envelope.
         let level = self.velocity * self.velocity * 0.25;
+        let expression = self.gain_at(frame);
         let mut shape = Shape {
             age,
-            level: level * self.gain_at(frame) * faded,
-            morph: age / (self.end - self.start) as f64,
+            level: level * expression * faded,
+            tail_level: level * expression * edge,
+            envelope,
+            morph: (age / (self.end - self.start) as f64).min(1.0),
             gain: 1.0,
             cutoff: 0.0,
         };

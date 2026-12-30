@@ -156,6 +156,77 @@ fn settings(values: &[Value]) -> Result<SynthSettings, String> {
     })
 }
 
+/// Build and validate a Spectra patch tuple from `spectra(...)` keyword arguments.
+pub(crate) fn from_kwargs(kwargs: &[(String, Value)]) -> Result<Value, String> {
+    let mut harmonics = None;
+    let mut attack = None;
+    let mut decay = None;
+    let mut sustain = None;
+    let mut release = None;
+    let mut target = None;
+    let mut cutoff = None;
+    let mut routes = None;
+    let mut lanes = None;
+    let mut modules = None;
+    let mut connections = None;
+    let mut macros = None;
+    let mut layout = None;
+    for (key, value) in kwargs {
+        let slot = match key.as_str() {
+            "harmonics" => &mut harmonics,
+            "attack" => &mut attack,
+            "decay" => &mut decay,
+            "sustain" => &mut sustain,
+            "release" => &mut release,
+            "target" => &mut target,
+            "cutoff" => &mut cutoff,
+            "routes" => &mut routes,
+            "lanes" => &mut lanes,
+            "modules" => &mut modules,
+            "connections" => &mut connections,
+            "macros" => &mut macros,
+            "layout" => &mut layout,
+            _ => return Err(format!("Unknown spectra argument '{key}'")),
+        };
+        if slot.is_some() {
+            return Err(format!("Duplicate spectra argument '{key}'"));
+        }
+        *slot = Some(value.clone());
+    }
+    let harmonics = harmonics.ok_or("spectra(...) requires harmonics = [...]")?;
+    let envelope = Value::Tuple(vec![
+        attack.unwrap_or(Value::Number(0.0)),
+        decay.unwrap_or(Value::Number(0.0)),
+        sustain.unwrap_or(Value::Number(1.0)),
+        release.unwrap_or(Value::Number(0.0)),
+        target.unwrap_or_else(|| Value::List(vec![])),
+        cutoff.unwrap_or(Value::Number(0.0)),
+    ]);
+    let mut fields = vec![
+        Value::String("spectra".into()),
+        harmonics,
+        envelope,
+        routes.unwrap_or_else(|| Value::List(vec![])),
+        lanes.unwrap_or_else(|| Value::List(vec![])),
+    ];
+    if let Some(modules) = modules {
+        let mut graph = vec![
+            modules,
+            connections.unwrap_or_else(|| Value::List(vec![])),
+            macros.unwrap_or_else(|| Value::List(vec![])),
+        ];
+        if let Some(layout) = layout {
+            graph.push(layout);
+        }
+        fields.push(Value::Tuple(graph));
+    } else if connections.is_some() || macros.is_some() || layout.is_some() {
+        return Err("Provide modules when using connections, macros or layout".into());
+    }
+    let tuple = Value::Tuple(fields);
+    synth(&tuple)?;
+    Ok(tuple)
+}
+
 pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
     let Value::Tuple(values) = value else {
         return Err(SETTINGS.into());
@@ -472,16 +543,31 @@ impl Patch {
             }));
             format!("(\"{}\", {points})", lane.parameter)
         }));
-        let envelope = format!(
-            "({}, {}, {}, {}, {target}, {})",
-            s.attack_ms, s.decay_ms, s.sustain, s.release_ms, s.lowpass_hz
-        );
+        let mut fields = vec![
+            format!("harmonics = {initial}"),
+            format!("attack = {}", s.attack_ms),
+            format!("decay = {}", s.decay_ms),
+            format!("sustain = {}", s.sustain),
+            format!("release = {}", s.release_ms),
+        ];
+        if !s.target.is_empty() {
+            fields.push(format!("target = {target}"));
+        }
+        if s.lowpass_hz != 0.0 {
+            fields.push(format!("cutoff = {}", s.lowpass_hz));
+        }
+        if !self.routes.is_empty() {
+            fields.push(format!("routes = {routes}"));
+        }
+        if !self.lanes.is_empty() {
+            fields.push(format!("lanes = {lanes}"));
+        }
         match &self.graph {
-            None => format!("(\"spectra\", {initial}, {envelope}, {routes}, {lanes})"),
-            Some(graph) => format!(
-                "(\n    \"spectra\",\n    {initial},\n    {envelope},\n    {routes},\n    {lanes},\n    {}\n)",
-                graph.source()
-            ),
+            None => format!("spectra({})", fields.join(", ")),
+            Some(graph) => {
+                fields.extend(graph.source_fields());
+                format!("spectra(\n    {}\n)", fields.join(",\n    "))
+            }
         }
     }
 }

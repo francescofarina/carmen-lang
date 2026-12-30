@@ -153,6 +153,7 @@ pub(super) fn metadata(name: &str) -> (&'static str, &'static str) {
         "ratio_cents" => ("Microtonality & Spectral", "ratio_cents(7, 4)"),
         "scale_pitch" => ("Microtonality & Spectral", "scale_pitch(c4, 3, [0, 204, 386, 498, 702])"),
         "tuning_pitch" => ("Microtonality & Spectral", "tuning_pitch(440, 2, [0, 203.91, 386.31, 701.96, 1200])"),
+        "spectra" => ("Microtonality & Spectral", "spectra(harmonics = [1, 0.3, 0.12], attack = 12, decay = 210, sustain = 0.6, release = 140, cutoff = 2400)"),
         "spectral_voice" => ("Microtonality & Spectral", "spectral_voice([[0, [[1, 440, -10]]], [1, [[1, 480, -18]]]], 1, 1/8, cents=25, range=(c4, c6))"),
         "arrange_spectrum" => ("Microtonality & Spectral", "arrange_spectrum(score { timeline { part \"Viola\" { 1/1 c4; }; part \"Cello\" { 1/1 c3; }; }; }, [[0, [[1, 440, -10]]], [1, [[1, 480, -18]]]], 1, 1, [[\"Viola\", 1, (g4, c5), [tune(a4, 17), b4]]])"),
 
