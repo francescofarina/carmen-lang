@@ -12,7 +12,9 @@
            (ly:grob-set-property! span 'outside-staff-padding 1.2)
            ;; The line breaker needs a height before horizontal positions exist.
            (ly:grob-set-property! span 'Y-extent
-             (grob::unpure-Y-extent-from-stencil (lambda (g start end) (cons 0 height))))
+             (if (ly:version? >= '(2 25 0))
+                 (grob::unpure-Y-extent-from-stencil (lambda (g start end) (cons 0 height)))
+                 ly:grob::stencil-height))
            (ly:grob-set-property! span 'direction direction)
            (ly:grob-set-property! span 'layer 2)
            (ly:grob-set-property! span 'font-shape 'upright)
