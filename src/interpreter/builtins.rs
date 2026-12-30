@@ -1180,6 +1180,11 @@ impl BuiltinRegistry {
             "Scope a dynamic hairpin (\"crescendo\" or \"diminuendo\") to the duration of a phrase.",
         );
         registry.register(
+            Box::new(Spectra),
+            "harmonics=..., attack=0, decay=0, sustain=1, release=0, target=[], cutoff=0, routes=[], lanes=[], modules=..., connections=[], macros=[], layout=[]",
+            "Build a validated Spectra or Spectra Modular instrument definition using named fields.",
+        );
+        registry.register(
             Box::new(voicing::VoiceLead),
             "from, target, low, high",
             "Voice a target chord within a register while minimizing total semitone motion.",
@@ -1675,5 +1680,24 @@ impl BuiltinFunction for Hairpin {
             }],
             value: Box::new(target.clone()),
         })
+    }
+}
+
+pub struct Spectra;
+
+impl BuiltinFunction for Spectra {
+    fn name(&self) -> &'static str {
+        "spectra"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        if !args.is_empty() {
+            return Err(ErrorSource::Runtime(
+                "Use named arguments: spectra(harmonics = [...], ...)".into(),
+            )
+            .with_span(*span));
+        }
+        crate::spectra::from_kwargs(kwargs)
+            .map_err(|msg| ErrorSource::Runtime(msg).with_span(*span))
     }
 }

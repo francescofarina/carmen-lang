@@ -1,11 +1,15 @@
 // The two players share one sound. Each attack excites the filter anew;
 // its underlying cutoff sweeps through both lines in written score time.
-let glass = (
-    "spectra",
-    [1, 0.15, 0.6, 0.08, 0.32, 0.16],
-    (12, 210, 0.6, 140, [0.6, 1, 0.08], 2400),
-    [("envelope", "cutoff", 0.32, 0), ("lfo", "morph", 0.17, 4.5)],
-    [("cutoff", [(0, 280), (3/4, 2600), (5/4, 5400), (2, 380)])]
+let glass = spectra(
+    harmonics = [1, 0.15, 0.6, 0.08, 0.32, 0.16],
+    attack = 12,
+    decay = 210,
+    sustain = 0.6,
+    release = 140,
+    target = [0.6, 1, 0.08],
+    cutoff = 2400,
+    routes = [("envelope", "cutoff", 0.32, 0), ("lfo", "morph", 0.17, 4.5)],
+    lanes = [("cutoff", [(0, 280), (3/4, 2600), (5/4, 5400), (2, 380)])]
 );
 
 score "Reflected Light" {

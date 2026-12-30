@@ -523,16 +523,12 @@ impl Graph {
         json!({"modules":modules,"connections":connections,"macros":macros})
     }
 
-    // Named parameter pairs keep a score readable without a second grammar.
-    pub fn source(&self) -> String {
+    pub fn source_fields(&self) -> Vec<String> {
         let rows = |values: Vec<String>| {
             if values.is_empty() {
                 "[]".to_string()
             } else {
-                format!(
-                    "[\n            {}\n        ]",
-                    values.join(",\n            ")
-                )
+                format!("[\n        {}\n    ]", values.join(",\n        "))
             }
         };
         let modules = rows(
@@ -541,13 +537,15 @@ impl Graph {
                 .map(|m| {
                     let params = self.knobs[m.first..m.first + m.spec.params.len()]
                         .iter()
+                        .filter(|k| k.value != k.param.default)
                         .map(|k| format!("(\"{}\", {})", k.param.id, k.value))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!(
-                        "(\"{}\", \"{}\", {}, {}, [{params}])",
-                        m.id, m.spec.kind, m.x, m.y
-                    )
+                    if params.is_empty() {
+                        format!("(\"{}\", \"{}\")", m.id, m.spec.kind)
+                    } else {
+                        format!("(\"{}\", \"{}\", [{params}])", m.id, m.spec.kind)
+                    }
                 })
                 .collect(),
         );
@@ -562,24 +560,40 @@ impl Graph {
                 })
                 .collect(),
         );
-        let macros = rows(
-            self.macros
+        let mut fields = vec![
+            format!("modules = {modules}"),
+            format!("connections = {connections}"),
+        ];
+        if !self.macros.is_empty() {
+            let macros = rows(
+                self.macros
+                    .iter()
+                    .map(|m| {
+                        let targets = m
+                            .targets
+                            .iter()
+                            .map(|&(i, v)| format!("(\"{}\", {v})", self.knobs[i].id))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "(\"{}\", \"{}\", {}, [{targets}])",
+                            m.id, m.label, self.knobs[m.index].value
+                        )
+                    })
+                    .collect(),
+            );
+            fields.push(format!("macros = {macros}"));
+        }
+        if self.modules.iter().any(|m| m.x != 0.0 || m.y != 0.0) {
+            let layout = self
+                .modules
                 .iter()
-                .map(|m| {
-                    let targets = m
-                        .targets
-                        .iter()
-                        .map(|&(i, v)| format!("(\"{}\", {v})", self.knobs[i].id))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!(
-                        "(\"{}\", \"{}\", {}, [{targets}])",
-                        m.id, m.label, self.knobs[m.index].value
-                    )
-                })
-                .collect(),
-        );
-        format!("(\n        {modules},\n        {connections},\n        {macros}\n    )")
+                .map(|m| format!("(\"{}\", {}, {})", m.id, m.x, m.y))
+                .collect::<Vec<_>>()
+                .join(", ");
+            fields.push(format!("layout = [{layout}]"));
+        }
+        fields
     }
 
     pub fn from_value(value: &Value) -> Result<Self, String> {
@@ -589,9 +603,18 @@ impl Graph {
                 _ => Err("Expected a graph tuple".into()),
             }
         }
-        let [Value::List(modules), Value::List(connections), Value::List(macros)] = tuple(value)?
-        else {
-            return Err("Use (modules, connections, macros) as the sixth Spectra field".into());
+        let (modules, connections, macros, layout) = match tuple(value)? {
+            [Value::List(modules), Value::List(connections), Value::List(macros)] => {
+                (modules, connections, macros, None)
+            }
+            [Value::List(modules), Value::List(connections), Value::List(macros), Value::List(layout)] => {
+                (modules, connections, macros, Some(layout))
+            }
+            _ => {
+                return Err(
+                    "Use (modules, connections, macros) or (modules, connections, macros, layout) as the sixth Spectra field".into(),
+                );
+            }
         };
         if modules.len() > MAX_MODULES
             || connections.len() > MAX_CONNECTIONS
@@ -601,10 +624,19 @@ impl Graph {
         }
         let mut nodes = vec![];
         for node in modules {
-            let [Value::String(id), Value::String(kind), Value::Number(x), Value::Number(y), Value::List(fields)] =
-                tuple(node)?
-            else {
-                return Err("Use (id, kind, x, y, [(parameter, value), ...])".into());
+            let (id, kind, x, y, fields) = match tuple(node)? {
+                [Value::String(id), Value::String(kind)] => (id, kind, 0.0, 0.0, [].as_slice()),
+                [Value::String(id), Value::String(kind), Value::List(fields)] => {
+                    (id, kind, 0.0, 0.0, fields.as_slice())
+                }
+                [Value::String(id), Value::String(kind), Value::Number(x), Value::Number(y), Value::List(fields)] => {
+                    (id, kind, *x, *y, fields.as_slice())
+                }
+                _ => {
+                    return Err(
+                        "Use (id, kind), (id, kind, [(parameter, value), ...]), or (id, kind, x, y, [(parameter, value), ...])".into(),
+                    );
+                }
             };
             let mut params = serde_json::Map::new();
             for field in fields {
@@ -616,6 +648,24 @@ impl Graph {
                 }
             }
             nodes.push(json!({"id":id,"kind":kind,"x":x,"y":y,"params":params}));
+        }
+        if let Some(layout) = layout {
+            let mut seen = Vec::with_capacity(layout.len());
+            for entry in layout {
+                let [Value::String(id), Value::Number(x), Value::Number(y)] = tuple(entry)? else {
+                    return Err("Use (module_id, x, y) in layout".into());
+                };
+                if seen.contains(&id.as_str()) {
+                    return Err(format!("Duplicate layout entry for '{id}'"));
+                }
+                seen.push(id.as_str());
+                let node = nodes
+                    .iter_mut()
+                    .find(|n| n["id"].as_str() == Some(id.as_str()))
+                    .ok_or_else(|| format!("Unknown module '{id}' in layout"))?;
+                node["x"] = json!(x);
+                node["y"] = json!(y);
+            }
         }
         let mut cables = vec![];
         for wire in connections {

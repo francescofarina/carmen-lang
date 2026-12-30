@@ -32,6 +32,15 @@ fn literal(value: &SpannedExpression) -> bool {
         } => {
             matches!(operand.node, Expression::Literal(Literal::Number(_)))
         }
+        Expression::Call {
+            callee,
+            args,
+            kwargs,
+        } => {
+            matches!(&callee.node, Expression::Identifier(id) if id == "spectra")
+                && args.iter().all(literal)
+                && kwargs.iter().all(|(_, v)| literal(v))
+        }
         _ => false,
     }
 }

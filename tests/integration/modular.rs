@@ -763,3 +763,263 @@ fn prism_live_controls_follow_real_sounding_voices_and_respect_resource_limits()
     perf.tracks[0].notes = vec![perf.tracks[0].notes[0].clone(); 32];
     assert!(LiveRender::new(&score, &perf, 0.0..1.0, 0, &crowded.to_string(), 0.0).is_err());
 }
+
+#[test]
+fn delay_and_reverb_tails_ring_past_note_off_and_match_seek_and_cli() {
+    let short_note =
+        "score { @tempo 120; timeline { part { @synth patch; 1/4 c4 mf; 1/1 ~; }; }; };";
+    let make = |fx: &str| {
+        let patch = if fx == "dry" {
+            r#"spectra(harmonics = [1, 0.3], release = 20, modules = [("body", "spectra"), ("main", "output")], connections = [("a", "body.out", "main.in", 1)])"#.to_string()
+        } else if fx == "delay" {
+            r#"spectra(harmonics = [1, 0.3], release = 20, modules = [("body", "spectra"), ("echo", "delay", [("time", 220), ("feedback", 0.55), ("mix", 0.6)]), ("main", "output")], connections = [("a", "body.out", "echo.in", 1), ("b", "echo.out", "main.in", 1)])"#.to_string()
+        } else {
+            r#"spectra(harmonics = [1, 0.3], release = 20, modules = [("body", "spectra"), ("room", "reverb", [("room", 0.8), ("mix", 0.6)]), ("main", "output")], connections = [("a", "body.out", "room.in", 1), ("b", "room.out", "main.in", 1)])"#.to_string()
+        };
+        format!("let patch = {patch};\n{short_note}")
+    };
+    let note_end = (0.5 * f64::from(SAMPLE_RATE)) as usize;
+    let tail_at = note_end + (0.3 * f64::from(SAMPLE_RATE)) as usize;
+    for fx in ["dry", "delay", "reverb"] {
+        let src = make(fx);
+        let sc = score(&src);
+        let perf = Performance::from_score(&sc).unwrap();
+        let patch = inspection(&src)["patch"].take();
+        let mut stream = live(&sc, &perf, &patch);
+        let frames = stream.frame_count();
+        let full = pull(&mut stream, 0, frames);
+        let tail_peak = full[tail_at..tail_at + 4096]
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0, f32::max);
+        if fx == "dry" {
+            assert!(
+                tail_peak == 0.0,
+                "dry tail should be silent, got {tail_peak}"
+            );
+        } else {
+            assert!(
+                tail_peak > 0.001,
+                "{fx} tail should ring past note-off, got {tail_peak}"
+            );
+            let mut seeked = live(&sc, &perf, &patch);
+            seeked.seek(tail_at).unwrap();
+            let chunk = pull(&mut seeked, tail_at, 1024);
+            assert_eq!(
+                chunk,
+                full[tail_at..tail_at + 1024],
+                "{fx} seek mismatch in tail"
+            );
+            let offline =
+                AudioRender::new(&sc, &perf, 0.0..perf.length.to_f64(), |_| true).unwrap();
+            let (mut l, mut r) = (vec![0.0; 1024], vec![0.0; 1024]);
+            offline.fill(tail_at, &mut l, &mut r);
+            assert_eq!(
+                l,
+                full[tail_at..tail_at + 1024],
+                "{fx} offline mismatch in tail"
+            );
+        }
+    }
+}
+
+#[test]
+fn spectra_named_syntax_round_trips_without_layout_and_preserves_optional_layout() {
+    let clean = r#"let patch = spectra(
+    harmonics = [1, 0.4],
+    attack = 10,
+    decay = 120,
+    sustain = 0.7,
+    release = 80,
+    modules = [("body", "spectra"), ("tone", "filter", [("cutoff", 1800)]), ("main", "output")],
+    connections = [("a", "body.out", "tone.in", 1), ("b", "tone.out", "main.in", 1)]
+);
+score { timeline { part { @synth patch; 1/2 a4; }; }; };"#;
+    let info = inspection(clean);
+    assert_eq!(info["editable"], true);
+    let patch = info["patch"].clone();
+    assert_eq!(patch["graph"]["modules"][0]["x"], 0.0);
+    assert_eq!(patch["graph"]["modules"][0]["y"], 0.0);
+    let emitted = Patch::from_json(&patch.to_string()).unwrap().source();
+    assert!(emitted.starts_with("spectra("), "{emitted}");
+    assert!(!emitted.contains("layout ="), "{emitted}");
+    let rewritten = write(clean, &patch);
+    assert_eq!(inspection(&rewritten)["patch"], patch);
+
+    let mut laid_out = patch;
+    laid_out["graph"]["modules"][1]["x"] = json!(240.0);
+    laid_out["graph"]["modules"][1]["y"] = json!(40.0);
+    let with_layout = write(&rewritten, &laid_out);
+    assert!(
+        with_layout.contains("layout = [(\"body\", 0, 0), (\"tone\", 240, 40), (\"main\", 0, 0)]"),
+        "{with_layout}"
+    );
+    assert_eq!(inspection(&with_layout)["patch"], laid_out);
+
+    for bad in [
+        "spectra([1])",
+        "spectra(attack = 10)",
+        "spectra(harmonics = [1], unknown = 2)",
+        "spectra(harmonics = [1], harmonics = [0.5])",
+        "spectra(harmonics = [1], layout = [(\"body\", 0, 0)])",
+    ] {
+        let src = format!("score {{ timeline {{ part {{ @synth {bad}; 1/4 c4; }}; }}; }};");
+        assert!(run_with_source_trace(&src).is_err(), "{bad}");
+    }
+}
+
+fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+#[test]
+fn modular_deterministic_simulation_preserves_parity_bounds_and_tails() {
+    let sources = [
+        "spectra",
+        "sine",
+        "saw",
+        "square",
+        "triangle",
+        "noise",
+        "wavetable",
+        "granular",
+        "pluck",
+    ];
+    let tail_fx = ["none", "delay", "chorus", "convolution", "reverb"];
+    let notes = ["c3", "e3", "g3", "a3", "c4", "d4", "e4", "g4", "a4", "~"];
+
+    for seed in 1u64..=24 {
+        let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let kind = sources[splitmix64(&mut rng) as usize % sources.len()];
+        let fx = tail_fx[splitmix64(&mut rng) as usize % tail_fx.len()];
+        let use_filter = (splitmix64(&mut rng) & 1) == 0;
+        let use_lfo = (splitmix64(&mut rng) & 1) == 0;
+        let use_drive = (splitmix64(&mut rng) & 1) == 0;
+        let use_macro = (splitmix64(&mut rng) & 1) == 0;
+        let tempo = 72 + (splitmix64(&mut rng) % 88);
+
+        let mut mods = vec![format!("(\"src\", \"{kind}\")")];
+        let mut conns = Vec::new();
+        let mut chain_end = "src";
+        if use_filter {
+            let cutoff = 400 + (splitmix64(&mut rng) % 4600);
+            mods.push(format!("(\"flt\", \"filter\", [(\"cutoff\", {cutoff})])"));
+            conns.push(format!("(\"c_flt\", \"{chain_end}.out\", \"flt.in\", 1)"));
+            chain_end = "flt";
+        }
+        if use_lfo && use_filter {
+            mods.push("(\"lfo\", \"lfo\", [(\"rate\", 3.5)])".to_string());
+            conns.push("(\"c_lfo\", \"lfo.out\", \"flt.cutoff\", 0.25)".to_string());
+        }
+        if use_drive {
+            mods.push("(\"drv\", \"drive\", [(\"drive\", 3.0), (\"mix\", 0.4)])".to_string());
+            conns.push(format!("(\"c_drv\", \"{chain_end}.out\", \"drv.in\", 1)"));
+            chain_end = "drv";
+        }
+        if fx != "none" {
+            mods.push(format!("(\"fx\", \"{fx}\")"));
+            conns.push(format!("(\"c_fx\", \"{chain_end}.out\", \"fx.in\", 1)"));
+            chain_end = "fx";
+        }
+        mods.push("(\"main\", \"output\", [(\"level\", 0.85)])".to_string());
+        conns.push(format!("(\"c_out\", \"{chain_end}.out\", \"main.in\", 1)"));
+
+        let macro_clause = if use_macro {
+            ", macros = [(\"amt\", \"Amount\", 0.5, [(\"main.level\", 0.25)])]"
+        } else {
+            ""
+        };
+        let mut body = String::new();
+        for _ in 0..4 {
+            let n = notes[splitmix64(&mut rng) as usize % notes.len()];
+            body.push_str(&format!("1/8 {n}; "));
+        }
+        body.push_str("1/4 c4; 1/2 ~;");
+
+        let src = format!(
+            "let patch = spectra(harmonics = [1, 0.35], attack = 5, decay = 80, sustain = 0.6, release = 25, modules = [{}], connections = [{}]{macro_clause});\nscore {{ @tempo {tempo}; timeline {{ part {{ @synth patch; {body} }}; }}; }};",
+            mods.join(", "),
+            conns.join(", ")
+        );
+        let sc = score(&src);
+        let perf = Performance::from_score(&sc).unwrap();
+        let patch = inspection(&src)["patch"].take();
+        let offline = AudioRender::new(&sc, &perf, 0.0..perf.length.to_f64(), |_| true).unwrap();
+        let mut stream = live(&sc, &perf, &patch);
+        let total = stream.frame_count();
+        assert_eq!(offline.frame_count(), total, "seed {seed}");
+
+        let (mut ref_l, mut ref_r) = (vec![0.0; total], vec![0.0; total]);
+        offline.fill(0, &mut ref_l, &mut ref_r);
+
+        // 1. Uneven chunk sizes match offline AudioRender bit-for-bit.
+        let (mut live_l, mut live_r) = (vec![0.0; total], vec![0.0; total]);
+        let mut at = 0;
+        while at < total {
+            let n = ((splitmix64(&mut rng) as usize % 512) + 1).min(total - at);
+            assert_eq!(
+                stream.fill(at, &mut live_l[at..at + n], &mut live_r[at..at + n]),
+                n,
+                "seed {seed} at {at}"
+            );
+            at += n;
+        }
+        assert!(live_l
+            .iter()
+            .chain(&live_r)
+            .all(|s| s.is_finite() && s.abs() <= 1.0));
+        assert_eq!(live_l, ref_l, "seed {seed} left mismatch");
+        assert_eq!(live_r, ref_r, "seed {seed} right mismatch");
+
+        // 2. Random seeks (including inside note-off tails) match bit-for-bit.
+        let (mut cl, mut cr) = ([0.0f32; 256], [0.0f32; 256]);
+        for _ in 0..4 {
+            let target = splitmix64(&mut rng) as usize % total.saturating_sub(256).max(1);
+            stream.seek(target).unwrap();
+            let got = stream.fill(target, &mut cl, &mut cr);
+            assert_eq!(
+                &cl[..got],
+                &ref_l[target..target + got],
+                "seed {seed} seek {target}"
+            );
+            assert_eq!(
+                &cr[..got],
+                &ref_r[target..target + got],
+                "seed {seed} seek R {target}"
+            );
+        }
+
+        // 3. Loop rewind matches opening frames bit-for-bit.
+        let got = stream.fill(0, &mut cl, &mut cr);
+        assert_eq!(&cl[..got], &ref_l[..got], "seed {seed} loop rewind L");
+        assert_eq!(&cr[..got], &ref_r[..got], "seed {seed} loop rewind R");
+
+        // 4. Random live control overrides and clears remain finite and bounded.
+        let mut controlled = live(&sc, &perf, &patch);
+        let controls = controlled.controls();
+        let target_id = if use_macro { "macro.amt" } else { "main.level" };
+        let mut pos = 0;
+        for step in 0..16 {
+            if step % 2 == 0 {
+                let v = (splitmix64(&mut rng) as f64 / u64::MAX as f64).clamp(0.0, 1.0);
+                controls.set(target_id, v).unwrap();
+            } else {
+                controls.clear(target_id).unwrap();
+            }
+            let n = 256.min(total - pos);
+            if n == 0 {
+                break;
+            }
+            controlled.fill(pos, &mut cl[..n], &mut cr[..n]);
+            assert!(cl[..n]
+                .iter()
+                .chain(&cr[..n])
+                .all(|s| s.is_finite() && s.abs() <= 1.0));
+            pos += n;
+        }
+    }
+}

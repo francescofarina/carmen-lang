@@ -583,3 +583,24 @@ fn pedal_ends_on_reattack_or_pedal_up_without_extending_the_next_attack() {
     assert!(carmen_lang::audition::render_source(&held).is_ok());
     assert!(samples(&render(&score(&held))) == samples(&render(&score(&written))));
 }
+
+#[test]
+fn named_spectra_call_matches_legacy_tuple_patch_and_round_trips_single_line() {
+    let legacy = solo(&format!("@synth {GLASS};"));
+    let named = solo(
+        "@synth spectra(harmonics = [1, 0.3], attack = 8, decay = 120, sustain = 0.65, release = 40, target = [0.4, 1], cutoff = 3200);",
+    );
+    let a = inspect(&legacy, 0);
+    let b = inspect(&named, 0);
+    assert_eq!(a["patch"], b["patch"]);
+    assert_eq!(b["editable"], true);
+    let patch = Patch::from_json(&b["patch"].to_string()).unwrap();
+    let src = patch.source();
+    assert!(src.starts_with("spectra(") && !src.contains('\n'), "{src}");
+    let edited = edit(&named, 0, &b).unwrap();
+    assert!(edited.contains(&src), "{edited}");
+    assert_eq!(
+        samples(&render(&score(&legacy))),
+        samples(&render(&score(&edited)))
+    );
+}
