@@ -5,13 +5,14 @@ use carmen_lang::exporter::{
 };
 use carmen_lang::interpreter::Value;
 use carmen_lang::performance::Performance;
-use carmen_lang::spectra::{edit_json, inspect_json, preview, Patch};
+use carmen_lang::spectra::{edit_json, inspect_json, module_catalog_json, preview, Patch};
 use carmen_lang::{run, run_with_source_trace};
 use serde_json::{json, Value as Json};
 use std::path::Path;
 
 const GLASS: &str = r#"("spectra", [1, 0.3], (8, 120, 0.65, 40, [0.4, 1], 3200), [], [])"#;
 const EXAMPLE: &str = include_str!("../../examples/spectra.carmen");
+const ALTERNATE: &str = include_str!("../../examples/spectra-alternate.carmen");
 
 fn score(source: &str) -> Score {
     let Value::Score(score) = run_with_source_trace(source).unwrap() else {
@@ -140,6 +141,7 @@ fn modulation_cables_change_the_same_voice_in_preview_and_playback() {
 fn rejects_unsafe_or_incompatible_modulators_and_lanes() {
     for routes in [
         r#"[("output", "gain", 0.5, 0)]"#,
+        r#"[("alternate", "gain", 0.5, 0)]"#,
         r#"[("lfo", "lfo", 0.5, 2)]"#,
         r#"[("velocity", "gain", 0.2, 3)]"#,
         r#"[("envelope", "gain", 1.1, 0)]"#,
@@ -603,4 +605,106 @@ fn named_spectra_call_matches_legacy_tuple_patch_and_round_trips_single_line() {
         samples(&render(&score(&legacy))),
         samples(&render(&score(&edited)))
     );
+}
+
+#[test]
+fn alternate_catalog_exposes_only_contrast_and_control_output() {
+    let catalog: Json = serde_json::from_str(&module_catalog_json()).unwrap();
+    let alternate = catalog["modules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|module| module["kind"] == "alternate")
+        .unwrap();
+    assert_eq!(
+        *alternate,
+        json!({
+            "kind":"alternate", "label":"Alternate",
+            "inputs":[{"id":"depth","type":"control"}],
+            "outputs":[{"id":"out","type":"control"}],
+            "parameters":[{"id":"depth","label":"Contrast","unit":"",
+                "minimum":0.0,"maximum":1.0,"value":1.0}]
+        })
+    );
+}
+
+#[test]
+fn alternate_round_trips_score_automation_and_macro_edits() {
+    let mut data = inspect(ALTERNATE, 0);
+    assert_eq!(data["editable"], true);
+    assert_eq!(data["name"], "duet");
+    let patch = &mut data["patch"];
+    assert_eq!(patch["graph"]["modules"][2]["params"], json!({"depth":1.0}));
+    assert_eq!(
+        patch["graph"]["connections"][2],
+        json!({"id":"switch","from":"turn.out","to":"blend.balance","amount":0.5})
+    );
+    assert_eq!(patch["lanes"][0]["parameter"], "turn.depth");
+    let original = Patch::from_json(&patch.to_string()).unwrap();
+    assert_eq!(original.json(), *patch);
+    assert!(original.source().contains(r#"("turn", "alternate")"#));
+
+    patch["graph"]["modules"][2]["params"]["depth"] = json!(0.375);
+    patch["graph"]["connections"][2]["amount"] = json!(-0.5);
+    patch["graph"]["macros"] = json!([{
+        "id":"width", "label":"Width", "value":0.5,
+        "targets":[{"parameter":"turn.depth","amount":0.25}]
+    }]);
+    let edited = edit(ALTERNATE, 0, &data).unwrap();
+    assert!(edited.contains(r#"("turn", "alternate", [("depth", 0.375)])"#));
+    assert!(edited.ends_with(ALTERNATE.split_once("score ").unwrap().1));
+    let reopened = inspect(&edited, 0);
+    assert_eq!(reopened["patch"], data["patch"]);
+    assert_eq!(edit(&edited, 0, &reopened).unwrap(), edited);
+}
+
+#[test]
+fn alternate_accepts_tuple_graphs_and_preserves_zero_contrast() {
+    let source = solo(
+        r#"@synth ("spectra", [1], (0, 0, 1, 0, [], 0), [], [], (
+            [("tone", "sine"), ("turn", "alternate", 20, 40, [("depth", 0)]),
+             ("wave", "lfo"), ("main", "output")],
+            [("sound", "tone.out", "main.in", 1), ("side", "turn.out", "main.pan", 0.5),
+             ("shape", "wave.out", "turn.depth", 0.75)], []
+        ));"#,
+    );
+    let patch = inspect(&source, 0)["patch"].take();
+    assert_eq!(patch["graph"]["modules"][1]["params"]["depth"], 0.0);
+    let named = Patch::from_json(&patch.to_string()).unwrap().source();
+    assert_eq!(
+        inspect(&solo(&format!("@synth {named};")), 0)["patch"],
+        patch
+    );
+}
+
+#[test]
+fn alternate_rejects_invalid_depths_and_audio_connections() {
+    let original = inspect(ALTERNATE, 0)["patch"].take();
+    for depth in [-0.01, 1.01] {
+        let mut patch = original.clone();
+        patch["graph"]["modules"][2]["params"]["depth"] = json!(depth);
+        assert!(Patch::from_json(&patch.to_string()).is_err());
+        let mut patch = original.clone();
+        patch["lanes"][0]["points"][0]["value"] = json!(depth);
+        assert!(Patch::from_json(&patch.to_string()).is_err());
+    }
+    for (from, to, error) in [
+        ("turn.out", "blend.a", "audio source"),
+        ("warm.out", "turn.depth", "control source"),
+        ("warm.out", "turn.in", "Unknown input turn.in"),
+    ] {
+        let mut patch = original.clone();
+        let cable = &mut patch["graph"]["connections"][0];
+        cable["from"] = json!(from);
+        cable["to"] = json!(to);
+        let message = Patch::from_json(&patch.to_string()).unwrap_err();
+        assert!(message.contains(error), "{message}");
+    }
+    for param in [r#"("depth", 2)"#, r#"("contrast", 1)"#] {
+        let bad = ALTERNATE.replace(
+            r#"("turn", "alternate")"#,
+            &format!(r#"("turn", "alternate", [{param}])"#),
+        );
+        assert!(run(&bad).is_err(), "{param}");
+    }
 }

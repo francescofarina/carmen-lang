@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Switch sounds on successive attacks with [Alternate](docs/language_manual.md#alternate-between-two-sounds) in Spectra Modular. Chords take one turn, and Contrast can change while notes are held. Hear it in [Two Hands](examples/spectra-alternate.carmen).
+- Audition Spectra patches from a MIDI keyboard in Carmen Studio.
+- Show [Spectra timbre contours](docs/language_manual.md#timbre-notation) above a part in Studio and LilyPond. Choose performance words, technical values or notes alone, and click a line in Instant to edit its automation. Try [Lanterns](examples/spectra-lanterns.carmen) or use `--timbre` with LilyPond or MusicXML export.
+
 ## [0.19.1](https://github.com/francescofarina/carmen-lang/compare/v0.19.0...v0.19.1) - 2026-12-30
 
 ### Added

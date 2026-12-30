@@ -1,6 +1,6 @@
 //! Separate test executable so the allocator probe never wraps other suites.
 
-use carmen_lang::audio::{LiveRender, SAMPLE_RATE};
+use carmen_lang::audio::{KeyboardRender, LiveRender, SAMPLE_RATE};
 use carmen_lang::interpreter::Value;
 use carmen_lang::performance::Performance;
 use carmen_lang::spectra::inspect_json;
@@ -41,6 +41,7 @@ static ALLOCATOR: Probe = Probe;
 
 const LANTERNS: &str = include_str!("../examples/spectra-modular.carmen");
 const PRISM: &str = include_str!("../examples/spectra-prism.carmen");
+const ALTERNATE: &str = include_str!("../examples/spectra-alternate.carmen");
 
 fn chord(example: &str, start: f64) -> LiveRender {
     let source = example.replace("(d3, a3, e4, f4)", "(d2, a2, d3, a3, e4, f4, c5, e5)");
@@ -88,6 +89,68 @@ fn first_attack_held_modulation_and_rewind_do_not_allocate_or_free() {
         }
         assert_eq!(frames, 1024);
         assert!(l.iter().any(|v| v.abs() > 1e-6));
+    }
+}
+
+#[test]
+fn keyboard_seeded_midi_replay_is_bounded_heap_free_and_block_independent() {
+    for (seed, source) in [(19_u64, ALTERNATE), (97, PRISM)] {
+        let Value::Score(score) = carmen_lang::run_with_source_trace(source).unwrap() else {
+            panic!("expected a score")
+        };
+        let json: serde_json::Value =
+            serde_json::from_str(&inspect_json(source, &score, 0).unwrap()).unwrap();
+        let patch = json["patch"].to_string();
+        let mut keys = KeyboardRender::new(&patch).unwrap();
+        let mut replay = KeyboardRender::new(&patch).unwrap();
+        let mut rng = seed;
+        let mut draw = || {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (rng >> 32) as u32
+        };
+        for step in 0..384 {
+            let channel = (draw() % 4) as u8;
+            let key = (48 + draw() % 12) as u8;
+            let host = if draw() % 3 == 0 { 0 } else { step / 3 + 1 };
+            let (status, a, b) = match draw() % 20 {
+                0 => (0xb0, 120, 0),
+                1 => (0xb0, 121, 0),
+                2 => (0xb0, 123, 0),
+                3 | 4 => (0xb0, 64, (draw() % 128) as u8),
+                5..=9 => (0x80, key, 0),
+                10 => (0x90, key, 0),
+                _ => (0x90, key, (1 + draw() % 127) as u8),
+            };
+            if step % 43 == 0 {
+                let value = f64::from(draw() % 101) / 100.0;
+                for keyboard in [&keys, &replay] {
+                    keyboard.controls().set("gain", value).unwrap();
+                }
+            }
+            let n = (1 + draw() % 127) as usize;
+            let (mut l, mut r) = ([0.0; 127], [0.0; 128]);
+            let (mut a2, mut b2) = (l, r);
+            COUNTS.set(Some((0, 0)));
+            if step % 127 == 0 {
+                keys.reset();
+                replay.reset();
+            }
+            let ok = keys.midi(status | channel, a, b, host);
+            replay.midi(status | channel, a, b, host);
+            let frames = keys.fill(&mut l[..n], &mut r);
+            for i in (0..n).step_by(17) {
+                let end = (i + 17).min(n);
+                replay.fill(&mut a2[i..end], &mut b2[i..end]);
+            }
+            let counts = COUNTS.replace(None);
+            assert_eq!(counts, Some((0, 0)), "seed {seed} step {step}");
+            assert!(ok && frames == n, "seed {seed} step {step}");
+            assert_eq!((l, r), (a2, b2), "seed {seed} step {step}");
+            assert!(
+                l.iter().chain(&r).all(|s| s.is_finite() && s.abs() <= 1.0),
+                "seed {seed} step {step}"
+            );
+        }
     }
 }
 

@@ -14,7 +14,7 @@ const MAX_DELAYS: usize = 2;
 pub(crate) struct Param {
     pub id: &'static str,
     label: &'static str,
-    unit: &'static str,
+    pub(super) unit: &'static str,
     pub min: f64,
     pub max: f64,
     default: f64,
@@ -130,6 +130,13 @@ const SPECS: &[Spec] = &[
             param("sustain", "Sustain", "", 0.0, 1.0, 0.5),
             param("release", "Release", "ms", 0.0, 4000.0, 80.0),
         ],
+    ),
+    spec(
+        "alternate",
+        "Alternate",
+        &[],
+        "control",
+        &[param("depth", "Contrast", "", 0.0, 1.0, 1.0)],
     ),
     spec(
         "mix",
@@ -268,7 +275,7 @@ pub(crate) struct Connection {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Macro {
     id: String,
-    label: String,
+    pub(super) label: String,
     pub index: usize,
     pub targets: Vec<(usize, f64)>,
 }

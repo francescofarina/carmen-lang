@@ -130,6 +130,50 @@ fn run(command: &mut Command) {
 }
 
 #[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn timbre_engraves_two_independent_contours_without_changing_the_midi() {
+    let directory = RenderDirectory::new();
+    let mut original = None;
+    for mode in ["off", "performance", "technical"] {
+        let ly = directory.0.join(format!("{mode}.ly"));
+        run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+            .args(["--export", "ly", "--timbre", mode, "--part", "1"])
+            .arg("examples/spectra-lanterns.carmen")
+            .arg(&ly));
+        run(Command::new("lilypond")
+            .args(["-dbackend=svg", "-dno-point-and-click", "-o"])
+            .arg(directory.0.join(mode))
+            .arg(&ly));
+        let svg = fs::read_to_string(ly.with_extension("svg")).unwrap();
+        let midi = directory.midi(mode);
+        if let Some(reference) = &original {
+            assert_eq!(&(midi.notes, midi.tempos), reference);
+        } else {
+            assert_eq!(midi.notes.len(), 12);
+            original = Some((midi.notes, midi.tempos));
+        }
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let diamonds = document
+            .descendants()
+            .filter(|n| {
+                n.has_tag_name("path")
+                    && n.attribute("d").is_some_and(|d| {
+                        d.starts_with("M0 -") && d.ends_with('z') && d.matches('L').count() == 3
+                    })
+            })
+            .count();
+        assert_eq!(diamonds, if mode == "off" { 0 } else { 8 }, "{mode}");
+        assert_eq!(svg.contains("aglow"), mode == "performance");
+        assert_eq!(svg.contains("far away"), mode == "performance");
+        assert_eq!(
+            svg.contains("60% falling, Echo 58% rising"),
+            mode == "technical"
+        );
+        assert_eq!(svg.contains("tone.cutoff +0.20"), mode == "technical");
+    }
+}
+
+#[test]
 fn failed_export_preserves_the_existing_file() {
     let directory = RenderDirectory::new();
     let source = directory.0.join("score.carmen");

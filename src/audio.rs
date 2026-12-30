@@ -1,7 +1,7 @@
 //! Shared stereo score renderer for Studio and WAV export.
 
 mod modular;
-pub use modular::{LiveControls, LiveRender};
+pub use modular::{KeyboardRender, LiveControls, LiveRender};
 
 use crate::core::{MetadataValue, MidiEvent, Part, Score, SynthSettings};
 use crate::errors::Result;
@@ -100,6 +100,7 @@ impl Clock {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Envelope {
     attack: f64,
     decay: f64,
@@ -234,9 +235,41 @@ impl Motion {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Span {
+    Score(i64),
+    Keyboard { released: Option<i64> },
+}
+
+impl Span {
+    fn envelope(self, envelope: Envelope, tone: &Tone, frame: i64) -> f64 {
+        if frame >= tone.end {
+            return 0.0;
+        }
+        let age = (frame - tone.start) as f64;
+        match self {
+            Self::Score(_) => envelope.gain(age, (tone.end - frame - 1) as f64),
+            Self::Keyboard { released: None } => envelope.gain(age, f64::INFINITY),
+            Self::Keyboard { released: Some(at) } => {
+                // Key-up is not known in advance. Release from the attack/decay
+                // level reached at that instant, including for modular ADSRs.
+                let held = envelope.gain((at - tone.start) as f64, f64::INFINITY);
+                let elapsed = (frame - at) as f64;
+                if elapsed >= envelope.release {
+                    0.0
+                } else {
+                    held * (1.0 - elapsed / envelope.release)
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Tone {
     start: i64,
     end: i64,
+    alternate: bool,
     step: f64,
     velocity: f64,
     motion: Option<Arc<Motion>>,
@@ -270,16 +303,20 @@ impl Tone {
         }
     }
 
-    fn shape(&self, frame: i64, frames: i64, apply_live: impl FnOnce(&mut Shape)) -> Shape {
+    fn shape(&self, frame: i64, span: Span, apply_live: impl FnOnce(&mut Shape)) -> Shape {
         let age = (frame - self.start) as f64;
-        let envelope = if frame < self.end {
-            self.envelope.gain(age, (self.end - frame - 1) as f64)
-        } else {
-            0.0
+        let envelope = span.envelope(self.envelope, self, frame);
+        let (edge, morph_frames) = match span {
+            Span::Score(frames) => (
+                ((frame + 1) as f64 / 160.0)
+                    .min((frames - frame - 1) as f64 / 160.0)
+                    .clamp(0.0, 1.0),
+                (self.end - self.start) as f64,
+            ),
+            // A held key has no written duration. Match the one-second test
+            // note's morph and never retime it when the key is released.
+            Span::Keyboard { .. } => (1.0, f64::from(SAMPLE_RATE)),
         };
-        let edge = ((frame + 1) as f64 / 160.0)
-            .min((frames - frame - 1) as f64 / 160.0)
-            .clamp(0.0, 1.0);
         let faded = envelope.min(edge);
         // GM2/SF2 velocity curve; preserve expression after the note envelope.
         let level = self.velocity * self.velocity * 0.25;
@@ -289,7 +326,7 @@ impl Tone {
             level: level * expression * faded,
             tail_level: level * expression * edge,
             envelope,
-            morph: (age / (self.end - self.start) as f64).min(1.0),
+            morph: (age / morph_frames).min(1.0),
             gain: 1.0,
             cutoff: 0.0,
         };
@@ -305,7 +342,7 @@ impl Tone {
     }
 
     fn sample(&self, frame: i64, frames: i64) -> f32 {
-        let shape = self.shape(frame, frames, |_| {});
+        let shape = self.shape(frame, Span::Score(frames), |_| {});
         (shape.level * shape.gain * self.wave_at(shape.age, shape.morph, shape.cutoff)) as f32
     }
 
@@ -845,10 +882,17 @@ impl AudioRender {
             }
             let mut current_pizz = false;
             let mut pizz_switches: Vec<(i64, bool, u8)> = Vec::new();
+            let mut attacks = modular::Alternator::new();
+            let tail = graph.map_or(0, modular::tail_frames);
             for note in &track.notes {
+                // Performance notes are sorted and ties are already coalesced.
+                // Count exact starts *before* rounding to samples or clipping
+                // the audition range, even if the prior notes have gone quiet.
+                let alternate = graph.is_some() && attacks.attack(Some(note.start));
                 // A pedal-held Spectra voice can overlap a seek after its written gate.
                 if note.start.to_f64() >= range.end
                     || (note.sounding_end.to_f64() <= range.start
+                        && (tail == 0 || frame(note.sounding_end) <= -tail)
                         && (!spectra || pedal_spans.is_empty()))
                 {
                     continue;
@@ -872,14 +916,15 @@ impl AudioRender {
                             end = extended;
                         }
                     }
-                    if end <= 0 {
+                    if end <= -tail {
                         continue;
                     }
                 }
-                // Charge only audible frames, after pedal, reattack and seek
-                // clipping, before allocating or rendering the voice.
+                // Charge audible frames, including effect tails, after pedal,
+                // reattack and seek clipping, before allocating the voice.
                 if let Some(remaining) = &mut voice_budget {
-                    let length = (end.min(frames as i64) - start.max(0)).max(0);
+                    let length =
+                        (end.saturating_add(tail).min(frames as i64) - start.max(0)).max(0);
                     charge_preview(remaining, length as usize)?;
                 }
                 if use_sampled {
@@ -998,6 +1043,7 @@ impl AudioRender {
                 tones.push(Tone {
                     start,
                     end,
+                    alternate,
                     step: std::f64::consts::TAU * hz / rate,
                     velocity: f64::from(note.velocity) / 127.0,
                     motion: motion.clone(),
@@ -1495,32 +1541,50 @@ fn instrument(
     (envelope, partials)
 }
 
-pub(crate) fn preview_patch(patch: &Patch, midi: u8, velocity: u8, seconds: f64) -> Vec<f32> {
-    let rate = f64::from(SAMPLE_RATE);
-    let frames = (seconds * rate).round() as i64;
+fn preview_tone(
+    patch: &Patch,
+    motion: Option<Arc<Motion>>,
+    midi: u8,
+    velocity: u8,
+    frames: i64,
+    dynamic_cutoff: bool,
+) -> Tone {
     let hz = 440.0 * 2.0_f64.powf((f64::from(midi) - 69.0) / 12.0);
     let (envelope, partials) = instrument(
         Some(&patch.harmonics),
         Some(&patch.settings),
-        patch.graph.is_some() || patch.modulates(Parameter::Cutoff),
+        dynamic_cutoff,
         None,
         hz,
         true,
     );
-    let clock = Arc::new(Clock(vec![(0.0, 0.0, 2.0)]));
-    let tone = Tone {
+    Tone {
         start: 0,
         end: frames,
-        step: std::f64::consts::TAU * hz / rate,
+        alternate: false,
+        step: std::f64::consts::TAU * hz / f64::from(SAMPLE_RATE),
         velocity: f64::from(velocity) / 127.0,
-        motion: Motion::new(patch, &clock, 0),
+        motion,
         written_delta: 0.0,
         expression: vec![],
         left: true,
         pan: None,
         envelope,
         partials,
-    };
+    }
+}
+
+pub(crate) fn preview_patch(patch: &Patch, midi: u8, velocity: u8, seconds: f64) -> Vec<f32> {
+    let frames = (seconds * f64::from(SAMPLE_RATE)).round() as i64;
+    let clock = Arc::new(Clock(vec![(0.0, 0.0, 2.0)]));
+    let tone = preview_tone(
+        patch,
+        Motion::new(patch, &clock, 0),
+        midi,
+        velocity,
+        frames,
+        patch.graph.is_some() || patch.modulates(Parameter::Cutoff),
+    );
     if patch.graph.is_some() {
         let mut stream = LiveRender::prepare(patch, clock, 0, frames as usize, vec![tone])
             .expect("one validated note at the beginning of the range");
@@ -1596,6 +1660,7 @@ mod tests {
             let tone = Tone {
                 start: 0,
                 end,
+                alternate: false,
                 step: std::f64::consts::TAU * hz / rate,
                 velocity: 1.0,
                 motion: None,

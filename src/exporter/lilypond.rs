@@ -33,6 +33,7 @@
 //! ```
 
 mod context;
+mod spectra;
 
 use super::Exporter;
 use crate::common::fraction::Fraction;
@@ -43,6 +44,7 @@ use crate::core::{
 };
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
 use crate::performance::{timeline_tempos, TempoRamp};
+use crate::spectra::notation::{for_part, Notation};
 use context::{staff_commands, MeterMap, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -427,12 +429,24 @@ impl LilyPondExporter {
                 None,
                 heading_font,
                 true,
+                &[],
             )?);
         }
+        let mut written_offset = Fraction::new(0, 1);
+        let mut included_spectra = false;
         for (timeline, movement) in score.timelines() {
             let mut context = score.context_changes.clone();
             if let Some(movement) = movement {
                 context.extend(movement.context_changes.iter().cloned());
+            }
+            let notation: Vec<_> = timeline
+                .parts
+                .iter()
+                .map(|part| for_part(part, written_offset))
+                .collect();
+            if !included_spectra && notation.iter().any(Option::is_some) {
+                output.push_str(include_str!("lilypond/spectra.ly"));
+                included_spectra = true;
             }
             output.push_str(&self.format_score_block(
                 Some(timeline),
@@ -440,7 +454,9 @@ impl LilyPondExporter {
                 movement.and_then(|m| m.name.as_deref()),
                 heading_font,
                 alterations.is_empty(),
+                &notation,
             )?);
+            written_offset += timeline.total_duration();
         }
 
         Ok(output)
@@ -453,10 +469,11 @@ impl LilyPondExporter {
         name: Option<&str>,
         heading_font: Option<&str>,
         midi: bool,
+        notation: &[Option<Notation<'_>>],
     ) -> Result<String> {
         let mut output = String::from("\\score {\n");
         if let Some(timeline) = timeline {
-            output.push_str(&self.format_timeline(timeline, context, 1)?);
+            output.push_str(&self.format_timeline(timeline, context, 1, notation)?);
         }
         if let Some(name) = name {
             writeln!(
@@ -468,7 +485,9 @@ impl LilyPondExporter {
         }
 
         // Staff names repeat on later systems, which otherwise have no indentation.
-        if timeline.is_some_and(|timeline| timeline.parts.len() > 1) {
+        if notation.iter().any(Option::is_some) {
+            output.push_str(spectra::LAYOUT);
+        } else if timeline.is_some_and(|timeline| timeline.parts.len() > 1) {
             output.push_str("  \\layout { short-indent = 15\\mm }\n");
         } else {
             output.push_str("  \\layout { }\n");
@@ -500,6 +519,7 @@ impl LilyPondExporter {
         timeline: &Timeline,
         parent_context: &[ContextChange],
         indent_level: usize,
+        notation: &[Option<Notation<'_>>],
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
         let mut output = String::new();
@@ -524,7 +544,6 @@ impl LilyPondExporter {
             .total_duration()
             .checked(Span::single(Position::start()))?;
         let (tempo, ramps) = timeline_tempos(timeline, &context, length)?;
-        let mut conductor = Some((tempo, &marks, ramps));
         let meters = timeline_settings(timeline, &context, "time signatures", |change| {
             match (&change.key, &change.value) {
                 (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => Some((*n, *d)),
@@ -567,15 +586,21 @@ impl LilyPondExporter {
             barlines,
             length,
         };
-        let end = length;
-        for (part_index, part) in timeline.parts.iter().enumerate() {
+        let restarts = if notation.iter().any(Option::is_some) {
+            spectra::restarts(timeline, &meters, &tempo, &marks, &ramps)
+        } else {
+            BTreeMap::new()
+        };
+        let mut conductor = Some((tempo, &marks, ramps));
+        for (part_index, (part, notation)) in timeline.parts.iter().zip(notation).enumerate() {
+            let engravers = spectra::engravers(notation.as_ref(), &meters, &restarts)?;
             output.push_str(&self.format_part(
                 part,
                 part_index + 1,
                 &context,
                 &mut conductor,
                 &meters,
-                end,
+                &engravers,
                 indent_level + 1,
             )?);
         }
@@ -611,7 +636,7 @@ impl LilyPondExporter {
         parent_context: &[ContextChange],
         conductor: &mut Option<Conductor<'_>>,
         meters: &NotationMeter,
-        end: Fraction,
+        spectra: &spectra::Engravers,
         indent_level: usize,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
@@ -634,7 +659,8 @@ impl LilyPondExporter {
             })
         });
         let mut staves = direct_staff.iter().chain(&part.staves);
-        let multiple_staves = part.staves.len() + usize::from(direct_staff.is_some()) > 1;
+        let staff_count = part.staves.len() + usize::from(direct_staff.is_some());
+        let multiple_staves = staff_count > 1;
         let staff_container = if multiple_staves {
             "GrandStaff" // For multi-staff instruments like piano
         } else {
@@ -658,9 +684,19 @@ impl LilyPondExporter {
             ));
         }
 
-        let unmetered = meters.changes.is_empty() && meters.pickup.is_none();
-        if unmetered && !multiple_staves {
-            with_block_content.push_str("\\remove \"Time_signature_engraver\" ");
+        let staff_engravers = |staff_number, engravers: &mut String| {
+            if meters.changes.is_empty() && meters.pickup.is_none() {
+                engravers.push_str("\\remove \"Time_signature_engraver\" ");
+            }
+            if staff_number == 1 {
+                engravers.push_str(&spectra.above);
+            }
+            if staff_number == staff_count {
+                engravers.push_str(&spectra.below);
+            }
+        };
+        if !multiple_staves {
+            staff_engravers(1, &mut with_block_content);
         }
 
         if !with_block_content.is_empty() {
@@ -697,16 +733,15 @@ impl LilyPondExporter {
             }))
             .collect();
 
-        let staff_count = part.staves.len() + usize::from(direct_staff.is_some());
         if multiple_staves {
             output.push_str(&format!("{indent}  <<\n"));
-            let engravers = if unmetered {
-                "\\with { \\remove \"Time_signature_engraver\" } "
-            } else {
-                ""
-            };
             for (staff_idx, staff) in staves.enumerate() {
                 let staff_number = staff_idx + 1;
+                let mut engravers = String::new();
+                staff_engravers(staff_number, &mut engravers);
+                if !engravers.is_empty() {
+                    engravers = format!("\\with {{ {engravers}}} ");
+                }
                 output.push_str(&format!(
                     "{} \\new Staff = \"p{part_index}_s{staff_number}\" {engravers}{{\n",
                     "  ".repeat(indent_level + 2)
@@ -719,7 +754,7 @@ impl LilyPondExporter {
                     &context,
                     conductor.take(),
                     meters,
-                    part.offset..end,
+                    part.offset..meters.length,
                     Some((part_index, staff_number, staff_count)),
                     indent_level + 3,
                 )?);
@@ -735,7 +770,7 @@ impl LilyPondExporter {
                 &context,
                 conductor.take(),
                 meters,
-                part.offset..end,
+                part.offset..meters.length,
                 None,
                 indent_level + 1,
             )?);

@@ -12,6 +12,8 @@ use crate::core::{
 };
 use crate::errors::{Position, Result, Span};
 use crate::performance::{invalid, timeline_tempos};
+use crate::spectra::notation;
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -1379,6 +1381,83 @@ fn voice_marks(
     marks
 }
 
+// Standard, staff-local words for readers without a contour engraver. Instant
+// replaces these directions with the same bar's graphical reading. Neither
+// representation moves the note cursor or splits a held note.
+fn write_timbre(
+    id: &str,
+    bar: &Measure,
+    grid: u32,
+    staves: usize,
+    last: bool,
+    restart: bool,
+    reading: notation::Bar,
+) -> String {
+    let mut out = String::new();
+    let mut words = BTreeMap::<Fraction, Vec<String>>::new();
+    if bar.start == ZERO && !reading.registration.is_empty() {
+        words
+            .entry(ZERO)
+            .or_default()
+            .push(reading.registration.join(" · "));
+    }
+    if restart && !reading.courtesy.is_empty() {
+        words
+            .entry(bar.start)
+            .or_default()
+            .push(reading.courtesy.clone());
+    }
+    let mut lanes = Vec::new();
+    let length = (bar.end - bar.start).to_f64();
+    for (row, lane) in reading.lanes.into_iter().enumerate() {
+        let mut points = Vec::new();
+        if bar.start == ZERO && !lane.key.is_empty() {
+            writeln!(out, "<direction id=\"{id}-key-{row}\" placement=\"below\"><direction-type><words font-size=\"9\">{} {}</words></direction-type><staff>{staves}</staff></direction>", escape(&lane.label), escape(&lane.key)).unwrap();
+        }
+        for (i, point) in lane.points.iter().enumerate() {
+            let x = (point.at.to_f64() - bar.start.to_f64()) / length;
+            points.push(json!({"x":x.clamp(0.0,1.0), "at":point.at.to_string(),
+                "actual":point.actual,"level":point.level,"label":point.label}));
+            let opening = point.at == ZERO;
+            if (!opening && !point.actual) || (point.at == bar.end && !last) {
+                continue;
+            }
+            let mut text = lane.label.clone();
+            if opening {
+                write!(text, " [{}]", lane.role).unwrap();
+            }
+            if !point.label.is_empty() {
+                write!(text, " {}", point.label).unwrap();
+            }
+            if let Some(next) = lane.points.get(i + 1) {
+                if next.level > point.level {
+                    text.push_str(" ↑");
+                }
+                if next.level < point.level {
+                    text.push_str(" ↓");
+                }
+            }
+            words.entry(point.at).or_default().push(text);
+        }
+        lanes.push(
+            json!({"parameter":lane.parameter,"label":lane.label,"role":lane.role,
+            "key":lane.key,"points":points}),
+        );
+    }
+    let data = json!({"technical":reading.technical,"registration":reading.registration,
+        "restart":restart,"courtesy":reading.courtesy,"lanes":lanes});
+    writeln!(out, "<direction id=\"{id}\"><direction-type><other-direction print-object=\"no\">carmen:timbre {}</other-direction></direction-type><staff>1</staff></direction>", escape(&data.to_string())).unwrap();
+    for (index, (at, labels)) in words.iter().enumerate() {
+        let denominator = u64::from(at.denominator);
+        let position = (u64::from(grid) * u64::from(at.numerator) + denominator / 2) / denominator;
+        let offset = position - ticks(grid, bar.start);
+        for (line, label) in labels.iter().enumerate() {
+            writeln!(out, "<direction id=\"{id}-{index}-{line}\" placement=\"above\"><direction-type><words font-size=\"9\" font-style=\"italic\">{}</words></direction-type><offset>{offset}</offset><staff>1</staff></direction>", escape(label)).unwrap();
+        }
+    }
+    out
+}
+
 impl MusicXmlExporter {
     fn format(score: &Score) -> Result<String> {
         let mut timelines = score.timelines();
@@ -1546,6 +1625,23 @@ impl MusicXmlExporter {
                 ))
             })
             .collect::<Result<_>>()?;
+        // Note durations have first claim on divisions. Optional, very fine
+        // automation must never make an otherwise exportable score fail.
+        let notation: Vec<_> = timeline
+            .parts
+            .iter()
+            .map(|part| notation::for_part(part, ZERO))
+            .collect();
+        for at in notation
+            .iter()
+            .flatten()
+            .flat_map(|n| n.positions())
+            .filter(|&at| at <= length)
+        {
+            if include_denominator(&mut grid, at).is_err() && grid < 3840 {
+                grid *= 3840 / grid;
+            }
+        }
         let metadata = |key| {
             global.iter().rev().find_map(|change| match &change.value {
                 MetadataValue::String(value) if change.key == key => Some(value.as_str()),
@@ -1684,12 +1780,30 @@ impl MusicXmlExporter {
                 }
                 let mut voice_number = 0;
                 for (staff, staff_data) in staves.iter().enumerate() {
-                    let marks = voice_marks(
+                    let mut marks = voice_marks(
                         staff_data,
                         staff + 1,
                         bar,
                         (index == 0 && staff == 0).then_some(&tempo),
                     );
+                    if let Some(notation) = notation[index].as_ref().filter(|_| staff == 0) {
+                        let restart = bar.start == ZERO
+                            || opens
+                            || tempo.contains_key(&bar.start)
+                            || rehearsal.contains_key(&bar.start)
+                            || starts.contains_key(&bar.start)
+                            || explicit_barlines.contains_key(&bar.start);
+                        let cues = write_timbre(
+                            &format!("carmen-timbre-{index}-{bar_index}"),
+                            bar,
+                            grid,
+                            staves.len(),
+                            bar.end == length,
+                            restart,
+                            notation.bar(bar.start, bar.end),
+                        );
+                        marks.entry(bar.start).or_default().push_str(&cues);
+                    }
                     for (voice, events) in staff_data.voices.iter().enumerate() {
                         if voice_number > 0 {
                             move_cursor(&mut out, "backup", ticks(grid, bar.end - bar.start));

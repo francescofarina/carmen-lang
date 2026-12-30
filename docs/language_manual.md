@@ -1836,10 +1836,11 @@ CLI `--audition` previews Spectra in mono for up to 12 seconds; use
 
 #### Spectra Modular
 
-Add a sixth field, `(modules, cables, macros)`, to a Spectra patch to
-build a rack for each sounding note. Omit it to play the original sound.
-Here a slow oscillation moves the filter on each note while one **Light**
-lane opens it across the chord.
+Use `modules`, `connections` and optional `macros` in `spectra(...)` to
+build a rack for each sounding note. In a tuple patch, supply the same
+lists as a sixth field, `(modules, cables, macros)`. Omit the rack to
+play the original sound. Here a slow oscillation moves the filter on
+each note while one **Light** lane opens it across the chord.
 
 ```carmen export
 let glow = (
@@ -1859,13 +1860,14 @@ let glow = (
 score { timeline { part "Glow" { @synth glow; 1/1 (d3, a3, e4); }; }; };
 ```
 
-- **Modules** use `(id, kind, x, y, [(parameter, value), ...])`. Coordinates
-  (0–8192) set the layout, not the signal order. Omitted parameters take
-  their defaults. Use up to 24 modules, including at most two delays and
-  exactly one `output` reachable from an audio source.
+- **Modules** use `(id, kind)` for defaults or `(id, kind, [(parameter, value), ...])`
+  to change individual settings. You can also use `(id, kind, x, y, [(parameter, value), ...])`.
+  Coordinates (0–8192) set the layout, not the signal order. Use up to 24
+  modules, including at most two delays and exactly one `output` reachable
+  from an audio source.
 - **Cables** use `(id, "source.out", "destination.port", amount)`. Send
   audio to `.in`, mixer `.a` or `.b`, or oscillator `.fm` for audio-rate
-  frequency modulation. Only `lfo` and `adsr` send control signals to
+  frequency modulation. `lfo`, `adsr` and `alternate` send control signals to
   parameter inputs such as `tone.cutoff`. Use up to 48 cables, one per
   input, with no cycles. One `.out` can feed several inputs.
 - **Macros** use `(id, label, value, [("module.parameter", amount), ...])`.
@@ -1889,6 +1891,7 @@ to `level` scales the level instead; depth 1 follows the full envelope.
 | `granular` | Same pitch, detune, level and position; `size` 10–100 ms, `density` 2–60 grains/s, `spread` 0–100 cents. Grains use the built-in wavetables, not a recording. |
 | `pluck` | Same pitch, detune and level; `decay` 0.1–8 seconds, `damping` 0–1. String frequency is limited to 12–8000 Hz. |
 | `lfo`, `adsr` | Sine `rate` 0.1–30 Hz; envelope `attack`, `decay`, `release` 0–4000 ms, `sustain` 0–1. |
+| `alternate` | `depth` (Contrast) 0–1, default 1. Sends `-depth`, then `+depth`, on successive attacks. |
 | `mix`, `gain` | Mixer `balance` 0–1 (A to B); gain `level` 0–2×. |
 | `filter` | Low-pass `cutoff` 20–20000 Hz, `resonance` 0–1. |
 | `drive`, `delay` | Distortion `drive` 1–20×; delay `time` 1–500 ms, `feedback` 0–0.9. |
@@ -1897,10 +1900,10 @@ to `level` scales the level instead; depth 1 follows the full envelope.
 | `output` | `level` 0–1, `pan` −1…1 (left to right; 0 preserves the player’s stereo position). |
 
 Distortion, delay, chorus, reverb and convolution also take `mix` from
-0 (dry) to 1 (wet). Effects end with the sounding note. The Panel envelope
-and gain apply once to the rack’s output. Each modular track supports up
-to 32 simultaneous voices. If rendering or seeking exceeds the work
-limit, simplify the effects or shorten held notes.
+0 (dry) to 1 (wet). The Panel envelope and gain shape the whole rack.
+Delay, chorus, reverb and convolution can ring out after note-off. Each
+modular track supports up to 32 simultaneous voices. If rendering or
+seeking exceeds the work limit, simplify the effects or shorten held notes.
 
 In [Lanterns](../examples/spectra-modular.carmen), follow the sine into
 the saw’s FM input and the envelope into the filter. In
@@ -1913,6 +1916,84 @@ settings and module IDs, even noise and grains repeat on each render.
 ```sh
 carmen --export wav examples/spectra-modular.carmen Lanterns.wav
 carmen --export wav examples/spectra-prism.carmen Prism.wav
+```
+
+##### Alternate between two sounds
+
+In [Two Hands](../examples/spectra-alternate.carmen), listen for a warm
+low D under three higher notes: plucked A, warm F, plucked E. **Alternate**
+counts distinct performed attacks separately for each part, across all
+its voices and staves. Notes that start together take one turn, so both
+notes of the D–F chord sound warm. Held notes keep their sign. Ties and
+release tails don’t take another turn.
+
+The patch connects `warm.out` to mixer input A and `string.out` to B.
+With `blend.balance` at its default `0.5`, the module `("turn", "alternate")`
+and cable `("switch", "turn.out", "blend.balance", 0.5)` move the balance
+to `0` (A) on the first attack and `1` (B) on the next. Try `-0.5` as
+the cable amount to start with the plucked string instead.
+
+Automate **Contrast** with a lane or map a macro to `turn.depth`. It
+changes the blend even on held notes. The lane in Two Hands reaches `0`
+at `3/2`, so the last chord starts with equal amounts of both sounds,
+then fades to the warm sound alone as Contrast returns to `1`.
+
+```sh
+carmen --export wav examples/spectra-alternate.carmen Two-Hands.wav
+```
+
+#### Timbre notation
+
+To put a Spectra gesture above its part, set `notation = "performance"`
+inside `spectra(...)`. Use `"technical"` for figures and a key to the
+controls, or `"off"` (the default) for the notes alone. These are three
+readings of the same `lanes`, with identical sound and MIDI. A macro gets
+one line, however many parameters it moves. A second, independent gesture
+gets its own line on the same time axis.
+
+```carmen export
+let glass = spectra(
+    harmonics = [1, 0.3],
+    lanes = [("cutoff", [(0, 650), (3/4, 4200), (1, 1200)])],
+    notation = ("performance", ("S1", "glass", "Bowed partials"), [
+        ("cutoff", "Light", "wheel", [(0, "veiled"), (3/4, "clear")])
+    ])
+);
+score { timeline { part "Glass" { @synth glass; 1/1 d4; }; }; };
+```
+
+- A mode alone follows every lane in patch order. For a selection in
+  top-to-bottom order, use `(mode, ["macro.light", "echo.mix"])`.
+  An empty list follows all lanes. Optionally put a registration
+  `(code, name, description)` before the list. It identifies the sound;
+  it doesn’t load or switch patches.
+- Instead of a parameter ID, write `(id, label, role, words)`. An empty
+  label uses the control name. `"auto"`, `"pedal"`, `"wheel"` and
+  `"manual"` are printed cues, not MIDI assignments. Give short, single-line
+  labels and words without quotes, backslashes or `//`. Append `"hidden"`
+  as a fifth field to hide one row without deleting its words.
+- Diamonds mark written points. Each `(time, word)` labels the point at
+  that exact whole-note position from score start, even on a held chord.
+  Missing lanes or points leave their cues dormant. Moving a point won’t
+  transfer its word to the next one. Dense recordings print a selection
+  of bends, not every sample; the score retains all points.
+- Parentheses give the state between points at a restart. In
+  [Lanterns](../examples/spectra-lanterns.carmen), the tempo changes at
+  bar 2 with **Light 60% falling** and **Echo 58% rising**. Light moves
+  the filter and mixer; Echo controls the delay’s wet mix. Figures are
+  written control values before per-note modulation, in the control’s
+  units (for example Hz, ms or percent).
+
+LilyPond and [Studio’s Instant view](studio_guide.md#print-a-timbre-gesture)
+draw the contours. Other MusicXML readers get timed text directions.
+If a recording exceeds the reader’s divisions grid, the text offset rounds
+to the nearest tick; the graphical data keeps the written position.
+Override the mode for a single export without editing the source:
+
+```sh
+carmen --export ly examples/spectra-lanterns.carmen Lanterns.ly
+carmen --export ly --timbre technical examples/spectra-lanterns.carmen Setup.ly
+carmen --export xml --part 1 --timbre off examples/spectra-lanterns.carmen Notes.musicxml
 ```
 
 ### Print layouts for scores and parts
