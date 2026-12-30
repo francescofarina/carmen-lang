@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/francescofarina/carmen-lang/compare/v0.18.3...v0.19.0) - 2026-12-30
+
+### Added
+
+- *(synth)* add Spectra Modular and real-time score rendering ([#106](https://github.com/francescofarina/carmen-lang/pull/106))
+- *(synth)* add score-native Spectra instruments, modulation and sound capture ([#105](https://github.com/francescofarina/carmen-lang/pull/105))
+
 ### Added
 
 - Define a reusable [Spectra instrument](docs/language_manual.md#programmable-synthesis) with `@synth`. [Reflected Light](examples/spectra.carmen) combines per-note modulation with a filter sweep shared by two players in free meter.
