@@ -1,4 +1,4 @@
-//! Analyze a selected window of a WAV recording and turn its partials into editable pitches.
+//! Analyze a recording as editable pitches or a playable two-spectrum instrument.
 
 use crate::core::{Dynamic, Pitch};
 use hound::{SampleFormat, WavReader};
@@ -6,6 +6,9 @@ use rustfft::{num_complex::Complex, FftPlanner};
 use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
+
+mod capture;
+pub use capture::{capture_mono, capture_wav, InstrumentCapture};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Partial {
@@ -45,7 +48,6 @@ fn analyze_frame(
     peaks: usize,
 ) -> Result<Vec<Partial>, String> {
     let spec = reader.spec();
-    let channels = usize::from(spec.channels);
     if !start.is_finite()
         || start < 0.0
         || !(0.1..=4.0).contains(&seconds)
@@ -55,6 +57,25 @@ fn analyze_frame(
             "Choose a nonnegative start, a window from 0.1 to 4 seconds and 1 to 12 peaks".into(),
         );
     }
+    let data = read_window(reader, start, seconds)?;
+    let (partials, _) = fft_peaks(
+        planner,
+        &data,
+        usize::from(spec.channels),
+        f64::from(spec.sample_rate),
+        peaks,
+        440.0 * 2.0_f64.powf((127.0 - 69.0) / 12.0),
+    );
+    Ok(partials)
+}
+
+fn read_window(
+    reader: &mut WavReader<BufReader<File>>,
+    start: f64,
+    seconds: f64,
+) -> Result<Vec<f64>, String> {
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels);
     let rate = f64::from(spec.sample_rate);
     let start = (start * rate).round();
     let frames = (seconds * rate).round() as usize;
@@ -84,6 +105,19 @@ fn analyze_frame(
     if data.len() != samples || data.iter().any(|sample| !sample.is_finite()) {
         return Err("The audio window has missing or invalid samples".into());
     }
+    Ok(data)
+}
+
+// The second result is total window power in the same amplitude-squared units as the peaks.
+fn fft_peaks(
+    planner: &mut FftPlanner<f64>,
+    data: &[f64],
+    channels: usize,
+    rate: f64,
+    peaks: usize,
+    max_hz: f64,
+) -> (Vec<Partial>, f64) {
+    let frames = data.len() / channels;
     let size = frames.next_power_of_two();
     let fft = planner.plan_fft_forward(size);
     let mut power = vec![0.0; size / 2 + 1];
@@ -122,8 +156,7 @@ fn analyze_frame(
             ];
             let shift = 0.5 * (left - right) / (left - 2.0 * center + right);
             let hz = (index as f64 + 1.0 + shift) * rate / size as f64;
-            let midi = 69.0 + 12.0 * (hz / 440.0).log2();
-            if hz < 20.0 || midi > 127.0 {
+            if hz < 20.0 || hz > max_hz {
                 return None;
             }
             let peak = center - 0.25 * (left - right) * shift;
@@ -148,7 +181,9 @@ fn analyze_frame(
             }
         }
     }
-    Ok(retained)
+    // The Hann window's equivalent noise bandwidth is 1.5 bins before zero-padding.
+    let total = power.iter().sum::<f64>() / (reference * 1.5 * size as f64 / frames as f64);
+    (retained, total)
 }
 
 #[derive(Clone, Copy)]

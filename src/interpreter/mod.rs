@@ -1309,69 +1309,10 @@ impl Interpreter {
                 "Write @soundfont outside the score as a top-level declaration".into(),
             )
             .with_span(*span)),
-            MetadataKey::Synth => {
-                let invalid = || {
-                    ErrorSource::Music(
-                    "Use @synth (attack_ms, decay_ms, sustain, release_ms, target_harmonics, lowpass_hz). Times are 0 to 4000 ms, levels 0 to 1, and cutoff 20 to 22050 Hz or 0 to bypass.".into()
-                ).with_span(*span)
-                };
-                let Value::Tuple(settings) = value else {
-                    return Err(invalid());
-                };
-                let [Value::Number(attack), Value::Number(decay), Value::Number(sustain), Value::Number(release), Value::List(target), Value::Number(lowpass)] =
-                    settings.as_slice()
-                else {
-                    return Err(invalid());
-                };
-                if [attack, decay, release]
-                    .into_iter()
-                    .any(|value| !(0.0..=4000.0).contains(value))
-                    || !(0.0..=1.0).contains(sustain)
-                    || (*lowpass != 0.0 && !(20.0..=22050.0).contains(lowpass))
-                    || target.len() > 16
-                {
-                    return Err(invalid());
-                }
-                let target = target
-                    .iter()
-                    .map(|level| match level {
-                        Value::Number(level) if (0.0..=1.0).contains(level) => Ok(*level),
-                        _ => Err(invalid()),
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                Ok(MetadataValue::Synth(SynthSettings {
-                    attack_ms: *attack,
-                    decay_ms: *decay,
-                    sustain: *sustain,
-                    release_ms: *release,
-                    target,
-                    lowpass_hz: *lowpass,
-                }))
-            }
-            MetadataKey::Harmonics => {
-                let error = || {
-                    ErrorSource::Music(
-                        "Supply 1 to 16 harmonic levels from 0 to 1, including an audible level"
-                            .into(),
-                    )
-                    .with_span(*span)
-                };
-                if let Value::List(values) = value {
-                    if (1..=16).contains(&values.len()) {
-                        let levels = values
-                            .into_iter()
-                            .map(|value| match value {
-                                Value::Number(level) if (0.0..=1.0).contains(&level) => Ok(level),
-                                _ => Err(error()),
-                            })
-                            .collect::<Result<Vec<_>>>()?;
-                        if levels.iter().any(|level| *level > 0.0) {
-                            return Ok(MetadataValue::Harmonics(levels));
-                        }
-                    }
-                }
-                Err(error())
-            }
+            MetadataKey::Synth => crate::spectra::synth(&value)
+                .map_err(|message| ErrorSource::Music(message).with_span(*span)),
+            MetadataKey::Harmonics => crate::spectra::harmonics(&value)
+                .map_err(|message| ErrorSource::Music(message).with_span(*span)),
             MetadataKey::HeadingFont => {
                 if let Value::String(family) = value {
                     let family = family.trim();
@@ -2212,6 +2153,9 @@ impl Interpreter {
                 };
 
                 let mut part = Part::new(part_name);
+                if self.trace_source && self.call_depth == 0 {
+                    part.source = Some(Box::new(expression.span));
+                }
                 self.musical_body(body, |this, value, span| {
                     match value {
                         Value::MusicalEvent(event) => {
@@ -2277,6 +2221,7 @@ impl Interpreter {
                     }
                     Ok(())
                 })?;
+                check_spectra(&part, expression.span)?;
                 part.total_duration().checked(expression.span)?;
                 Ok(Value::Part(part))
             }
@@ -2612,6 +2557,7 @@ impl Interpreter {
             (Value::Part(a), BinaryOp::Add, Value::Part(b)) => {
                 self.charge(a.total_event_count() + b.total_event_count(), *span)?;
                 let part = a.merge(b);
+                check_spectra(&part, *span)?;
                 part.total_duration().checked(*span)?;
                 Ok(Value::Part(part))
             }
@@ -2865,6 +2811,27 @@ fn semitone_count(number: f64, span: Span) -> Result<i32> {
         );
     }
     Ok(number as i32)
+}
+
+fn check_spectra(part: &Part, span: Span) -> Result<()> {
+    if crate::spectra::Patch::for_part(part).is_some() {
+        let mut sounds = part
+            .context_changes
+            .iter()
+            .filter(|change| matches!(change.key, MetadataKey::Harmonics | MetadataKey::Synth));
+        if sounds
+            .next()
+            .is_some_and(|change| change.time_offset.numerator != 0)
+            || sounds.next().is_some()
+        {
+            return Err(ErrorSource::Music(
+                "A Spectra patch includes harmonics. Use one @synth at the start of the part."
+                    .into(),
+            )
+            .with_span(span));
+        }
+    }
+    Ok(())
 }
 
 fn check_print_scope(change: &ContextChange, span: Span) -> Result<()> {

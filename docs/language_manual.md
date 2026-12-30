@@ -106,7 +106,7 @@ $ carmen --functions with_rhythm
 | Make variations and test ideas | [Programming](#programming-constructs), [REPL](#repl) and [editor integration](#editor-integration) |
 | Write and rank constrained realizations | [Counterpoint](#constraint-based-counterpoint), [four-part harmony](#four-part-harmony) and [composer-defined rules](#composer-defined-rules) |
 | Use frequency ratios, equal divisions or imported scales | [Microtonal pitches](#microtonal-pitches) and [Scala scales](#scala-scales-and-reference-frequencies) |
-| Turn a recording into material | [Analysing a recording](#analysing-a-recording) |
+| Turn a recording into notes or a playable instrument | [Analysing a recording](#analysing-a-recording) or [Carmen Spectra in Studio](studio_guide.md#shape-a-sound-with-spectra) |
 | Import or deliver a score | [MusicXML import](#importing-musicxml), [MIDI import](#importing-midi) and [score export](#exporting-scores) |
 
 ## Syntax
@@ -290,8 +290,8 @@ new movement.
 Studio's built-in instrument picker writes `@midi_program (1, "Flute", 74);`
 at the top level. The number identifies the movement in score order, and
 the player uses its `@player` ID when one is declared. An assignment targets
-one player, sets its opening program, and selects its built-in sound. Later
-timed program changes and the part's written material remain in place.
+one player and sets its opening program. It does not remove a custom
+`@synth`, later program changes or the part’s written material.
 
 Studio normally plays General MIDI programs through its bundled SoundFont.
 CLI WAV export uses synthesized timbres unless you assign a SoundFont.
@@ -631,7 +631,7 @@ score "Example" {
 | Note durations, `@offset`, `duration(3, 16)` | Fractions of a whole note |
 | Explicit timeline tempo and meter changes | Whole notes from the start of the timeline |
 | `@midi_event` | Whole notes from the start of the part |
-| `--midi-clip` and score-wide CSV offsets | Whole notes from the start of the evaluated score |
+| [Spectra automation](#programmable-synthesis), `--midi-clip` and score-wide CSV offsets | Whole notes from the start of the evaluated score |
 | Studio **Range…** | Quarter-note positions starting at 1 |
 | Studio **Go to Bars…** and score grid functions | Inclusive bar numbers starting at 1 in the selected movement |
 | Spectrum start, window and step | Seconds from the start of the WAV for the start, seconds of elapsed time for window and step |
@@ -1644,7 +1644,7 @@ Studio and `carmen --export wav` use these presets and retain per-note cent
 offsets. An assigned preset stays in effect for that player through the
 movement. MIDI output still uses `@midi_program` and `@midi_event`, and the
 printed instrument name follows `@instrument`. Editor expression previews
-use the lightweight built-in sound. Keep the `.sf2` files with the score
+do not load SoundFonts. Keep the `.sf2` files with the score
 when moving or sharing a project. Missing banks and programs report an error
 when Carmen prepares the audio.
 
@@ -1740,7 +1740,9 @@ MusicXML preserves written spelling, chords, rests, clefs, standard key signatur
 
 ### Programmable synthesis
 
-At the start of a part, use `@harmonics` to set the starting amplitudes and `@synth (attack_ms, decay_ms, sustain, release_ms, target_harmonics, lowpass_hz)` to shape an instrument. Give 1–16 amplitudes from 0 to 1, beginning with the fundamental and ascending by harmonic number. The target amplitudes are reached progressively over each note. Use an empty target to keep the original harmonic balance. The envelope runs within the note’s sounding duration. The low-pass setting attenuates harmonics above the cutoff. Use zero for the dry signal.
+Shape a part’s sound without changing its notes. The original `@harmonics`
+and six-field `@synth` still work separately or together at the start of a part.
+Here the second harmonic grows stronger as the note sounds.
 
 ```carmen export
 score "Changing colour" {
@@ -1754,12 +1756,83 @@ score "Changing colour" {
 };
 ```
 
-Render the dry and filtered takes of [Harmonic Envelope](../tests/fixtures/workspace/harmonic-envelope.carmen) from the same score. `@harmonics` or `@synth` selects the same additive renderer in Studio and CLI WAV export, bypassing Studio’s default SoundFont. An explicit `@soundfont` assignment takes precedence. MIDI playback uses the receiving instrument.
+The settings are `(attack_ms, decay_ms, sustain, release_ms, target, lowpass_hz)`.
+Attack, decay and release take 0–4000 ms each. Sustain is a level from 0 to 1.
+Release fades **within** the sounding note; it adds no extra time. Set the
+low-pass cutoff to 20–22050 Hz to soften upper harmonics, or `0` to bypass it.
+
+Give 1–16 starting amplitudes from 0 to 1, at least one positive, beginning
+with the fundamental, then twice its frequency, three times, and so on.
+The target takes up to 16 levels in the same order. By default each note
+blends from start to target over its sounding duration. Use `[]` for a
+fixed spectrum. Compare the two takes of [Harmonic Envelope](../examples/harmonic-envelope.carmen):
 
 ```sh
-carmen --export wav tests/fixtures/workspace/harmonic-envelope.carmen Dry.wav
-carmen --set filtered=1 --export wav tests/fixtures/workspace/harmonic-envelope.carmen Filtered.wav
+carmen --export wav examples/harmonic-envelope.carmen Dry.wav
+carmen --set filtered=1 --export wav examples/harmonic-envelope.carmen Filtered.wav
 ```
+
+#### Reusable Spectra patches
+
+Use `@synth ("spectra", harmonics, settings, routes, lanes);` to keep the
+whole instrument in one value. Write it inline, name it with `let` or
+return it from a function. Use just one `@synth` at the start of the part
+and omit `@harmonics`: the patch supplies its own starting levels. The
+settings are the same six fields as above. Use `[]` for no routes or no lanes.
+Combining the explicit `@harmonics` and `@synth` values above into one
+patch with both lists empty preserves the audio sample for sample.
+
+```carmen export
+let glass = (
+    "spectra", [1, 0.3], (8, 120, 0.65, 40, [0.4, 1], 3200),
+    [("lfo", "morph", 0.2, 4)],
+    [("cutoff", [(0, 400), (1/2, 6000), (1, 400)])]
+);
+score {
+    timeline {
+        part "Glass" { @synth glass; 1/2 a4; 1/2 c5; };
+    };
+};
+```
+
+On C the 4 Hz oscillation starts again, but the filter sweep continues
+from its peak at 6000 Hz back down to 400 Hz.
+
+- **Routes** are `(source, destination, depth, rate_hz)` connections, one
+  per pair, not arbitrary audio wiring. Use `"lfo"` (a sine wave restarting
+  on each note, 0.1–20 Hz), `"envelope"` or `"velocity"` (both 0–1, rate `0`).
+  Depth is −1 to 1. A cutoff route shifts up to four octaves and needs an
+  active filter or cutoff lane. Positive envelope or velocity depth on gain
+  opens toward the base level; negative depth reduces it as the source rises.
+- **Lanes** are `(destination, [(time, value), ...])`, one per destination.
+  Give 1–1024 strictly increasing, nonnegative positions in **whole notes
+  from score start**, even in free meter. Use integers like `0` or durations
+  like `3/4`. Quote fractions longer than four whole notes or with denominators
+  over 128, such as `"17/3"` or `"1/960"`. Values interpolate linearly in
+  written time and hold at either end. Tempo changes affect elapsed seconds,
+  repeats replay the curve and seeking resumes it at the written position.
+  An extracted movement or player still follows the lane at its original
+  positions in the full score.
+
+Both lists target `"morph"` (0 = start, 1 = target; requires a nonempty
+target), `"gain"` (0–1, default 1) or `"cutoff"` (20–22050 Hz). A lane
+replaces the base value, then the note’s routes add their changes. The
+result stays within the destination’s range.
+
+In [Reflected Light](../examples/spectra.carmen), two players share `glass`
+and its cutoff sweep. Listen for the second entrance a quarter note into
+the sweep, or [edit the sound in Studio](studio_guide.md#shape-a-sound-with-spectra).
+
+```sh
+carmen --export wav examples/spectra.carmen Reflected-Light.wav
+```
+
+Studio Audio and CLI WAV export use the same additive voice for `@harmonics`
+or `@synth`. It bypasses Studio’s default SoundFont, but an explicit
+`@soundfont` wins. A hosted Audio Unit takes over that part in Studio. MIDI
+uses the receiver’s instrument; neither MIDI nor notation carries the patch.
+CLI `--audition` previews Spectra in mono for up to 12 seconds; use
+`--export wav` for the full stereo score.
 
 ### Print layouts for scores and parts
 

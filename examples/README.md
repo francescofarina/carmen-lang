@@ -12,6 +12,7 @@ projects, open the linked entry file with its folder intact.
 | [Countercurrent](countercurrent.carmen) | Change the answer rhythm in bars 5–6 and compare against the cello pulse. Follow the [Studio walkthrough](../docs/studio_first_piece.md). |
 | [Instrument Study](instrument-study.carmen) | Follow the leap to E as the sound changes every 2.5 seconds from piano to plucked strings, cello and flute. |
 | [Harmonic Envelope](harmonic-envelope.carmen) | Compare `filtered=0` (dry) with `filtered=1` (420 Hz low-pass filter). Listen for the octave above the opening A in each WAV. |
+| [Reflected Light](spectra.carmen) | Change the cutoff at `5/4` from `5400` to `800` in `glass`. Listen for both players darkening together. |
 | [Bach · BWV 269](bach-bwv-269.carmen) | Follow the inner voices through the first fermata. Compare the soprano and bass in the piano roll. |
 | [Bach · Crab Canon (BWV 1079)](bach-crab-canon.carmen) | Compare the first violin’s opening with the second violin’s ending. The second violin plays the same 18 bars backwards. |
 | [Bach · Invention No. 1 (BWV 772)](bach-invention-1.carmen) | Follow `head` and its lower answers across both staves. The source notes describe the omitted ornaments and the final chord. |

@@ -9,6 +9,7 @@ mod midi;
 mod performance_mpe_osc;
 mod rendered_score_fidelity;
 mod score_fidelity;
+mod spectra;
 mod stochastic_and_vectors;
 mod studies;
 mod tonality_and_set_theory;

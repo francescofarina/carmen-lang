@@ -8,14 +8,22 @@ use crate::soundfont::{
     project_bank, read_bank, SampleControl, SampleControlKind, SampleNote, SampleTrack,
     SoundFontChoice,
 };
+use crate::spectra::{Modulator, Parameter, Patch, Route};
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 8192;
+
+pub(crate) fn charge_preview(remaining: &mut usize, frames: usize) -> Result<()> {
+    *remaining = remaining.checked_sub(frames).ok_or_else(|| {
+        invalid("The preview is too dense. Audition a shorter musical expression")
+    })?;
+    Ok(())
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct AudioRenderOptions<'a> {
@@ -77,6 +85,15 @@ impl Clock {
         let (from, elapsed, rate) = self.0[index];
         elapsed + (time - from) * rate
     }
+
+    pub(crate) fn score_time(&self, seconds: f64) -> f64 {
+        let index = self
+            .0
+            .partition_point(|&(_, elapsed, _)| elapsed <= seconds)
+            .saturating_sub(1);
+        let (from, elapsed, rate) = self.0[index];
+        from + (seconds - elapsed) / rate
+    }
 }
 
 struct Envelope {
@@ -110,11 +127,115 @@ impl Envelope {
     }
 }
 
+struct Curve {
+    parameter: Parameter,
+    points: Vec<(f64, f64)>,
+}
+
+impl Curve {
+    fn at(&self, time: f64) -> f64 {
+        let next = self.points.partition_point(|&(t, _)| t <= time);
+        let (start, from) = self.points[next.saturating_sub(1)];
+        match self.points.get(next) {
+            Some(&(end, to)) if end > start => {
+                from + (to - from) * ((time - start) / (end - start))
+            }
+            _ => from,
+        }
+    }
+}
+
+/// Immutable controls shared by all notes of a part. No frame history: the
+/// clock and note age are sufficient even in the middle of a tempo ramp.
+struct Motion {
+    clock: Arc<Clock>,
+    origin: i64,
+    routes: Vec<Route>,
+    curves: Vec<Curve>,
+    cutoff: f64,
+}
+
+impl Motion {
+    fn new(patch: &Patch, clock: &Arc<Clock>, origin: i64) -> Option<Arc<Self>> {
+        if patch.lanes.is_empty() && patch.routes.is_empty() {
+            return None;
+        }
+        let curves = patch
+            .lanes
+            .iter()
+            .map(|lane| Curve {
+                parameter: lane.parameter,
+                points: lane
+                    .points
+                    .iter()
+                    .map(|(at, v)| (at.to_f64(), *v))
+                    .collect(),
+            })
+            .collect();
+        Some(Arc::new(Self {
+            clock: Arc::clone(clock),
+            origin,
+            routes: patch.routes.clone(),
+            curves,
+            cutoff: if patch.modulates(Parameter::Cutoff) {
+                patch.settings.lowpass_hz
+            } else {
+                0.0
+            },
+        }))
+    }
+
+    fn at(&self, tone: &Tone, frame: i64, envelope: f64, mut morph: f64) -> (f64, f64, f64) {
+        let mut gain = 1.0;
+        let mut cutoff = self.cutoff;
+        if !self.curves.is_empty() {
+            let seconds = (self.origin + frame) as f64 / f64::from(SAMPLE_RATE);
+            let time = self.clock.score_time(seconds) + tone.written_delta;
+            for curve in &self.curves {
+                let value = curve.at(time);
+                match curve.parameter {
+                    Parameter::Gain => gain = value,
+                    Parameter::Morph => morph = value,
+                    Parameter::Cutoff => cutoff = value,
+                }
+            }
+        }
+        let mut octaves = 0.0;
+        for route in &self.routes {
+            let signal = match route.source {
+                Modulator::Lfo => {
+                    (std::f64::consts::TAU * route.rate_hz * (frame - tone.start) as f64
+                        / f64::from(SAMPLE_RATE))
+                    .sin()
+                }
+                Modulator::Velocity => tone.velocity,
+                Modulator::Envelope => envelope,
+            };
+            let amount = signal * route.depth;
+            match route.destination {
+                Parameter::Morph => morph += amount,
+                Parameter::Cutoff => octaves += 4.0 * amount,
+                // Positive unipolar gain cables open the VCA toward unity.
+                Parameter::Gain if route.source != Modulator::Lfo && route.depth > 0.0 => {
+                    gain += amount - route.depth;
+                }
+                Parameter::Gain => gain += amount,
+            }
+        }
+        if octaves != 0.0 {
+            cutoff = (cutoff * octaves.exp2()).clamp(20.0, 22050.0);
+        }
+        (morph.clamp(0.0, 1.0), gain.clamp(0.0, 1.0), cutoff)
+    }
+}
+
 struct Tone {
     start: i64,
     end: i64,
     step: f64,
-    level: f64,
+    velocity: f64,
+    motion: Option<Arc<Motion>>,
+    written_delta: f64,
     expression: Vec<(i64, f64)>,
     left: bool,
     pan: Option<f32>,
@@ -123,10 +244,27 @@ struct Tone {
 }
 
 impl Tone {
-    fn wave_at(&self, age: f64) -> f64 {
-        let fraction = age / (self.end - self.start) as f64;
+    fn sample(&self, frame: i64, frames: i64) -> f32 {
+        let age = (frame - self.start) as f64;
+        let tail = (self.end - frame - 1) as f64;
+        let envelope = self.envelope.gain(age, tail);
+        let progress = age / (self.end - self.start) as f64;
+        let (morph, gain, cutoff) = match &self.motion {
+            Some(motion) => motion.at(self, frame, envelope, progress),
+            None => (progress, 1.0, 0.0),
+        };
+        let envelope = envelope
+            .min((frame + 1) as f64 / 160.0)
+            .min((frames - frame - 1) as f64 / 160.0);
+        // GM2/SF2 velocity curve; preserve expression after the note envelope.
+        let level = self.velocity * self.velocity * 0.25;
+        (level * self.gain_at(frame) * envelope * gain * self.wave_at(age, morph, cutoff)) as f32
+    }
+
+    fn wave_at(&self, age: f64, fraction: f64, cutoff: f64) -> f64 {
         let phase = self.step * age;
-        if let &[(from, target)] = self.partials.as_slice() {
+        if cutoff == 0.0 && self.partials.len() == 1 {
+            let (from, target) = self.partials[0];
             return (from + (target - from) * fraction) * phase.sin();
         }
         // Recur over harmonics, not frames: sin((n+1)x) = 2 cos(x) sin(nx) -
@@ -134,8 +272,18 @@ impl Tone {
         let (mut current, cos) = phase.sin_cos();
         let mut previous = 0.0;
         let mut wave = 0.0;
-        for &(from, target) in &self.partials {
-            wave += (from + (target - from) * fraction) * current;
+        let ratio = if cutoff > 0.0 {
+            self.step * f64::from(SAMPLE_RATE) / (std::f64::consts::TAU * cutoff)
+        } else {
+            0.0
+        };
+        for (index, &(from, target)) in self.partials.iter().enumerate() {
+            let mut level = from + (target - from) * fraction;
+            if cutoff > 0.0 {
+                let x = (index + 1) as f64 * ratio;
+                level /= (1.0 + x * x).sqrt();
+            }
+            wave += level * current;
             (previous, current) = (current, 2.0 * cos * current - previous);
         }
         wave
@@ -435,6 +583,18 @@ impl AudioRender {
         project: Option<&Path>,
         options: &AudioRenderOptions<'_>,
     ) -> Result<Self> {
+        Self::prepare(score, performance, range, audible, project, options, None)
+    }
+
+    pub(crate) fn prepare(
+        score: &Score,
+        performance: &Performance,
+        range: Range<f64>,
+        audible: impl Fn(usize) -> bool,
+        project: Option<&Path>,
+        options: &AudioRenderOptions<'_>,
+        mut voice_budget: Option<usize>,
+    ) -> Result<Self> {
         if !range.start.is_finite()
             || !range.end.is_finite()
             || range.start < 0.0
@@ -444,8 +604,9 @@ impl AudioRender {
             return Err(invalid("The audition range is outside the score"));
         }
         let rate = f64::from(SAMPLE_RATE);
-        let clock = Clock::new(performance);
+        let clock = Arc::new(Clock::new(performance));
         let origin = clock.seconds(range.start);
+        let origin_frame = (origin * rate).round() as i64;
         let frames = ((clock.seconds(range.end) - origin) * rate).ceil();
         if !(1.0..i64::MAX as f64).contains(&frames) {
             return Err(invalid("The audition range has no playable duration"));
@@ -487,22 +648,34 @@ impl AudioRender {
             if !audible(index) {
                 continue;
             }
-            let frame = |time: crate::common::fraction::Fraction| {
-                ((clock.seconds(time.to_f64()) - origin) * rate).round() as i64
-            };
-            let stage_pan = orchestral_pan(part, local_index, timeline_parts) * width;
-            let default_program = part
-                .instrument
-                .as_deref()
-                .or(part.name.as_deref())
-                .and_then(named_program);
+            let patch = Patch::for_part(part);
             let explicit_choice = part.soundfont();
-            let has_custom_synth = part.context_changes.iter().any(|c| {
-                matches!(
-                    c.value,
-                    MetadataValue::Harmonics(_) | MetadataValue::Synth(_)
-                )
-            });
+            let spectra = patch.is_some() && explicit_choice.is_none();
+            let placement = patch.filter(|_| spectra).and_then(|p| p.placement);
+            let (track_index, player, players) = placement
+                .map_or((index, local_index, timeline_parts), |p| {
+                    (p.track, p.player, p.players)
+                });
+            let written_offset = placement.map_or(0.0, |p| p.written_offset.to_f64());
+            if !written_offset.is_finite() {
+                return Err(invalid(
+                    "The selected movement has an invalid written offset",
+                ));
+            }
+            let motion = patch.and_then(|patch| Motion::new(patch, &clock, origin_frame));
+            let dynamic_cutoff = patch.is_some_and(|p| p.modulates(Parameter::Cutoff));
+            let (harmonics, settings) = part_synth(part);
+            let frame = |time: crate::common::fraction::Fraction| {
+                let seconds = clock.seconds(time.to_f64());
+                if spectra {
+                    (seconds * rate).round() as i64 - origin_frame
+                } else {
+                    ((seconds - origin) * rate).round() as i64
+                }
+            };
+            let stage_pan = orchestral_pan(part, player, players) * width;
+            let default_program = part_program(part);
+            let has_custom_synth = harmonics.is_some() || settings.is_some();
             let default_sf_path = if explicit_choice.is_none() && !has_custom_synth {
                 options.default_soundfont
             } else {
@@ -586,7 +759,11 @@ impl AudioRender {
             let mut current_pizz = false;
             let mut pizz_switches: Vec<(i64, bool, u8)> = Vec::new();
             for note in &track.notes {
-                if note.sounding_end.to_f64() <= range.start || note.start.to_f64() >= range.end {
+                // A pedal-held Spectra voice can overlap a seek after its written gate.
+                if note.start.to_f64() >= range.end
+                    || (note.sounding_end.to_f64() <= range.start
+                        && (!spectra || pedal_spans.is_empty()))
+                {
                     continue;
                 }
                 let start = frame(note.start);
@@ -595,20 +772,28 @@ impl AudioRender {
                     continue;
                 }
                 if !use_sampled && !pedal_spans.is_empty() {
-                    if let Some(&(_, pedal_up)) = pedal_spans
-                        .iter()
-                        .find(|&&(down, up)| start >= down && start < up)
+                    let span = pedal_spans.partition_point(|&(_, up)| up <= start);
+                    if let Some(&(_, pedal_up)) =
+                        pedal_spans.get(span).filter(|&&(down, _)| down <= start)
                     {
-                        let next_same = starts_by_pitch
-                            .get(&note.midi)
-                            .and_then(|v| v.iter().copied().find(|&s| s > start))
-                            .unwrap_or(i64::MAX);
-                        let cap = start + (4.5 * rate) as i64;
+                        let starts = &starts_by_pitch[&note.midi];
+                        let next = starts.partition_point(|&at| at <= start);
+                        let next_same = starts.get(next).copied().unwrap_or(i64::MAX);
+                        let cap = start.saturating_add((4.5 * rate) as i64);
                         let extended = pedal_up.min(next_same).min(cap);
                         if extended > end {
                             end = extended;
                         }
                     }
+                    if end <= 0 {
+                        continue;
+                    }
+                }
+                // Charge only audible frames, after pedal, reattack and seek
+                // clipping, before allocating or rendering the voice.
+                if let Some(remaining) = &mut voice_budget {
+                    let length = (end.min(frames as i64) - start.max(0)).max(0);
+                    charge_preview(remaining, length as usize)?;
                 }
                 if use_sampled {
                     sample_notes.push(SampleNote {
@@ -684,7 +869,7 @@ impl AudioRender {
                     .or(default_program);
                 let pitch = f64::from(note.midi) + f64::from(note.pitch.cents()) / 100.0;
                 let hz = 440.0 * 2.0_f64.powf((pitch - 69.0) / 12.0);
-                let left = index % 2 == 0;
+                let left = track_index.is_multiple_of(2);
                 let (envelope, partials) =
                     if note.articulation == crate::performance::PerformanceArticulation::Muted {
                         let frames = |ms: f64| ms * f64::from(SAMPLE_RATE) / 1000.0;
@@ -715,19 +900,22 @@ impl AudioRender {
                         )
                     } else {
                         instrument(
-                            part,
+                            harmonics,
+                            settings,
+                            dynamic_cutoff,
                             if note.pizzicato { Some(45) } else { program },
                             hz,
                             left,
                         )
                     };
-                let vel = f64::from(note.velocity) / 127.0;
                 tones.push(Tone {
                     start,
                     end,
                     step: std::f64::consts::TAU * hz / rate,
-                    // Squared velocity curve (GM2/SF2 standard) so adjacent dynamic marks are perceptibly distinct.
-                    level: vel * vel * 0.25,
+                    velocity: f64::from(note.velocity) / 127.0,
+                    motion: motion.clone(),
+                    written_delta: written_offset + note.written_start.to_f64()
+                        - note.start.to_f64(),
                     expression: note
                         .expression
                         .iter()
@@ -886,15 +1074,7 @@ impl AudioRender {
                 }
             };
             for frame in first.max(tone.start)..last.min(tone.end) {
-                let age = (frame - tone.start) as f64;
-                let tail = (tone.end - frame - 1) as f64;
-                let envelope = tone
-                    .envelope
-                    .gain(age, tail)
-                    .min((frame + 1) as f64 / 160.0)
-                    .min((self.frames as i64 - frame - 1) as f64 / 160.0);
-                let sample =
-                    (tone.level * tone.gain_at(frame) * envelope * tone.wave_at(age)) as f32;
+                let sample = tone.sample(frame, self.frames as i64);
                 let index = (frame - first) as usize;
                 left[index] += sample * l_gain;
                 right[index] += sample * r_gain;
@@ -987,12 +1167,10 @@ impl AudioRender {
     }
 }
 
-fn instrument(
-    part: &Part,
-    program: Option<u8>,
-    hz: f64,
-    left: bool,
-) -> (Envelope, Vec<(f64, f64)>) {
+fn part_synth(part: &Part) -> (Option<&[f64]>, Option<&SynthSettings>) {
+    if let Some(patch) = Patch::for_part(part) {
+        return (Some(&patch.harmonics), Some(&patch.settings));
+    }
     let harmonics = part
         .context_changes
         .iter()
@@ -1009,11 +1187,19 @@ fn instrument(
             MetadataValue::Synth(settings) => Some(settings),
             _ => None,
         });
-    let fallback = [1.0, if left { 0.25 } else { 0.4 }];
-    let is_default_piano =
-        matches!(program, Some(0..=3)) && harmonics.is_none() && settings.is_none();
+    (harmonics, settings)
+}
+
+fn part_program(part: &Part) -> Option<u8> {
+    part.instrument
+        .as_deref()
+        .or(part.name.as_deref())
+        .and_then(named_program)
+}
+
+fn preset(program: Option<u8>, hz: f64, left: bool) -> (f64, f64, f64, f64, &'static [f64]) {
     let piano_decay = (480.0 * (440.0 / hz).powf(0.35)).clamp(260.0, 950.0);
-    let (attack, decay, sustain, release, default) = match program {
+    match program {
         // Program bytes are zero-based. The shape is attack, decay, sustain, release and partial amplitudes.
         Some(0..=3) => (
             2.0,
@@ -1073,8 +1259,83 @@ fn instrument(
         Some(72..=79) => (34.0, 0.0, 1.0, 40.0, &[1.0, 0.12, 0.025, 0.014][..]),
         Some(80..=103) => (14.0, 0.0, 1.0, 37.0, &[1.0, 0.44, 0.33, 0.25, 0.19][..]),
         Some(104..=119) => (3.0, 245.0, 0.22, 35.0, &[1.0, 0.36, 0.21, 0.40][..]),
-        _ => (290.0 / 44.1, 0.0, 1.0, 1500.0 / 44.1, &fallback[..]),
-    };
+        _ => (
+            290.0 / 44.1,
+            0.0,
+            1.0,
+            1500.0 / 44.1,
+            if left { &[1.0, 0.25] } else { &[1.0, 0.4] },
+        ),
+    }
+}
+
+/// A program's implicit spectrum has different normalization. Its envelope
+/// can also depend on the pitch or change between attacks.
+pub(crate) fn needs_legacy_replacement(part: &Part) -> bool {
+    use crate::core::{Attribute, EventContent, MusicalEvent};
+    fn switches_program(event: &MusicalEvent) -> bool {
+        event.attributes.contains(&Attribute::Pizzicato)
+            || matches!(&event.content, EventContent::Sequence(events) if events.iter().any(switches_program))
+    }
+
+    match part_synth(part) {
+        (None, Some(_)) => true,
+        (Some(_), None) => {
+            let program = part
+                .midi_program()
+                .map(|p| p - 1)
+                .or_else(|| part_program(part));
+            matches!(program, Some(0..=3))
+                || part
+                    .context_changes
+                    .iter()
+                    .any(|c| matches!(c.value, MetadataValue::MidiEvent(_, MidiEvent::Program(_))))
+                || part.all_events().into_iter().any(switches_program)
+        }
+        _ => false,
+    }
+}
+
+/// Fill a missing half for audition only. See `needs_legacy_replacement`.
+pub(crate) fn legacy_patch(
+    part: &Part,
+    track: usize,
+) -> std::result::Result<Option<Patch>, String> {
+    let (harmonics, settings) = part_synth(part);
+    if harmonics.is_none() && settings.is_none() {
+        return Ok(None);
+    }
+    let program = part
+        .midi_program()
+        .map(|p| p - 1)
+        .or_else(|| part_program(part));
+    let (attack_ms, decay_ms, sustain, release_ms, default) =
+        preset(program, 440.0, track.is_multiple_of(2));
+    Patch::new(
+        harmonics.unwrap_or(default).to_vec(),
+        settings.cloned().unwrap_or(SynthSettings {
+            attack_ms,
+            decay_ms,
+            sustain,
+            release_ms,
+            target: vec![],
+            lowpass_hz: 0.0,
+        }),
+    )
+    .map(Some)
+}
+
+fn instrument(
+    harmonics: Option<&[f64]>,
+    settings: Option<&SynthSettings>,
+    dynamic_cutoff: bool,
+    program: Option<u8>,
+    hz: f64,
+    left: bool,
+) -> (Envelope, Vec<(f64, f64)>) {
+    let is_default_piano =
+        matches!(program, Some(0..=3)) && harmonics.is_none() && settings.is_none();
+    let (attack, decay, sustain, release, default) = preset(program, hz, left);
     let frames = |ms| ms * f64::from(SAMPLE_RATE) / 1000.0;
     let envelope = settings.map_or(
         Envelope {
@@ -1121,7 +1382,7 @@ fn instrument(
             let frequency = (index + 1) as f64 * hz;
             let gain = if frequency >= f64::from(SAMPLE_RATE) / 2.0 {
                 0.0
-            } else if cutoff > 0.0 {
+            } else if cutoff > 0.0 && !dynamic_cutoff {
                 1.0 / (frequency / cutoff).hypot(1.0)
             } else {
                 1.0
@@ -1134,6 +1395,36 @@ fn instrument(
         })
         .collect();
     (envelope, partials)
+}
+
+pub(crate) fn preview_patch(patch: &Patch, midi: u8, velocity: u8, seconds: f64) -> Vec<f32> {
+    let rate = f64::from(SAMPLE_RATE);
+    let frames = (seconds * rate).round() as i64;
+    let hz = 440.0 * 2.0_f64.powf((f64::from(midi) - 69.0) / 12.0);
+    let (envelope, partials) = instrument(
+        Some(&patch.harmonics),
+        Some(&patch.settings),
+        patch.modulates(Parameter::Cutoff),
+        None,
+        hz,
+        true,
+    );
+    let tone = Tone {
+        start: 0,
+        end: frames,
+        step: std::f64::consts::TAU * hz / rate,
+        velocity: f64::from(velocity) / 127.0,
+        motion: Motion::new(patch, &Arc::new(Clock(vec![(0.0, 0.0, 2.0)])), 0),
+        written_delta: 0.0,
+        expression: vec![],
+        left: true,
+        pan: None,
+        envelope,
+        partials,
+    };
+    (0..frames)
+        .map(|frame| tone.sample(frame, frames))
+        .collect()
 }
 
 fn named_program(instrument: &str) -> Option<u8> {
@@ -1192,12 +1483,15 @@ mod tests {
         let rate = f64::from(SAMPLE_RATE);
         let end = 30 * 60 * i64::from(SAMPLE_RATE);
         for hz in [27.5, 440.0, 1301.25, 4186.01] {
-            let (envelope, partials) = instrument(&part, None, hz, true);
+            let (harmonics, settings) = part_synth(&part);
+            let (envelope, partials) = instrument(harmonics, settings, false, None, hz, true);
             let tone = Tone {
                 start: 0,
                 end,
                 step: std::f64::consts::TAU * hz / rate,
-                level: 1.0,
+                velocity: 1.0,
+                motion: None,
+                written_delta: 0.0,
                 left: true,
                 pan: None,
                 expression: Vec::new(),
@@ -1214,7 +1508,7 @@ mod tests {
                     .sum();
                 let tolerance = if frame < 2048 { 1e-11 } else { 3e-8 };
                 assert!(
-                    (tone.wave_at(age) - direct).abs() < tolerance,
+                    (tone.wave_at(age, age / end as f64, 0.0) - direct).abs() < tolerance,
                     "{hz} Hz at {frame}"
                 );
             }

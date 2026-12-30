@@ -43,6 +43,7 @@ pub mod project;
 pub mod repl;
 mod scala;
 pub mod soundfont;
+pub mod spectra;
 pub mod spectrum;
 
 #[cfg(not(target_arch = "wasm32"))]
