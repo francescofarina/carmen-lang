@@ -1,0 +1,46 @@
+// Lanterns: the bowed partials and detuned saw share a low-pass filter.
+// A quiet sine modulates the saw at audio rate. Open the filter with
+// the Light macro, or change the detuning while the chord is sounding.
+let lantern = (
+    "spectra",
+    [1, 0.35, 0.08, 0.22, 0.04],
+    (35, 240, 0.75, 190, [1, 0.08, 0.6], 4800),
+    [("lfo", "morph", 0.12, 2.5)],
+    [("macro.light", [(0, 0.28), (3/4, 0.68), (3/2, 0.44), (2, 0.8)])],
+    (
+        [
+            ("body", "spectra", 20, 20, [("level", 1)]),
+            ("bell", "sine", 20, 220, [("pitch", 12), ("level", 0.16)]),
+            ("air", "saw", 260, 220, [("detune", 7), ("level", 0.45)]),
+            ("blend", "mix", 500, 20, [("balance", 0.4)]),
+            ("breath", "adsr", 500, 220, [("attack", 160), ("decay", 420), ("sustain", 0.25)]),
+            ("tone", "filter", 740, 20, [("cutoff", 2100), ("resonance", 0.3)]),
+            ("echo", "delay", 980, 20, [("time", 190), ("feedback", 0.42), ("mix", 0.25)]),
+            ("main", "output", 1220, 20, [("level", 0.9)])
+        ],
+        [
+            ("bow", "body.out", "blend.a", 1),
+            ("fm", "bell.out", "air.fm", 0.22),
+            ("reed", "air.out", "blend.b", 1),
+            ("colour", "blend.out", "tone.in", 1),
+            ("opening", "breath.out", "tone.cutoff", 0.12),
+            ("space", "tone.out", "echo.in", 1),
+            ("send", "echo.out", "main.in", 1)
+        ],
+        [("light", "Light", 0.5, [("tone.cutoff", 0.2), ("blend.balance", 0.35)])]
+    )
+);
+
+score "Lanterns" {
+    @tempo 84;
+    timeline {
+        @time_signature 4/4;
+        @tempo (66, 1/1);
+        part "Lanterns" {
+            @synth lantern;
+            1/1 (d3, a3, e4, f4) mp;
+            1/2 (bb2, f3, c4, e4) mf;
+            1/2 (a2, e3, d4, a4) mp;
+        };
+    };
+};

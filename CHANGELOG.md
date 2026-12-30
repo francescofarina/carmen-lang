@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Define a reusable [Spectra instrument](docs/language_manual.md#programmable-synthesis) with `@synth`. [Reflected Light](examples/spectra.carmen) combines per-note modulation with a filter sweep shared by two players in free meter.
+- Connect sound sources, effects and controls in [Spectra Modular](docs/language_manual.md#spectra-modular). Try the [Lanterns](examples/spectra-modular.carmen) and [Prism](examples/spectra-prism.carmen) scores.
+- [Play a part while editing its sound](docs/studio_guide.md#play-a-modular-instrument) in Studio, record slider or MIDI gestures as score automation, and reuse instruments as local presets or portable Carmen files.
 - [Fit a pitched recording](docs/studio_guide.md#shape-a-sound-with-spectra) to editable harmonics and an envelope. The saved score plays in Studio and renders to WAV without the recording.
 - [Explore variations](docs/studio_guide.md#explore-variations) in a passage, compare a Tonnetz move or a score-defined alternative, and keep a choice as an undoable source edit.
 

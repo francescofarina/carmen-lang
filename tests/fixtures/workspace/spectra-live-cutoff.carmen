@@ -1,0 +1,11 @@
+let bowed = ("spectra", [1, 0.3, 0.2, 0.4], (80, 480, 0.65, 60, [0.2, 1, 0.35], 500),
+    [("envelope", "cutoff", 0.55, 0)], []);
+score {
+    @tempo 120;
+    timeline {
+        part "Bowed" {
+            @synth bowed;
+            1/1 (a3, c4, e4) mf;
+        };
+    };
+};

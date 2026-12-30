@@ -1814,10 +1814,10 @@ from its peak at 6000 Hz back down to 400 Hz.
   An extracted movement or player still follows the lane at its original
   positions in the full score.
 
-Both lists target `"morph"` (0 = start, 1 = target; requires a nonempty
-target), `"gain"` (0–1, default 1) or `"cutoff"` (20–22050 Hz). A lane
-replaces the base value, then the note’s routes add their changes. The
-result stays within the destination’s range.
+Matrix routes and lanes can target `"morph"` (0 = start, 1 = target;
+requires a nonempty target), `"gain"` (0–1, default 1) or `"cutoff"`
+(20–22050 Hz). A lane replaces the base value, then the note’s routes add
+their changes. The result stays within the destination’s range.
 
 In [Reflected Light](../examples/spectra.carmen), two players share `glass`
 and its cutoff sweep. Listen for the second entrance a quarter note into
@@ -1827,12 +1827,93 @@ the sweep, or [edit the sound in Studio](studio_guide.md#shape-a-sound-with-spec
 carmen --export wav examples/spectra.carmen Reflected-Light.wav
 ```
 
-Studio Audio and CLI WAV export use the same additive voice for `@harmonics`
+Studio Audio and CLI WAV export use the same synthesis engine for `@harmonics`
 or `@synth`. It bypasses Studio’s default SoundFont, but an explicit
 `@soundfont` wins. A hosted Audio Unit takes over that part in Studio. MIDI
 uses the receiver’s instrument; neither MIDI nor notation carries the patch.
 CLI `--audition` previews Spectra in mono for up to 12 seconds; use
 `--export wav` for the full stereo score.
+
+#### Spectra Modular
+
+Add a sixth field, `(modules, cables, macros)`, to a Spectra patch to
+build a rack for each sounding note. Omit it to play the original sound.
+Here a slow oscillation moves the filter on each note while one **Light**
+lane opens it across the chord.
+
+```carmen export
+let glow = (
+    "spectra", [1, 0.6, 0.4, 0.3], (10, 80, 0.8, 90, [], 0), [],
+    [("macro.light", [(0, 0.5), (1, 1)])],
+    (
+        [("body", "spectra", 20, 20, []),
+         ("wave", "lfo", 20, 200, [("rate", 3)]),
+         ("tone", "filter", 260, 20, [("cutoff", 600)]),
+         ("main", "output", 500, 20, [])],
+        [("send", "body.out", "tone.in", 1),
+         ("pulse", "wave.out", "tone.cutoff", 0.01),
+         ("hear", "tone.out", "main.in", 1)],
+        [("light", "Light", 0.5, [("tone.cutoff", 0.2)])]
+    )
+);
+score { timeline { part "Glow" { @synth glow; 1/1 (d3, a3, e4); }; }; };
+```
+
+- **Modules** use `(id, kind, x, y, [(parameter, value), ...])`. Coordinates
+  (0–8192) set the layout, not the signal order. Omitted parameters take
+  their defaults. Use up to 24 modules, including at most two delays and
+  exactly one `output` reachable from an audio source.
+- **Cables** use `(id, "source.out", "destination.port", amount)`. Send
+  audio to `.in`, mixer `.a` or `.b`, or oscillator `.fm` for audio-rate
+  frequency modulation. Only `lfo` and `adsr` send control signals to
+  parameter inputs such as `tone.cutoff`. Use up to 48 cables, one per
+  input, with no cycles. One `.out` can feed several inputs.
+- **Macros** use `(id, label, value, [("module.parameter", amount), ...])`.
+  Use up to eight macros, each with up to eight distinct targets. Values
+  run from 0 to 1; 0.5 leaves the targets unchanged. Use a nonblank label of up to
+  48 printable characters without quotes, backslashes or `//`.
+
+Quote IDs, kinds, ports, parameter names and labels. Give every module,
+cable and macro a unique ID (1–48 ASCII letters, digits, `_` or `-`;
+`macro` is reserved). Lanes can address a parameter like `"tone.cutoff"`
+in its own units or a macro like `"macro.light"` by ID, not label.
+The lane sets the base, then macros and control cables modify it within
+range. Amounts run from −1 to 1: they scale audio or
+set modulation depth as a fraction of the target’s range. An `adsr` cable
+to `level` scales the level instead; depth 1 follows the full envelope.
+
+| Module kind | Parameters and limits |
+| --- | --- |
+| `spectra`, `noise` | `level` 0–1. `spectra` uses the Panel harmonics, morph and cutoff. |
+| `sine`, `saw`, `square`, `triangle`, `wavetable` | `pitch` −48…48 semitones from the played note, `detune` −100…100 cents, `level` 0–1. All accept `.fm`. `wavetable` adds `position` 0–1. |
+| `granular` | Same pitch, detune, level and position; `size` 10–100 ms, `density` 2–60 grains/s, `spread` 0–100 cents. Grains use the built-in wavetables, not a recording. |
+| `pluck` | Same pitch, detune and level; `decay` 0.1–8 seconds, `damping` 0–1. String frequency is limited to 12–8000 Hz. |
+| `lfo`, `adsr` | Sine `rate` 0.1–30 Hz; envelope `attack`, `decay`, `release` 0–4000 ms, `sustain` 0–1. |
+| `mix`, `gain` | Mixer `balance` 0–1 (A to B); gain `level` 0–2×. |
+| `filter` | Low-pass `cutoff` 20–20000 Hz, `resonance` 0–1. |
+| `drive`, `delay` | Distortion `drive` 1–20×; delay `time` 1–500 ms, `feedback` 0–0.9. |
+| `chorus`, `reverb` | Chorus `rate` 0.05–5 Hz, `depth` 0–10 ms; reverb `room` and `damping` 0–1. |
+| `convolution` | `color` 0–1 blends two built-in impulse responses, wood to metal. |
+| `output` | `level` 0–1, `pan` −1…1 (left to right; 0 preserves the player’s stereo position). |
+
+Distortion, delay, chorus, reverb and convolution also take `mix` from
+0 (dry) to 1 (wet). Effects end with the sounding note. The Panel envelope
+and gain apply once to the rack’s output. Each modular track supports up
+to 32 simultaneous voices. If rendering or seeking exceeds the work
+limit, simplify the effects or shorten held notes.
+
+In [Lanterns](../examples/spectra-modular.carmen), follow the sine into
+the saw’s FM input and the envelope into the filter. In
+[Prism](../examples/spectra-prism.carmen), listen for the plucked string
+giving way to grains an octave higher as the sound moves across the stereo
+field. [Play and edit the rack in Studio](studio_guide.md#play-a-modular-instrument)
+or render the saved patches and lanes directly. With the same notes,
+settings and module IDs, even noise and grains repeat on each render.
+
+```sh
+carmen --export wav examples/spectra-modular.carmen Lanterns.wav
+carmen --export wav examples/spectra-prism.carmen Prism.wav
+```
 
 ### Print layouts for scores and parts
 

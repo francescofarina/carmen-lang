@@ -197,7 +197,7 @@ fn render_window(
             |i| spectra[i],
             None,
             &AudioRenderOptions::default(),
-            Some(remaining),
+            crate::audio::Mode::Preview(remaining),
         )
         .map_err(|error| error.source.to_string())?;
         let (mut left, mut right) = ([0.0; 1024], [0.0; 1024]);
