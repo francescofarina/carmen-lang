@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1](https://github.com/francescofarina/carmen-lang/compare/v0.19.0...v0.19.1) - 2026-12-30
+
+### Added
+
+- *(spectra)* add note-off effect tails, named spectra() syntax, and modular DST ([#108](https://github.com/francescofarina/carmen-lang/pull/108))
+
 ## [0.19.0](https://github.com/francescofarina/carmen-lang/compare/v0.18.3...v0.19.0) - 2026-12-30
 
 ### Added
