@@ -3,10 +3,14 @@
 //! publish only numbers, never pointers to a replacement graph.
 
 mod dsp;
+mod keyboard;
 mod palette;
 
+pub use keyboard::KeyboardRender;
+
 use super::{
-    AudioRender, AudioRenderOptions, Clock, Envelope, Patch, Performance, Score, Tone, SAMPLE_RATE,
+    AudioRender, AudioRenderOptions, Clock, Envelope, Patch, Performance, Score, Span, Tone,
+    SAMPLE_RATE,
 };
 use crate::spectra::graph::{Graph, MAX_MODULES};
 use dsp::{Delay, Filter, Wave};
@@ -23,6 +27,47 @@ const MAX_HISTORY: i64 = 8_000_000;
 const RAMP: u16 = 221;
 const UNSET: u32 = f32::NAN.to_bits();
 const MASTER: usize = 3;
+
+/// Group exact score times or nonzero MIDI timestamps. An unstamped
+/// attack always starts a new group, independent of callback boundaries.
+pub(super) struct Alternator<T> {
+    last: Option<T>,
+    positive: bool,
+}
+
+impl<T: Eq> Alternator<T> {
+    pub(super) fn new() -> Self {
+        Self {
+            last: None,
+            positive: true,
+        }
+    }
+
+    pub(super) fn attack(&mut self, at: Option<T>) -> bool {
+        if at.is_none() || self.last != at {
+            self.positive = !self.positive;
+            self.last = at;
+        }
+        self.positive
+    }
+}
+
+pub(super) fn tail_frames(patch: &Patch) -> i64 {
+    let Some(graph) = &patch.graph else {
+        return 0;
+    };
+    // Spare modules outside the signal path must never extend a dry voice.
+    graph
+        .order
+        .iter()
+        .map(|&i| match graph.modules[i].spec.kind {
+            "delay" | "reverb" => (1.5 * RATE) as i64,
+            "chorus" | "convolution" => 2205,
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0)
+}
 
 struct Control {
     id: String,
@@ -114,6 +159,7 @@ enum Op {
     Pluck(usize, u32),
     Noise(u32),
     Lfo,
+    Alternate,
     Adsr,
     Mix,
     Gain,
@@ -221,7 +267,7 @@ impl Plan {
         let mut lanes = vec![];
         let mut nodes = vec![];
         let mut storage = Storage::default();
-        let mut tail_frames = 0;
+        let tail_frames = tail_frames(patch);
         if let Some(graph) = &patch.graph {
             for (i, k) in graph.knobs.iter().enumerate() {
                 controls.push(control(&k.id, k.param.min, k.param.max));
@@ -244,11 +290,6 @@ impl Plan {
                 let m = &graph.modules[index];
                 let is_tail_fx =
                     matches!(m.spec.kind, "delay" | "reverb" | "chorus" | "convolution");
-                if matches!(m.spec.kind, "delay" | "reverb") {
-                    tail_frames = tail_frames.max((1.5 * RATE) as i64);
-                } else if matches!(m.spec.kind, "chorus" | "convolution") {
-                    tail_frames = tail_frames.max(2205);
-                }
                 let from_tail = graph.connections.iter().any(|c| {
                     c.to == index && m.spec.audio.contains(&c.port.as_str()) && post_tail[c.from]
                 });
@@ -277,19 +318,36 @@ impl Plan {
         }
     }
 
+    fn poll(&self, ramps: &mut [Ramp], snap: bool) -> u16 {
+        let mut moving = 0;
+        for (ramp, control) in ramps.iter_mut().zip(self.controls.0.iter()) {
+            let target = control.target.load(Ordering::Relaxed);
+            if target != ramp.target {
+                ramp.target = target;
+                ramp.left = RAMP;
+            }
+            if snap {
+                ramp.left = 1;
+                ramp.advance();
+            }
+            moving = moving.max(ramp.left);
+        }
+        moving
+    }
+
     fn tick(
         &self,
         state: &mut Voice,
         tone: &Tone,
         frame: i64,
-        frames: i64,
+        span: Span,
         ramps: &[Ramp],
         params: &mut [f64],
     ) -> f32 {
         debug_assert_eq!(params.len(), self.default_values.len());
         debug_assert_eq!(ramps.len(), self.controls.0.len());
         let mut wet = 0.0;
-        let shape = tone.shape(frame, frames, |base| {
+        let shape = tone.shape(frame, span, |base| {
             base.gain = ramps[0].apply(base.gain);
             base.morph = ramps[1].apply(base.morph);
             let cutoff = if base.cutoff > 0.0 {
@@ -398,19 +456,23 @@ impl Plan {
                     dsp::oscillator(Wave::Noise, phase, 0.0, shape.age as u64, seed(id)) * p(0)
                 }
                 Op::Lfo => dsp::oscillator(Wave::Sine, phase, p(0), 0, 0),
-                Op::Adsr => {
-                    if frame >= tone.end {
-                        0.0
+                Op::Alternate => {
+                    if tone.alternate {
+                        p(0)
                     } else {
-                        Envelope {
-                            attack: p(0) * RATE / 1000.0,
-                            decay: p(1) * RATE / 1000.0,
-                            sustain: p(2),
-                            release: p(3) * RATE / 1000.0,
-                        }
-                        .gain(shape.age, (tone.end - frame - 1) as f64)
+                        -p(0)
                     }
                 }
+                Op::Adsr => span.envelope(
+                    Envelope {
+                        attack: p(0) * RATE / 1000.0,
+                        decay: p(1) * RATE / 1000.0,
+                        sustain: p(2),
+                        release: p(3) * RATE / 1000.0,
+                    },
+                    tone,
+                    frame,
+                ),
                 Op::Mix => input(0) * (1.0 - p(0)) + input(1) * p(0),
                 Op::Gain => input(0) * p(0),
                 Op::Filter => state.filters[i].tick(input(0), p(0), p(1)),
@@ -476,6 +538,7 @@ impl Node {
             }
             "pluck" => Op::Pluck(storage.line(3677), seed()),
             "lfo" => Op::Lfo,
+            "alternate" => Op::Alternate,
             "adsr" => Op::Adsr,
             "mix" => Op::Mix,
             "gain" => Op::Gain,
@@ -564,6 +627,11 @@ impl Voice {
 
     fn begin(&mut self, index: usize) {
         self.note = Some(index);
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.pan = 0.0;
         self.phases.fill(0.0);
         self.filters.fill(Filter::default());
         self.clouds.fill(Cloud::default());
@@ -741,23 +809,6 @@ impl LiveRender {
         self.plan.controls.clone()
     }
 
-    fn poll(&mut self, snap: bool) -> u16 {
-        let mut moving = 0;
-        for (ramp, control) in self.ramps.iter_mut().zip(self.plan.controls.0.iter()) {
-            let target = control.target.load(Ordering::Relaxed);
-            if target != ramp.target {
-                ramp.target = target;
-                ramp.left = RAMP;
-            }
-            if snap {
-                ramp.left = 1;
-                ramp.advance();
-            }
-            moving = moving.max(ramp.left);
-        }
-        moving
-    }
-
     /// Seek off thread, reconstructing only voices overlapping the new cursor.
     pub fn seek(&mut self, start: usize) -> Result<(), String> {
         if start > self.frames {
@@ -785,7 +836,7 @@ impl LiveRender {
     }
 
     fn chase(&mut self, start: usize) {
-        self.poll(true);
+        self.plan.poll(&mut self.ramps, true);
         self.position = start;
         let at = start as i64;
         self.next = self.notes.partition_point(|n| n.start < at);
@@ -807,7 +858,7 @@ impl LiveRender {
                     state,
                     note,
                     frame,
-                    self.frames as i64,
+                    Span::Score(self.frames as i64),
                     &self.ramps,
                     &mut self.params,
                 );
@@ -854,7 +905,7 @@ impl LiveRender {
             // Offline random access only; fill() rejects discontinuities.
             self.chase(start);
         }
-        let mut moving = self.poll(false);
+        let mut moving = self.plan.poll(&mut self.ramps, false);
         for (left, right) in left.iter_mut().zip(right) {
             if moving > 0 {
                 for ramp in &mut self.ramps {
@@ -878,7 +929,7 @@ impl LiveRender {
                     voice,
                     note,
                     frame,
-                    self.frames as i64,
+                    Span::Score(self.frames as i64),
                     &self.ramps,
                     &mut self.params,
                 );

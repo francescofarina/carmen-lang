@@ -1,4 +1,4 @@
-use carmen_lang::audio::{AudioRender, LiveRender, SAMPLE_RATE};
+use carmen_lang::audio::{AudioRender, KeyboardRender, LiveRender, SAMPLE_RATE};
 use carmen_lang::core::Score;
 use carmen_lang::exporter::{
     lilypond::LilyPondExporter, midi::MidiExporter, musicxml::MusicXmlExporter, Exporter,
@@ -11,6 +11,7 @@ use serde_json::{json, Value as Json};
 
 const EXAMPLE: &str = include_str!("../../examples/spectra-modular.carmen");
 const PRISM: &str = include_str!("../../examples/spectra-prism.carmen");
+const ALTERNATE: &str = include_str!("../../examples/spectra-alternate.carmen");
 const CHORD: &str = "score { timeline { part { 1/1 (a3, e4, a4); }; }; };";
 
 fn score(source: &str) -> Score {
@@ -603,6 +604,7 @@ fn check_preroll(example: &str) {
 fn cli_examples_are_the_same_dry_stereo_stream_as_live() {
     compare_wav("examples/spectra-modular.carmen", EXAMPLE);
     compare_wav("examples/spectra-prism.carmen", PRISM);
+    compare_wav("examples/spectra-alternate.carmen", ALTERNATE);
 }
 
 fn compare_wav(path: &str, example: &str) {
@@ -797,6 +799,13 @@ fn delay_and_reverb_tails_ring_past_note_off_and_match_seek_and_cli() {
                 tail_peak == 0.0,
                 "dry tail should be silent, got {tail_peak}"
             );
+            let mut spare = patch.clone();
+            spare["graph"]["modules"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"unused","kind":"delay","x":0,"y":0,"params":{}}));
+            let mut unconnected = live(&sc, &perf, &spare);
+            assert_eq!(pull(&mut unconnected, 0, frames), full);
         } else {
             assert!(
                 tail_peak > 0.001,
@@ -819,6 +828,14 @@ fn delay_and_reverb_tails_ring_past_note_off_and_match_seek_and_cli() {
                 full[tail_at..tail_at + 1024],
                 "{fx} offline mismatch in tail"
             );
+            let mut keyboard = KeyboardRender::new(&patch.to_string()).unwrap();
+            keyboard.midi(0x90, 60, 96, 0);
+            play(&mut keyboard, note_end);
+            keyboard.midi(0x80, 60, 0, 0);
+            play(&mut keyboard, tail_at - note_end);
+            assert_eq!(play(&mut keyboard, 4096), (true, true), "{fx} tail");
+            keyboard.midi(0xb0, 120, 0, 0);
+            assert_eq!(play(&mut keyboard, 512), (false, false), "{fx} panic");
         }
     }
 }
@@ -865,6 +882,190 @@ score { timeline { part { @synth patch; 1/2 a4; }; }; };"#;
     ] {
         let src = format!("score {{ timeline {{ part {{ @synth {bad}; 1/4 c4; }}; }}; }};");
         assert!(run_with_source_trace(&src).is_err(), "{bad}");
+    }
+}
+
+// Hard pan makes a wrong assignment (including a switched held note)
+// observable as sound on the wrong channel, independent of waveform phase.
+const SIDES: &str = r#"let patch = spectra(
+    harmonics = [1, 0.3], attack = 0, decay = 0, sustain = 1, release = 10,
+    modules = [("body", "spectra"), ("side", "alternate"), ("main", "output")],
+    connections = [("sound", "body.out", "main.in", 1), ("turn", "side.out", "main.pan", 0.5)]
+);
+score { @tempo 120; timeline { @time_signature "free";
+    part "Keys" { @synth patch;
+        staff 0 { 1/8 c3 tie; 3/8 c3; 1/8 ~; 1/8 a3; };
+        staff 1 { 1/4 ~; 1/8 (e4, g4); 1/8 d4; 1/4 ~; };
+    };
+    part "Other" { @synth patch; 1/4 ~; 1/2 f4; };
+}; };"#;
+
+fn sounds(samples: &[f32]) -> bool {
+    samples.iter().any(|s| s.abs() > 0.00001)
+}
+
+#[test]
+fn alternate_counts_distinct_attacks_per_part_before_free_meter_range_clipping() {
+    let sc = score(SIDES);
+    let perf = Performance::from_score(&sc).unwrap();
+    let patch = inspection(SIDES)["patch"].to_string();
+    let full = AudioRender::new(&sc, &perf, 0.0..0.75, |i| i == 0).unwrap();
+    let n = full.frame_count();
+    let eighth = SAMPLE_RATE as usize / 4;
+    let (mut l, mut r) = (vec![0.0; n], vec![0.0; n]);
+    full.fill(0, &mut l, &mut r);
+    assert!(sounds(&l[..2 * eighth]) && !sounds(&r[..2 * eighth]));
+    assert!(sounds(&r[2 * eighth..3 * eighth]));
+    assert!(sounds(&l[3 * eighth..4 * eighth]) && !sounds(&r[3 * eighth..4 * eighth]));
+    assert!(!sounds(&l[5 * eighth..]) && sounds(&r[5 * eighth..]));
+    // No note of the second (chord) attack leaks left; the tied bass alone
+    // must remain there, sample for sample, through the chord.
+    let mut bass = Performance::from_score(&sc).unwrap();
+    bass.tracks[0].notes.truncate(1);
+    let mut only = LiveRender::new(&sc, &bass, 0.0..0.75, 0, &patch, 0.0).unwrap();
+    assert_eq!(pull(&mut only, 0, 3 * eighth), l[..3 * eighth]);
+    let other = AudioRender::new(&sc, &perf, 0.0..0.75, |i| i == 1).unwrap();
+    let (mut a, mut b) = ([0.0; 512], [0.0; 512]);
+    other.fill(2 * eighth + 1000, &mut a, &mut b);
+    assert!(sounds(&a) && !sounds(&b));
+    for (start, offset) in [(0.0, 0), (0.25, 2 * eighth), (0.5, 4 * eighth)] {
+        let mut clip = LiveRender::new(&sc, &perf, start..0.75, 0, &patch, 0.0).unwrap();
+        for at in [0, eighth + 200, 0] {
+            if at != 0 {
+                clip.seek(at).unwrap();
+            }
+            assert_eq!(clip.fill(at, &mut a, &mut b), a.len());
+            let i = offset + at;
+            // Each newly prepared range has its own 160-sample edge fade.
+            assert_eq!(a[160..], l[i + 160..i + a.len()]);
+            assert_eq!(b[160..], r[i + 160..i + b.len()]);
+        }
+    }
+}
+
+#[test]
+fn alternate_contrast_and_effect_tails_survive_seeks_and_loop_restarts() {
+    let source = SIDES
+        .replace(
+            "(\"body\", \"spectra\")",
+            "(\"body\", \"spectra\"), (\"echo\", \"delay\", [(\"mix\", 0.75), (\"time\", 180)])",
+        )
+        .replace(
+            "\"body.out\", \"main.in\"",
+            "\"body.out\", \"echo.in\", 1), (\"delayOut\", \"echo.out\", \"main.in\"",
+        )
+        .replace(
+            "modules =",
+            "lanes = [(\"side.depth\", [(0, 1), (1/2, 1), (5/8, 0)])], modules =",
+        );
+    let sc = score(&source);
+    let perf = Performance::from_score(&sc).unwrap();
+    let patch = inspection(&source)["patch"].to_string();
+    let offline = AudioRender::new(&sc, &perf, 0.0..0.75, |i| i == 0).unwrap();
+    let offset = SAMPLE_RATE as usize;
+    let (mut a, mut b) = ([0.0; 1024], [0.0; 1024]);
+    offline.fill(offset, &mut a, &mut b);
+    assert!(sounds(&a) && sounds(&b));
+    let mut clip = LiveRender::new(&sc, &perf, 0.5..0.75, 0, &patch, 0.0).unwrap();
+    let (mut l, mut r) = ([0.0; 1024], [0.0; 1024]);
+    for _ in 0..2 {
+        clip.fill(0, &mut l, &mut r);
+        assert_eq!(l[160..], a[160..]);
+        assert_eq!(r[160..], b[160..]);
+    }
+    // Zero depth centers all voices, including any existing tails.
+    clip.seek(12000).unwrap();
+    clip.fill(12000, &mut l, &mut r);
+    assert!(sounds(&l) && sounds(&r));
+    assert!(l.iter().zip(r).all(|(x, y)| (*x * 0.64 - y).abs() < 1e-6));
+}
+
+fn keys() -> KeyboardRender {
+    KeyboardRender::new(&inspection(SIDES)["patch"].to_string()).unwrap()
+}
+
+fn play(keys: &mut KeyboardRender, frames: usize) -> (bool, bool) {
+    let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+    assert_eq!(keys.fill(&mut l, &mut r), frames);
+    (sounds(&l), sounds(&r))
+}
+
+#[test]
+fn keyboard_preserves_chords_fifo_key_pairs_pedal_and_channel_boundaries() {
+    let mut k = keys();
+    assert!(k.midi(0x90, 60, 96, 42));
+    assert_eq!(play(&mut k, 500), (true, false));
+    assert!(k.midi(0x91, 64, 96, 42)); // same chord across callback and channel
+    assert_eq!(play(&mut k, 500), (true, false));
+    assert!(k.midi(0x90, 60, 96, 43)); // reattack, still holding the first 60
+    assert_eq!(play(&mut k, 500), (true, true));
+    k.midi(0xb1, 64, 127, 0);
+    k.midi(0x81, 64, 0, 0);
+    k.midi(0x90, 60, 0, 0); // MIDI note-on with zero velocity releases the oldest
+    play(&mut k, 500);
+    assert_eq!(play(&mut k, 500), (true, true));
+    k.midi(0xb1, 121, 0, 0); // release only the pedal-held channel
+    assert_eq!(play(&mut k, 441), (true, true));
+    assert_eq!(play(&mut k, 500), (false, true));
+    k.midi(0xb0, 123, 0, 0);
+    assert_eq!(play(&mut k, 441), (false, true));
+    assert_eq!(play(&mut k, 500), (false, false));
+    k.midi(0x90, 60, 96, 0);
+    k.midi(0x91, 60, 96, 0); // unknown stamps are separate attacks
+    assert_eq!(play(&mut k, 500), (true, true));
+    k.midi(0xb1, 120, 0, 0);
+    assert_eq!(play(&mut k, 500), (true, false));
+    k.reset();
+    assert_eq!(play(&mut k, 500), (false, false));
+    k.midi(0x90, 60, 96, 0);
+    assert_eq!(play(&mut k, 500), (true, false));
+    k.controls().set("side.depth", 0.0).unwrap();
+    assert_eq!(play(&mut k, 500), (true, true));
+}
+
+#[test]
+fn keyboard_voice_stealing_does_not_release_the_newer_key_or_change_velocity() {
+    let mut k = keys();
+    for _ in 0..33 {
+        k.midi(0x90, 60, 64, 0);
+    }
+    for _ in 0..32 {
+        k.midi(0x80, 60, 0, 0);
+    }
+    play(&mut k, 500);
+    let mut single = keys();
+    single.midi(0x90, 60, 32, 0);
+    play(&mut single, 500);
+    let (mut low, mut high, mut r) = ([0.0; 512], [0.0; 512], [0.0; 512]);
+    single.fill(&mut low, &mut r);
+    k.fill(&mut high, &mut r);
+    assert!(sounds(&high) && !sounds(&r));
+    assert!(low.iter().zip(high).all(|(a, b)| a * 4.0 == b));
+    k.midi(0x80, 60, 0, 0);
+    play(&mut k, 441);
+    assert_eq!(play(&mut k, 512), (false, false));
+}
+
+#[test]
+fn keyboard_uses_the_test_note_dsp_but_keeps_playing_until_release() {
+    for source in [ALTERNATE, CHORD] {
+        let mut patch = inspection(source)["patch"].take();
+        patch["lanes"] = json!([]);
+        let expected = preview(&patch.to_string(), 68, 101, 1.0).unwrap();
+        // The keyboard is independent of even a completely silent score lane.
+        patch["lanes"] = json!([{"parameter":"gain","points":[{"time":"0/1","value":0}]}]);
+        let mut k = KeyboardRender::new(&patch.to_string()).unwrap();
+        k.midi(0x90, 68, 101, 42);
+        let (mut l, mut r) = ([0.0; 4096], [0.0; 4096]);
+        k.fill(&mut l, &mut r);
+        assert_eq!(l[160..], expected[160..l.len()]);
+        assert_eq!(l, r);
+        play(&mut k, SAMPLE_RATE as usize);
+        assert_eq!(play(&mut k, 512), (true, true));
+        k.midi(0x80, 68, 0, 0);
+        assert_eq!(play(&mut k, 512), (true, true));
+        play(&mut k, SAMPLE_RATE as usize);
+        assert_eq!(play(&mut k, 512), (false, false));
     }
 }
 
@@ -927,6 +1128,10 @@ fn modular_deterministic_simulation_preserves_parity_bounds_and_tails() {
         }
         mods.push("(\"main\", \"output\", [(\"level\", 0.85)])".to_string());
         conns.push(format!("(\"c_out\", \"{chain_end}.out\", \"main.in\", 1)"));
+        if seed % 2 == 0 {
+            mods.push("(\"turn\", \"alternate\")".to_string());
+            conns.push("(\"sides\", \"turn.out\", \"main.pan\", 0.3)".to_string());
+        }
 
         let macro_clause = if use_macro {
             ", macros = [(\"amt\", \"Amount\", 0.5, [(\"main.level\", 0.25)])]"

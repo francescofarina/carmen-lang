@@ -214,6 +214,34 @@ it. Editing the base value alone leaves the lane in charge on replay.
 MIDI Reset All Controllers (CC 121) releases overrides for controls
 mapped to that channel.
 
+#### Play the preview from a MIDI keyboard
+
+1. In Spectra, choose your keyboard under **MIDI Input**. Use the refresh
+   button if you just plugged it in. To play from a DAW, select **Carmen
+   Studio In** and send notes there. This picker also sets the workspace’s
+   **MIDI Control Input** for controllers and clock.
+2. Click **Play Keyboard** and wait for **Live · all channels**. Play softly,
+   then hold a chord and move a macro, module control or Panel cutoff.
+   This stereo preview uses the current controls, not the score’s automation,
+   playhead or instrument routing. It stops score, test-note and segment
+   playback. It never enters notes in the score or records a take.
+3. Use **Panic** to silence all channels and clear sustain while staying
+   live. **Stop Keyboard**, changing or disconnecting the input, closing
+   Spectra or starting another audition stops the keyboard.
+
+Velocity and sustain (CC 64) work across up to 32 voices, fewer for
+resource-intensive patches. Note-offs release repeated keys oldest first
+on their channel. All Sound Off (CC 120), Reset All Controllers (121)
+and All Notes Off (123) also act per channel. Rewiring a patch clears
+held notes when the new sound is ready. An invalid edit leaves the
+previous sound playing.
+
+Try **File → Open Example → Technique Exercises → Spectra Modular · Two Hands**.
+**Alternate** switches the mixer between two sounds on successive attacks.
+Notes starting together in the score share a turn; on MIDI, only notes
+with the same nonzero timestamp share one. Held notes keep their turn.
+Lower **Contrast** toward zero to blend the sounds instead.
+
 #### Record a control gesture
 
 1. To use a MIDI knob, choose a parameter under **MIDI Learn**, then send
@@ -237,6 +265,36 @@ Recorded values hold between moves, with transitions of one grid tick
 They count toward the 1,024-point limit per lane. If the take won’t fit,
 discard it and record a shorter pass.
 
+#### Print a timbre gesture
+
+1. Open **File → Open Example → Technique Exercises → Timbre Notation ·
+   Lanterns**. Run the draft and select **Notation → Instant (Built-in)**.
+   Above the held chord, **Light** changes the filter and mixer together
+   while **Echo** changes the delay independently. The parenthesis at bar
+   2 tells you which way each control is moving, without adding an attack.
+2. Click either contour to open its automation lane below the score.
+   Edit a point and apply it. The page follows the new score; **Undo**
+   in the editor reverses that edit. Click **Open Spectra**, or open
+   **Layout → Sound**, then choose the **Notation** tab in Spectra.
+3. Switch from **Performance** to **Technical** to see values and control
+   mappings, or **Off** to hide both rows. Use the arrows to put Echo
+   first. Try changing its printed name or role, or uncheck it to hide
+   just that row. Choose **Apply to Part** or confirm **Apply to All
+   Uses…** for a shared instrument. None of these settings changes the
+   sound or assigns a MIDI controller.
+4. In Instant, choose **File → Print… → PDF → Save as PDF**. You can
+   also select one player and export that player’s PDF. Neither needs
+   LilyPond. For an engraved edition, the same settings travel with
+   **Export → LilyPond…**.
+
+On your own score, [record a gesture](#record-a-control-gesture) and
+**Keep Take**. By default the enabled view follows all current and future
+lanes. Choose individual lanes for a fixed selection. Add a registration
+or expressive words in [the patch’s `notation` field](language_manual.md#timbre-notation).
+Words attach to exact written positions. A missing point hides its word
+until that position returns. Use Source for formulas. Hiding a row or
+choosing **Off** keeps all the annotations for later.
+
 #### Reuse a sound
 
 - On this Mac, choose **Modular → Patches → Save Local Preset…**.
@@ -246,7 +304,7 @@ discard it and record a shorter pass.
   and **Load Instrument…**. Load a UTF-8 `.carmen` file up to 1 MiB with
   one literal `let` definition and no lanes, not a playable score.
 
-Both methods save the Panel, Matrix, rack and macros without score lanes.
+Both methods save the Panel, Matrix, rack and macros without score lanes or their notation.
 Loading replaces unsaved sound edits in the preview and keeps the
 destination’s automation. Studio refuses a sound if the lanes no longer
 fit, for example if `macro.light` is missing. The built-in racks under

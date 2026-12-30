@@ -1,0 +1,63 @@
+// Light moves two controls together. Echo moves independently.
+// Change "performance" to "technical" for values, or "off" for notes alone.
+let lantern = spectra(
+    harmonics = [1, 0.35, 0.08, 0.22, 0.04],
+    attack = 35,
+    decay = 240,
+    sustain = 0.75,
+    release = 190,
+    target = [1, 0.08, 0.6],
+    cutoff = 4800,
+    routes = [("lfo", "morph", 0.12, 2.5)],
+    lanes = [
+        ("macro.light", [(0, 0.28), (3/4, 0.68), (3/2, 0.44), (2, 0.8)]),
+        ("echo.mix", [(0, 0.64), (1/2, 0.06), (5/4, 0.84), (7/4, 0)])
+    ],
+    notation = ("performance", ("S1", "lantern", "Bowed partials, detuned saw and echo"), [
+        ("macro.light", "Light", "auto", [(0, "veiled"), (3/4, "aglow"), (3/2, "shaded"), (2, "radiant")]),
+        ("echo.mix", "Echo", "auto", [(0, "distant"), (1/2, "near"), (5/4, "far away"), (7/4, "dry")])
+    ]),
+    modules = [
+        ("body", "spectra"),
+        ("bell", "sine", [("pitch", 12), ("level", 0.16)]),
+        ("air", "saw", [("detune", 7), ("level", 0.45)]),
+        ("blend", "mix", [("balance", 0.4)]),
+        ("breath", "adsr", [("attack", 160), ("decay", 420), ("sustain", 0.25)]),
+        ("tone", "filter", [("cutoff", 2100), ("resonance", 0.3)]),
+        ("echo", "delay", [("time", 190), ("feedback", 0.42), ("mix", 0.25)]),
+        ("main", "output", [("level", 0.9)])
+    ],
+    connections = [
+        ("bow", "body.out", "blend.a", 1),
+        ("fm", "bell.out", "air.fm", 0.22),
+        ("reed", "air.out", "blend.b", 1),
+        ("colour", "blend.out", "tone.in", 1),
+        ("opening", "breath.out", "tone.cutoff", 0.12),
+        ("space", "tone.out", "echo.in", 1),
+        ("send", "echo.out", "main.in", 1)
+    ],
+    macros = [("light", "Light", 0.5, [("tone.cutoff", 0.2), ("blend.balance", 0.35)])]
+);
+
+score "Lanterns" {
+    @tempo 84;
+    timeline {
+        @time_signature 4/4;
+        @tempo (66, 1/1);
+        part "Lanterns" {
+            @synth lantern;
+            staff 1 {
+                @clef "treble";
+                1/1 (e4, f4) mp;
+                1/2 (c4, e4) mf;
+                1/2 (d4, a4) mp;
+            };
+            staff 2 {
+                @clef "bass";
+                1/1 (d3, a3) mp;
+                1/2 (bb2, f3) mf;
+                1/2 (a2, e3) mp;
+            };
+        };
+    };
+};

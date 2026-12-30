@@ -16,6 +16,7 @@ use crate::cue_sheet::{compare_cue_timing, cue_points, cue_sheet_csv, cue_timing
 use crate::exporter::{midi::MidiExporter, write_export_file};
 use crate::performance::Performance;
 use crate::project::ProjectSource;
+use crate::spectra::notation::Mode as TimbreMode;
 use crate::spectrum::PitchGrid;
 use crate::{
     errors::{reporter, AddSpan, CarmenError, ErrorSource, Position, Span},
@@ -553,6 +554,7 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
         out,
         "  --export <format> [--movement <number>] --part <number> <file> [output]  Export one player part"
     )?;
+    writeln!(out, "  --export ly|xml --timbre off|performance|technical <file> [output]  Override Spectra notation")?;
     writeln!(out)?;
     writeln!(out, "Export formats:")?;
     writeln!(out, "  text                        Plain text format")?;
@@ -779,13 +781,25 @@ fn export_args(
     controls: &BTreeMap<String, i32>,
 ) -> Result<(), ErrorSource> {
     const USAGE: &str =
-        "Usage: --export <format> [--movement <number>] [--part <number>] <file> [output]";
+        "Usage: --export <format> [--movement <number>] [--part <number>] [--timbre <mode>] <file> [output]";
     let mut movement = None;
     let mut part = None;
+    let mut timbre = None;
     while let [flag, tail @ ..] = args {
         let (setting, label) = match flag.as_str() {
             "--movement" => (&mut movement, "Movement"),
             "--part" => (&mut part, "Part"),
+            "--timbre" => {
+                let [mode, remaining @ ..] = tail else {
+                    return Err(ErrorSource::Cli(USAGE.into()));
+                };
+                if timbre.is_some() {
+                    return Err(ErrorSource::Cli("Use --timbre once per export".into()));
+                }
+                timbre = Some(TimbreMode::parse(mode).map_err(ErrorSource::Cli)?);
+                args = remaining;
+                continue;
+            }
             _ => break,
         };
         if setting.is_some() {
@@ -817,6 +831,7 @@ fn export_args(
         output.first().map(String::as_str),
         movement,
         part,
+        timbre,
         controls,
     )
 }
@@ -827,6 +842,7 @@ fn export_file(
     output_file: Option<&str>,
     movement: Option<usize>,
     part: Option<usize>,
+    timbre: Option<TimbreMode>,
     controls: &BTreeMap<String, i32>,
 ) -> Result<(), ErrorSource> {
     // Parse and validate the export format
@@ -847,6 +863,16 @@ fn export_file(
         }
     };
 
+    if timbre.is_some()
+        && !matches!(
+            format,
+            Some(ExportFormat::MusicXml | ExportFormat::LilyPond)
+        )
+    {
+        return Err(ErrorSource::Cli(
+            "Use --timbre with LilyPond or MusicXML".into(),
+        ));
+    }
     if output_file.is_none()
         && matches!(
             format,
@@ -905,7 +931,7 @@ fn export_file(
         let csv = cue_sheet_csv(&points, score.name.as_deref().unwrap_or("Score"), None);
         return write_output(csv.as_bytes(), output_file);
     };
-    let score = if let Some(part) = part {
+    let mut score = if let Some(part) = part {
         let number = match movement {
             Some(number) => number,
             None if score.timelines().count() == 1 => 1,
@@ -925,6 +951,9 @@ fn export_file(
     } else {
         score
     };
+    if let Some(mode) = timbre {
+        mode.apply(&mut score);
+    }
 
     // Configure the export operation
     let output = match output_file {

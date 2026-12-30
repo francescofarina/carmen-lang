@@ -1181,8 +1181,8 @@ impl BuiltinRegistry {
         );
         registry.register(
             Box::new(Spectra),
-            "harmonics=..., attack=0, decay=0, sustain=1, release=0, target=[], cutoff=0, routes=[], lanes=[], modules=..., connections=[], macros=[], layout=[]",
-            "Build a validated Spectra or Spectra Modular instrument definition using named fields.",
+            "harmonics=..., attack=0, decay=0, sustain=1, release=0, target=[], cutoff=0, routes=[], lanes=[], notation=\"off\", modules=..., connections=[], macros=[], layout=[]",
+            "Build a Spectra or Spectra Modular instrument. Set notation to \"performance\" or \"technical\" to print its automation lanes.",
         );
         registry.register(
             Box::new(voicing::VoiceLead),

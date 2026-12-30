@@ -3,6 +3,7 @@
 
 mod editor;
 pub(crate) mod graph;
+pub(crate) mod notation;
 pub use editor::{edit_json, inspect_json};
 pub use graph::module_catalog_json;
 
@@ -92,6 +93,7 @@ pub struct Patch {
     pub(crate) lanes: Vec<Lane>,
     pub(crate) graph: Option<Box<graph::Graph>>,
     pub(crate) placement: Option<Placement>,
+    notation: Option<Box<notation::Settings>>,
 }
 
 fn validate_settings(settings: &SynthSettings) -> Result<(), String> {
@@ -167,6 +169,7 @@ pub(crate) fn from_kwargs(kwargs: &[(String, Value)]) -> Result<Value, String> {
     let mut cutoff = None;
     let mut routes = None;
     let mut lanes = None;
+    let mut notation = None;
     let mut modules = None;
     let mut connections = None;
     let mut macros = None;
@@ -182,6 +185,7 @@ pub(crate) fn from_kwargs(kwargs: &[(String, Value)]) -> Result<Value, String> {
             "cutoff" => &mut cutoff,
             "routes" => &mut routes,
             "lanes" => &mut lanes,
+            "notation" => &mut notation,
             "modules" => &mut modules,
             "connections" => &mut connections,
             "macros" => &mut macros,
@@ -222,9 +226,26 @@ pub(crate) fn from_kwargs(kwargs: &[(String, Value)]) -> Result<Value, String> {
     } else if connections.is_some() || macros.is_some() || layout.is_some() {
         return Err("Provide modules when using connections, macros or layout".into());
     }
+    if let Some(notation) = notation {
+        fields.push(Value::Tuple(vec![
+            Value::String("notation".into()),
+            notation,
+        ]));
+    }
     let tuple = Value::Tuple(fields);
     synth(&tuple)?;
     Ok(tuple)
+}
+
+fn lane_time(time: &Value) -> Result<Fraction, String> {
+    match time {
+        Value::Duration(d) => Ok(d.fraction),
+        Value::Number(n) if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n) => {
+            Ok(Fraction::new(*n as u32, 1))
+        }
+        Value::String(s) => Ok(s.parse::<Fraction>()?),
+        _ => Err(LANE.into()),
+    }
 }
 
 pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
@@ -242,6 +263,15 @@ pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
         return Err(PATCH.into());
     };
     let mut patch = Patch::new(levels(initial, HARMONICS)?, settings(envelope)?)?;
+    let mut extra = extra;
+    if let Some((Value::Tuple(field), rest)) = extra.split_last() {
+        if let [Value::String(tag), value] = field.as_slice() {
+            if tag == "notation" {
+                patch.notation = Some(Box::new(notation::Settings::from_value(value)?));
+                extra = rest;
+            }
+        }
+    }
     patch.graph = match extra {
         [] => None,
         [value] => Some(Box::new(graph::Graph::from_value(value)?)),
@@ -274,17 +304,7 @@ pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
                 let [time, Value::Number(level)] = pair.as_slice() else {
                     return Err(LANE.into());
                 };
-                let time = match time {
-                    Value::Duration(d) => d.fraction,
-                    Value::Number(n)
-                        if n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n) =>
-                    {
-                        Fraction::new(*n as u32, 1)
-                    }
-                    Value::String(s) => s.parse::<Fraction>()?,
-                    _ => return Err(LANE.into()),
-                };
-                Ok((time, *level))
+                Ok((lane_time(time)?, *level))
             }),
         )?;
     }
@@ -303,6 +323,7 @@ impl Patch {
             lanes: vec![],
             graph: None,
             placement: None,
+            notation: None,
         })
     }
 
@@ -361,6 +382,22 @@ impl Patch {
         Ok(())
     }
 
+    fn control(&self, parameter: &str) -> Option<(f64, f64, &'static str)> {
+        match parameter {
+            "cutoff" => Some((20.0, 22050.0, "Hz")),
+            "gain" | "morph" => Some((0.0, 1.0, "")),
+            _ => {
+                let knob = self
+                    .graph
+                    .as_ref()?
+                    .knobs
+                    .iter()
+                    .find(|k| k.id == parameter)?;
+                Some((knob.param.min, knob.param.max, knob.param.unit))
+            }
+        }
+    }
+
     fn automate(
         &mut self,
         parameter: &str,
@@ -372,18 +409,10 @@ impl Patch {
         if !(1..=1024).contains(&points.len()) {
             return Err(LANE.into());
         }
-        let range = match parameter {
-            "cutoff" => 20.0..=22050.0,
-            "gain" | "morph" => 0.0..=1.0,
-            _ => {
-                let knob = self
-                    .graph
-                    .as_ref()
-                    .and_then(|graph| graph.knobs.iter().find(|k| k.id == parameter))
-                    .ok_or_else(|| format!("Unknown automation parameter '{parameter}'"))?;
-                knob.param.min..=knob.param.max
-            }
-        };
+        let (min, max, _) = self
+            .control(parameter)
+            .ok_or_else(|| format!("Unknown automation parameter '{parameter}'"))?;
+        let range = min..=max;
         let mut values = Vec::with_capacity(points.len());
         for point in points {
             let (time, value) = point?;
@@ -464,6 +493,9 @@ impl Patch {
         if !data["graph"].is_null() {
             patch.graph = Some(Box::new(graph::Graph::from_json(&data["graph"])?));
         }
+        if !data["notation"].is_null() {
+            patch.notation = Some(Box::new(notation::Settings::from_json(&data["notation"])?));
+        }
         for route in array(&data["routes"])? {
             patch.connect(
                 route["source"].as_str().ok_or(ROUTE)?,
@@ -508,6 +540,9 @@ impl Patch {
             "routes":routes, "lanes":lanes});
         if let Some(graph) = &self.graph {
             patch["graph"] = graph.json();
+        }
+        if let Some(settings) = &self.notation {
+            patch["notation"] = settings.json();
         }
         patch
     }
@@ -561,6 +596,9 @@ impl Patch {
         }
         if !self.lanes.is_empty() {
             fields.push(format!("lanes = {lanes}"));
+        }
+        if let Some(settings) = &self.notation {
+            fields.push(format!("notation = {}", settings.source()));
         }
         match &self.graph {
             None => format!("spectra({})", fields.join(", ")),

@@ -13,6 +13,7 @@ mod score_fidelity;
 mod spectra;
 mod stochastic_and_vectors;
 mod studies;
+mod timbre;
 mod tonality_and_set_theory;
 mod tooling_and_ide;
 mod workspace;

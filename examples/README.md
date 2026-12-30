@@ -14,7 +14,9 @@ projects, open the linked entry file with its folder intact.
 | [Harmonic Envelope](harmonic-envelope.carmen) | Compare `filtered=0` (dry) with `filtered=1` (420 Hz low-pass filter). Listen for the octave above the opening A in each WAV. |
 | [Reflected Light](spectra.carmen) | Change the cutoff at `5/4` from `5400` to `800` in `glass`. Listen for both players darkening together. |
 | [Lanterns](spectra-modular.carmen) | Follow the Light macro through the opening chord. It moves both the mixer and the filter. [Try a live gesture in Studio](../docs/studio_guide.md#play-a-modular-instrument). |
+| [Lanterns · Timbre notation](spectra-lanterns.carmen) | Read Light and Echo together. Change `notation` from `"performance"` to `"technical"` to see where both gestures stand at bar 2. [Print the contours](../docs/studio_guide.md#print-a-timbre-gesture). |
 | [Prism](spectra-prism.carmen) | Listen in stereo as the plucked string gives way to grains. Set `wood`’s `mix` to `0` to hear the same phrase without convolution. |
+| [Two Hands](spectra-alternate.carmen) | Listen for pluck, warm, pluck over the held bass. [Play it from a MIDI keyboard](../docs/studio_guide.md#play-the-preview-from-a-midi-keyboard) and lower Alternate’s Contrast to blend the sounds. |
 | [Bach · BWV 269](bach-bwv-269.carmen) | Follow the inner voices through the first fermata. Compare the soprano and bass in the piano roll. |
 | [Bach · Crab Canon (BWV 1079)](bach-crab-canon.carmen) | Compare the first violin’s opening with the second violin’s ending. The second violin plays the same 18 bars backwards. |
 | [Bach · Invention No. 1 (BWV 772)](bach-invention-1.carmen) | Follow `head` and its lower answers across both staves. The source notes describe the omitted ornaments and the final chord. |
