@@ -25,7 +25,7 @@ score "Reflected Light" {
         part "Reflection" {
             @synth glass;
             1/4 ~; 1/2 a3 p; 1/4 e4; 1/4 b3;
-            1/4 [d4, e4, a3];
+            1/4 [d4, e, a3];
         };
     };
 };

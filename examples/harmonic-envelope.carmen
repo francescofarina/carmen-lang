@@ -12,8 +12,8 @@ score "Harmonic Envelope" {
             @harmonics [1, 0.1, 0];
             @synth (12, 100, 0.85, 140, [0.2, 1, 0.3], cutoff);
             1/1 a4 mp;
-            1/2 e4; 1/4 [g4, b4];
-            3/8 c5 mf; 1/8 b4; 1/4 [g4, e4];
+            1/2 e4; 1/4 [g4, b];
+            3/8 c5 mf; 1/8 b4; 1/4 [g4, e];
             1/1 a3 p;
         };
     };

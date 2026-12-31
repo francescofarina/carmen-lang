@@ -8,9 +8,9 @@ def close_cadence(opening, subdominant, dominant, low, high) {
     [opening, second, third, fourth];
 };
 
-let opening = (c4, e4, g4, c5);
-let subdominant = (f3, a3, c4, f4);
-let dominant = (g3, b3, d4, f4);
+let opening = (c4, e, g, c5);
+let subdominant = (f3, a, c4, f);
+let dominant = (g3, b, d4, f);
 let progression = [1/2 opening mp, 1/2 ~, 1/2 subdominant, 1/2 ~,
                    1/2 dominant mf, 1/2 ~, 1/2 opening p, 1/2 ~];
 
@@ -34,7 +34,7 @@ score "Voicing Study" {
         part "Pulse" {
             @instrument "cello";
             @clef "bass";
-            repeat(1/4 [c3, ~, c3, ~] p, 4);
+            repeat(1/4 [c3, ~, c, ~] p, 4);
         };
     };
 };

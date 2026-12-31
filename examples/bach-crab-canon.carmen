@@ -5,25 +5,25 @@
 // The violin scoring and playback tempo are editorial.
 
 let subject = [
-    1/2 [c4, eb4],
-    1/2 [g4, ab4],
+    1/2 [c4, eb],
+    1/2 [g4, ab],
     // Bars 3 to 6. The half notes crossing barlines keep their ties in both directions.
     1/2 b3, 1/4 ~,
-    1/2 [g4, fs4, f4, e4, eb4],
-    1/4 [d4, db4, c4],
-    1/4 [b3, g3, c4, f4],
-    1/2 [eb4, d4],
-    1/2 [c4, eb4],
+    1/2 [g4, fs, f, e, eb],
+    1/4 [d4, db, c],
+    1/4 [b3, g, c4, f],
+    1/2 [eb4, d],
+    1/2 [c4, eb],
     // Bars 10 to 18
-    1/8 [g4, f4, g4, c5, g4, eb4, d4, eb4],
-    1/8 [f4, g4, a4, b4, c5, eb4, f4, g4],
-    1/8 [ab4, d4, eb4, f4, g4, f4, eb4, d4],
-    1/8 [eb4, f4, g4, ab4, bb4, ab4, g4, f4],
-    1/8 [g4, ab4, bb4, c5, db5, bb4, ab4, g4],
-    1/8 [a4, b4, c5, d5, eb5, c5, b4, a4],
-    1/8 [b4, c5, d5, eb5, f5, d5, g4, d5],
-    1/8 [c5, d5, eb5, f5, eb5, d5, c5, b4],
-    1/4 [c5, g4, eb4, c4]
+    1/8 [g4, f, g, c5, g4, eb, d, eb],
+    1/8 [f4, g, a, b, c5, eb4, f, g],
+    1/8 [ab4, d, eb, f, g, f, eb, d],
+    1/8 [eb4, f, g, ab, bb, ab, g, f],
+    1/8 [g4, ab, bb, c5, db, bb4, ab, g],
+    1/8 [a4, b, c5, d, eb, c, b4, a],
+    1/8 [b4, c5, d, eb, f, d, g4, d5],
+    1/8 [c5, d, eb, f, eb, d, c, b4],
+    1/4 [c5, g4, eb, c]
 ];
 
 score "Crab Canon (BWV 1079)" {

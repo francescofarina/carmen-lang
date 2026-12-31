@@ -18,21 +18,21 @@ score "Seven Steps" {
             7/8 ~;
             1/4 ~; 1/4 a4 pp; 3/8 d5;
             7/8 ~;
-            3/8 g4; 1/4 [e4, d4];
+            3/8 g4; 1/4 [e4, d];
             3/8 ~; 1/4 [c5, a4];
-            3/8 ~; 1/4 [d5, c5];
-            1/4 [g4, a4]; 3/8 e5;
+            3/8 ~; 1/4 [d5, c];
+            1/4 [g4, a]; 3/8 e5;
             7/8 d5 p;
         };
         part "Vibraphone" {
             @midi_program 12;
             chime;
-            chime |> with_pitches([f4, a4, d5]);
-            chime |> with_pitches([a4, c5, g5]);
-            chime |> with_pitches([g4, d5, e5]);
+            chime |> with_pitches([f4, a, d5]);
+            chime |> with_pitches([a4, c5, g]);
+            chime |> with_pitches([g4, d5, e]);
             shifted;
-            shifted |> with_pitches([f4, a4, d5]);
-            shifted |> with_pitches([e4, g4, cs5]);
+            shifted |> with_pitches([f4, a, d5]);
+            shifted |> with_pitches([e4, g, cs5]);
             7/8 (f4, a4, d5) p;
         };
         part "Marimba" {
@@ -45,7 +45,7 @@ score "Seven Steps" {
             ripple(d3, a3, f3, c4);
             ripple(bb2, f3, d3, a3);
             ripple(a2, e3, cs3, g3);
-            1/8 [d3, a3, f3, a3]; 3/8 (d3, d4) p;
+            1/8 [d3, a, f, a]; 3/8 (d3, d4) p;
         };
     };
 };

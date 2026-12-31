@@ -46,7 +46,7 @@ score "Prism" {
         part "Prism" {
             @synth prism;
             1/1 (d3, a3, e4, f4) mf;
-            1/8 [a4, c5, d5, e5];
+            1/8 [a4, c5, d, e];
             1/2 (g3, d4, a4, c5) mp;
         };
     };

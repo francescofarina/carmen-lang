@@ -34,20 +34,20 @@ score "Prelude in E minor, Op. 28 No. 4" {
                 3/4 a4 slur_end; 1/4 gs4 accent tie;
                 1/4 gs4;
                 [1/8 a4 slur_start, 1/8 b4] |> hairpin("crescendo");
-                (1/8 [d5, c5, e4, a4]) |> hairpin("diminuendo");
+                (1/8 [d5, c, e4, a]) |> hairpin("diminuendo");
                 3/4 fs4 slur_end; 1/4 a4 slur_start;
                 3/4 fs4 slur_end; with_grace(1/4 a4, 1/8 b4, slashed = true);
                 1/8 g4 slur_start; 1/8 fs4;
-                [1/8 c4 accent, 1/8 [b3, ds4, fs4], 1/12 d5] |> hairpin("crescendo");
+                [1/8 c4 accent, 1/8 [b3, ds4, fs], 1/12 d5] |> hairpin("crescendo");
                 1/12 c5; 1/12 b4 slur_end;
                 // 13–17
                 3/4 b4 slur_start; 1/4 c5; opening; opening;
                 [3/16 b4, 1/16 as4, 1/4 as4 turn] |> hairpin("crescendo");
                 [1/4 g5, 3/16 fs5, 1/16 e5] |> hairpin("diminuendo");
-                1/8 [e5, ds5, c6, ds5] f;
-                (1/8 [ds5, e5, g5, b4]) |> hairpin("diminuendo");
+                1/8 [e5, ds, c6, ds5] f;
+                (1/8 [ds5, e, g, b4]) |> hairpin("diminuendo");
                 // 18–25
-                1/8 [d5, c5]; 1/12 [e5, e4, a4]; 3/8 fs4; 1/8 a4 slur_end;
+                1/8 [d5, c]; 1/12 [e5, e4, a]; 3/8 fs4; 1/8 a4 slur_end;
                 3/4 fs4 p; with_grace(1/4 a4, 1/8 b4, slashed = true);
                 3/4 fs4 tie; 3/16 fs4;
                 [1/16 e4 slur_start, 3/4 e4] |> hairpin("crescendo");
@@ -83,7 +83,7 @@ score "Prelude in E minor, Op. 28 No. 4" {
                 [1/8 (b1, b2) f, pulse(3, (a3, c4, fs4, a4))] |> pedal();
                 1/8 (g3, b3, ds4, fs4); pulse(3, (g3, b3, e4));
                 // 18–25
-                pulse(2, (a3, c4, e4)); (1/8 [a2, (e3, fs3, c4)]) |> pedal();
+                pulse(2, (a3, c4, e4)); (1/8 [a2, (e3, fs, c4)]) |> pedal();
                 pulse(2, (b2, e3, b3)); pulse(2, (c3, e3, a3));
                 pulse(4, (b2, e3, b3)) |> with_dynamics(repeat("p", 4)); pulse(4, (c3, e3, a3));
                 pulse(4, (b2, e3, b3)); pulse(2, (b2, ds3, b3)); pulse(2, (b2, ds3, a3));
