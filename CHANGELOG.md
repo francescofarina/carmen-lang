@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.3](https://github.com/francescofarina/carmen-lang/compare/v0.19.2...v0.19.3) - 2026-12-31
+
+### Fixed
+
+- use octave inheritance across examples and manuals ([#112](https://github.com/francescofarina/carmen-lang/pull/112))
+
 ## [0.19.2](https://github.com/francescofarina/carmen-lang/compare/v0.19.1...v0.19.2) - 2026-12-30
 
 ### Added
