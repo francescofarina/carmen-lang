@@ -32,7 +32,7 @@ score "Two Hands" {
             staff 0 {
                 @clef "treble";
                 1/4 ~;
-                1/4 [a4, f4, e4] mf;
+                1/4 [a4, f, e] mf;
                 1/4 (d4, f4) mp;
                 1/4 e4 mf;
                 1/2 (d4, f4, a4) mp;

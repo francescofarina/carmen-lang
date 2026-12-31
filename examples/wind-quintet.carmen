@@ -2,7 +2,7 @@
 // Write the clarinet a tone higher and the horn a fifth higher.
 // Their transposition metadata restores concert pitch in playback.
 let call = [1/4 a4 mp slur_start, 1/8 c5, 1/4 g4, 1/8 f4 slur_end];
-let reply = call |> with_pitches([g4, bb4, f4, d4]);
+let reply = call |> with_pitches([g4, bb, f, d]);
 let swell = [3/8 f3 p, 3/8 a3, 3/4 bb3];
 
 score "Estuary" {
@@ -15,7 +15,7 @@ score "Estuary" {
             3/8 a5; 3/8 f5;
             3/4 ~;
             reply |> transpose(12);
-            3/8 a5 mf; 1/8 [g5, f5, d5];
+            3/8 a5 mf; 1/8 [g5, f, d];
             1/4 f5; 1/8 g5; 3/8 d5;
             3/8 e5; 1/4 g5; 1/8 e5;
             3/4 f5 p;

@@ -1,6 +1,6 @@
 // Threadwork. Pass the same bow stroke up through the quartet.
 // The players pluck their accompaniment and bow the moving line.
-let thread = [1/8 d3 mf arco slur_start, 1/8 [a3, g3, e3], 1/4 f3 slur_end];
+let thread = [1/8 d3 mf arco slur_start, 1/8 [a3, g, e], 1/4 f3 slur_end];
 let middle = thread |> transpose(12);
 let high = middle |> transpose(12);
 let bass = [1/4 d3 p pizzicato, 1/4 ~, 1/4 a2];
@@ -15,16 +15,16 @@ score "Threadwork" {
             @midi_program 41;
             3/4 ~; offbeat; offbeat |> transpose(5);
             high;
-            3/8 e5 mp; 1/8 [f5, g5, a5];
-            1/4 [bb5, a5, f5];
-            1/4 e5; 1/8 [d5, cs5]; 1/4 e5;
+            3/8 e5 mp; 1/8 [f5, g, a];
+            1/4 [bb5, a, f];
+            1/4 e5; 1/8 [d5, cs]; 1/4 e5;
             3/4 d5 p;
         };
         part "Violin II" {
             @midi_program 41;
             3/4 ~; offbeat; middle;
             3/4 a4 p;
-            1/4 [g4, bb4, c5];
+            1/4 [g4, bb, c5];
             1/2 d5; 1/4 bb4;
             1/2 a4; 1/4 g4;
             3/4 f4;
@@ -35,9 +35,9 @@ score "Threadwork" {
             offbeat |> transpose(-12);
             middle;
             3/4 a3 p; 1/2 f4; 1/4 d4;
-            middle |> with_pitches([c4, g4, f4, d4, e4]);
-            1/4 [d4, f4, d4];
-            1/4 [cs4, e4, cs4];
+            middle |> with_pitches([c4, g, f, d, e]);
+            1/4 [d4, f, d];
+            1/4 [cs4, e, cs];
             3/4 a3 p;
         };
         part "Cello" {

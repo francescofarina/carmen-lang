@@ -1,7 +1,7 @@
 // Stochastic distributions, Markov chains, Rule 30 cellular automata, and vector mapping.
 
 let dorian_pool = scale(c4, "dorian", 2);
-let melody_seed = [c4, d4, f4, g4, a4, g4, f4, d4, c4, bb3, c4];
+let melody_seed = [c4, d, f, g, a, g, f, d, c, bb3, c4];
 let markov_pitches = markov_generate(melody_seed, 16, seed=11, order=1);
 
 let wave_ctrl = gen_sine(16, 2, 0, 1);

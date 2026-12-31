@@ -49,7 +49,7 @@ Here is the complete draft.
 ```carmen export
 let theme = [1/4 g4 p, 1/4 a4, 1/4 c5, 1/4 b4];
 let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
-let pulse = 1/4 [c3, g3, c3, g3];
+let pulse = 1/4 [c3, g, c, g];
 
 score "Countercurrent" {
     @tempo 96;

@@ -9,11 +9,11 @@ let reading = score "Suspension Study" {
             @instrument "Flute";
             1/1 c4 mp;
             @rehearsal "Preparation";
-            1/2 [a4, f4];
+            1/2 [a4, f];
             @rehearsal "Suspension";
             1/2 [d5, b4];
             @rehearsal "Cadence";
-            1/2 [c5, e5];
+            1/2 [c5, e];
             1/1 c5;
         };
         part "Alto" {
@@ -35,7 +35,7 @@ let reading = score "Suspension Study" {
         part "Bass" {
             @instrument "Cello";
             @clef "bass";
-            1/1 [c3, f2, g2, c3, c3] mp;
+            1/1 [c3, f2, g, c3, c] mp;
         };
     };
 };
@@ -44,16 +44,16 @@ let voices = ["Bass", "Tenor", "Alto", "Soprano"];
 let positions = score_passage(reading, voices, 2, 4);
 
 def tenor_domain(bar, beat, written) {
-    if (bar == 2) { [f3, a3]; }
+    if (bar == 2) { [f3, a]; }
     else {
-        if (bar == 3) { [d3, g3]; }
-        else { if (beat == 1) { e3; } else { [e3, g3]; }; };
+        if (bar == 3) { [d3, g]; }
+        else { if (beat == 1) { e3; } else { [e3, g]; }; };
     };
 };
 
 def alto_domain(bar, beat, written) {
     if (bar == 2 and beat == 1) { [a3, c4]; }
-    else { if (bar == 4) { [c4, e4]; } else { written; }; };
+    else { if (bar == 4) { [c4, e]; } else { written; }; };
 };
 
 def independent_inner_voices(step, previous, current) {

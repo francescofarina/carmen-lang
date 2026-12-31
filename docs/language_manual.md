@@ -18,7 +18,7 @@ Save this in `pitches.carmen`. The pitch `c4` is middle C. The pipe `|>`
 passes the pitch list to `transpose`, which raises it by seven semitones.
 
 ```carmen
-let notes = [c4, e4, g4];
+let notes = [c4, e, g];
 notes |> transpose(7);
 ```
 
@@ -35,8 +35,8 @@ time and repeats its two-bar accompaniment.
 
 ```carmen export
 let theme = [
-    1/8 [d4, f4, g4, a4], 1/2 c5,
-    1/4 bb4, 1/8 [a4, g4], 1/2 f4,
+    1/8 [d4, f, g, a], 1/2 c5,
+    1/4 bb4, 1/8 [a4, g], 1/2 f4,
 ];
 let answer = theme |> transpose(7);
 let bass = [1/2 (d3, a3), 1/2 (c3, g3), 1/2 (bb2, f3), 1/2 (a2, e3)];
@@ -204,7 +204,7 @@ phrase in the same voice. LilyPond and MusicXML carry those slurs.
 Lists and chords can be combined
 
 ```carmen
-1/8 [c4, d4, (e4, g4), ~, (g4, b4), c5, ~] p; // Sequence of 1/8 notes, chords and rests with piano dynamic
+1/8 [c4, d, (e4, g), ~, (g4, b), c5, ~] p; // Sequence of 1/8 notes, chords and rests with piano dynamic
 ```
 
 When defining a sequence of notes within a list or tuple, the octave of the last note with a specified octave is implicitly carried over to subsequent notes that lack an octave. This simplifies writing melodic lines.
@@ -746,7 +746,7 @@ Function Lab let you test the same functions on your material.
 
 ```carmen
 control variation_seed(17, 0, 99);
-let palette = [c4, eb4, g4];
+let palette = [c4, eb, g];
 let first_pitch = palette |> at(0);
 let answer = for (index in range(0, 4)) {
     1/8 choose(palette, variation_seed + index);
@@ -760,14 +760,14 @@ let interval = random_int(-5, 5, variation_seed);
   in semitones. It includes cent offsets for tuned pitches.
 
 ```carmen
-(c4, e4) |> pi(); // Returns 4 (C4 to E4 is a major third)
+(c4, e) |> pi(); // Returns 4 (C4 to E4 is a major third)
 (c4, e5) |> pi(); // Returns 16
 ```
 
 If the sign of the interval is important, one can pass the `ordered` parameter as `true` to get the signed interval:
 
 ```carmen
-(e4, c4) |> pi(ordered=true); // Returns -4
+(e4, c) |> pi(ordered=true); // Returns -4
 ```
 
 - `pitch_class_interval(class1, class2, ordered=false)` (`pci`) measures
@@ -816,7 +816,7 @@ The first sounding slot becomes the C5–G5 chord and keeps its piano staccato e
 
 ```carmen
 let rhythm = [1/8 c4 p staccato, 1/8 ~, 1/4 (e4, g4) mf, 1/2 c5];
-let revised = rhythm |> with_pitches([d4, (f4, ab4), db5]);
+let revised = rhythm |> with_pitches([d4, (f4, ab), db5]);
 ```
 
 Use the [Pitch Study](../tests/fixtures/workspace/pitch-study.carmen) to audition the two pitch lists with an independent pulse. Run these commands from the language checkout. The two MIDI files have different pitches, and the two rhythm CSVs are identical.
@@ -840,7 +840,7 @@ let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
 - `with_dynamics(phrase, markings)` replaces a phrase’s dynamic markings while keeping its pitches, durations, rests and articulations. Supply one marking per note or chord. A chord shares one marking and rests consume none. Use quoted names such as `"p"`, `"mf"` and `"f"`, or integers from 1 to 127 for exact playback velocities. The last marking carries forward in the part until the next marking. See the [three-section Dynamics Study](../tests/fixtures/workspace/dynamics-study.carmen) for an answer that grows louder against an unchanged pulse.
 
 ```carmen
-let theme = 1/4 [db4, (eb4, g4), ~, f4] mp staccato;
+let theme = 1/4 [db4, (eb4, g), ~, f4] mp staccato;
 let answer = theme |> with_dynamics(["p", "mf", "f"]);
 ```
 
@@ -854,7 +854,7 @@ let detached = phrase |> with_articulations(["staccato", ["accent", "tenuto"], [
 - `voice_lead(from, target, low, high)` finds a voicing inside the inclusive register that moves the least in total sounding cents. Both chords must have the same size, from two to eight pitches. Source voices are ordered by sounding pitch. The target contributes its pitch classes, including doublings, written accidentals, and cent offsets. The result avoids crossings and unisons, and ties resolve deterministically. It reports an error if the register cannot fit every target pitch. This is a voicing operation. Rules such as avoiding parallel fifths belong in the composer's choice of progression.
 
 ```carmen
-let opening = (c4, e4, g4);
+let opening = (c4, e, g);
 let arrival = voice_lead(opening, (db5, fb5, ab5), c4, c5); // (db4, fb4, ab4)
 let phrase = [1/2 opening mp, 1/2 arrival mf];
 ```
@@ -896,8 +896,8 @@ let answer = theme |> invert(c4) |> retrograde();
 `counterpoint(cantus, domains, max_leap)` chooses one pitch per cantus note. A domain is a pitch or a list of possible pitches. Give a single pitch to fix an entrance, cadence or other note. The solver stays on one side of the cantus, excludes unisons and parallel fifths and octaves, and respects the maximum melodic leap. It minimizes the total semitone motion over the complete line. Supply `intervals=[...]` to change the permitted vertical interval classes. The default allows octaves, thirds, fifths and sixths. If no solution reaches a note, Carmen reports its one-based position.
 
 ```carmen
-let cantus = [c4, d4, e4, d4, c4];
-let choices = [g4, [f4, a4, b4], [g4, b4, c5], [f4, a4, b4], e4];
+let cantus = [c4, d, e, d, c];
+let choices = [g4, [f4, a, b], [g4, b, c5], [f4, a, b], e4];
 let upper = counterpoint(cantus, choices, 5);
 1/2 upper mp;
 ```
@@ -909,8 +909,8 @@ contrary stepwise motion. This complete draft lets you hear the result
 and inspect the vertical intervals.
 
 ```carmen export
-let cantus = [c4, d4, e4, d4, c4];
-let upper = counterpoint(cantus, [g4, [f4, a4, b4], [g4, b4, c5], b4, c5], 5);
+let cantus = [c4, d, e, d, c];
+let upper = counterpoint(cantus, [g4, [f4, a, b], [g4, b, c5], b4, c5], 5);
 score "Contrary cadence" {
     @tempo 88;
     @time_signature 2/4;
@@ -931,7 +931,7 @@ enforces its stated rules and leaves those choices to the composer.
 `harmonize(chords, ranges, fixed=...)` solves a four-voice progression across all its bars. Supply a triad or four-note chord for each bar. The chord's octave numbers do not fix the register. The result uses every pitch class and doubles one chord tone in a triad. The four ranges and output pitch lists are in bass, tenor, alto, soprano order. Each range is an inclusive pair `(low, high)`.
 
 ```carmen
-let chords = [(c4, e4, g4), (f3, a3, c4), (c4, e4, g4)];
+let chords = [(c4, e, g), (f3, a, c4), (c4, e, g)];
 let ranges = [(e2, c4), (c3, g4), (g3, d5), (c4, g5)];
 let fixed = [[c3, ~, ~, g4], ~, [c3, ~, ~, c5]];
 let voices = harmonize(chords, ranges, fixed=fixed);
@@ -957,7 +957,7 @@ want a resolution enforced at a specific step.
 def avoid_unisons(step, previous, current) {
     pi(at(current, 0), at(current, 1)) > 0;
 };
-let grid = solve_grid([[c4, [c4, e4]], [d4, [d4, f4]]], [avoid_unisons]);
+let grid = solve_grid([[c4, [c4, e]], [d4, [d4, f]]], [avoid_unisons]);
 1/2 (for (step in grid) { at(step, 1); });
 ```
 
@@ -975,7 +975,7 @@ def consonant(step, previous, current) {
 def upper_motion(step, previous, current) {
     if (step == 1) { 0; } else { pi(at(previous, 1), at(current, 1)); };
 };
-let options = [[c4, g4], [d4, [f4, a4, b4]], [e4, [g4, b4, c5]]];
+let options = [[c4, g], [d4, [f4, a, b]], [e4, [g4, b, c5]]];
 solve_grid(options, [consonant], prefer=[upper_motion]);
 ```
 
@@ -992,7 +992,7 @@ Use `across` to relate distant steps, such as an opening and a return. Each entr
 ```carmen
 def return_to_opening(rows) { at(at(rows, 0), 0) == at(at(rows, 1), 0); };
 let form = [[[1, 4], return_to_opening]];
-let line = solve_grid([[[c4, e4]], [d4], [g4], [e4]], [], across=form);
+let line = solve_grid([[[c4, e]], [d4], [g4], [e4]], [], across=form);
 1/4 (for (row in line) { at(row, 0); });
 ```
 
@@ -1012,7 +1012,7 @@ scoped rules as `solve_grid`. Use a separate grid for each meter.
 
 ```carmen
 let states = solve_rhythm([[1], [[0, 2]], [1], [2]], [], 2, 2);
-rhythm_phrase([c4, e4], (for (row in states) { at(row, 0); }), 1/8);
+rhythm_phrase([c4, e], (for (row in states) { at(row, 0); }), 1/8);
 ```
 
 `rhythm_phrase(pitches, states, step)` consumes a pitch or chord at every
@@ -1087,14 +1087,14 @@ request ranked realizations where available.
 let reading = score "Two moving lines" {
     @time_signature 4/4;
     timeline {
-        part "Bass" { 1/2 [c3, d3]; };
+        part "Bass" { 1/2 [c3, d]; };
         part "Upper" { 3/4 e4; 1/4 f4; };
     };
 };
 def keep_above(step, previous, current) {
     pi(at(current, 0), at(current, 1), ordered=true) > 0;
 };
-solve_passage(reading, ["Bass", "Upper"], 1, 1, [~, (d4, g4)], [keep_above]);
+solve_passage(reading, ["Bass", "Upper"], 1, 1, [~, (d4, g)], [keep_above]);
 ```
 
 The upper voice has one pitch from beat 1 through beat 3, even when
@@ -1520,7 +1520,7 @@ score "Gesture" {
         part "Flute" {
             @hairpin (0, 1, "crescendo");
             with_grace(1/4 c4 p, 1/8 d4, slashed = true);
-            1/4 [e4, f4, g4];
+            1/4 [e4, f, g];
             1/1 c5 f;
         };
     };
@@ -2090,7 +2090,7 @@ double or drop individual attacks. Give each pitched attack a list of distinct
 voice numbers. Use `[]` to leave that attack silent in every lane.
 
 ```carmen export
-let phrase = 1/4 [c4, d4, ~, e4] mp;
+let phrase = 1/4 [c4, d, ~, e] mp;
 let layers = distribute_texture(phrase, [[1, 2], [], [2]], 2);
 score { timeline {
     part "First" { at(layers, 0); };
@@ -2143,8 +2143,8 @@ the attack and how many registers fit. Every lane keeps the original timing.
 The same phrase and voice-count limits as `distribute_texture` apply.
 
 ```carmen export
-let phrase = 1/4 [c4, g4, ~, (e4, g4)] mp;
-let lanes = orchestrate(phrase, [[c4, g4], [d4, c5]], [1, 1, 2]);
+let phrase = 1/4 [c4, g, ~, (e4, g)] mp;
+let lanes = orchestrate(phrase, [[c4, g], [d4, c5]], [1, 1, 2]);
 score { timeline {
     part "First" { at(lanes, 0); };
     part "Second" { at(lanes, 1); };
@@ -2288,7 +2288,7 @@ Carmen supports first-class lexical closures (`fn(params) => expr` and `fn(param
 
 ```carmen
 let scale_factor = 2;
-let lifted = map([c4, e4, g4], fn(note_item) => transpose(note_item, scale_factor));
+let lifted = map([c4, e, g], fn(note_item) => transpose(note_item, scale_factor));
 let second_last = lifted[-2];
 let common_pcs = {0, 2, 4, 7} & {4, 7, 11};
 let doubled_dur = 1/4 * 2;
@@ -2321,8 +2321,8 @@ Carmen includes 43 named scales/modes (`list_scales()`), 25 chord qualities (`li
 ```carmen export
 let dorian = scale(d4, "dorian");
 let chord_seq = [chord(d4, "min7"), chord(g3, "dom7"), chord(c4, "maj7")];
-let mapped = tonality_map(1/8 [c4, cs4, eb4, g4, a4, b4], dorian);
-let cantus = 1/1 [d4, f4, e4, d4];
+let mapped = tonality_map(1/8 [c4, cs, eb, g, a, b], dorian);
+let cantus = 1/1 [d4, f, e, d];
 let cp = counterpoint_species(cantus, 2, a4, d6, scale_name="dorian");
 let chorale = score "Harmony Preview" {
     @tempo 104;
@@ -2362,7 +2362,7 @@ let contour = gen_sine(8, 2, 0, 1);
 let pitches = vector_to_pitch(contour, c4, e5, scale(c4, "lydian"));
 let durations = vector_to_rhythm(contour, [1/16, 1/8, 1/4]);
 let dyns = vector_to_dynamic(contour, low="pp", high="ff");
-let markov_line = markov_generate([c4, e4, g4, e4, c4, d4, e4], 8, seed=7, order=1);
+let markov_line = markov_generate([c4, e, g, e, c, d, e], 8, seed=7, order=1);
 let ca = cellular_automaton(30, [0, 0, 0, 1, 0, 0, 0], 4);
 score "Algorithmic Preview" {
     timeline {
