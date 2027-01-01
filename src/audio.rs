@@ -8,8 +8,8 @@ use crate::errors::Result;
 use crate::exporter::Exporter;
 use crate::performance::{invalid, Performance};
 use crate::soundfont::{
-    project_bank, read_bank, SampleControl, SampleControlKind, SampleNote, SampleTrack,
-    SoundFontChoice,
+    expression_release, project_bank, read_bank, SampleControl, SampleControlKind,
+    SampleExpression, SampleNote, SampleTrack, SoundFontChoice,
 };
 use crate::spectra::{Modulator, Parameter, Patch, Route};
 use std::collections::HashMap;
@@ -21,6 +21,54 @@ use std::sync::{Arc, Mutex};
 pub const SAMPLE_RATE: u32 = 44_100;
 const BLOCK: usize = 8192;
 const MODULAR_BUDGET: usize = 4096;
+const HISTORY_BUDGET: usize = 8_000_000;
+const ROOM_HISTORY: usize = 2 * SAMPLE_RATE as usize;
+pub(crate) const SAMPLE_RELEASE: i64 = 2 * SAMPLE_RATE as i64;
+pub(crate) const MAX_CONTROLLER_HISTORY: usize = 65_536;
+
+/// Maximum deliberate ring-out, matching the modular delay and room lifetime.
+pub const MAX_RING_OUT_FRAMES: usize = 3 * SAMPLE_RATE as usize / 2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RenderEnd {
+    #[default]
+    Exact,
+    /// Release held keys at the end of the selection. Do not start later notes.
+    RingOut { frames: usize },
+}
+
+/// Stereo sample peak and number of over-range channel samples before mix protection.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MixMeter {
+    pub peak: f32,
+    pub overloads: usize,
+}
+
+/// One constant gain for a complete stereo WAV, before final mix protection.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum WavGain {
+    #[default]
+    Unity,
+    /// Fixed attenuation in the range -96..=0 dB.
+    AttenuateDb(f32),
+    /// Measure first, then attenuate only if the sample peak exceeds -1 dBFS.
+    SafePeak,
+}
+
+/// Sample peaks are linear amplitudes, not inter-sample true peaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WavReport {
+    pub input: MixMeter,
+    pub linear_gain: f32,
+    pub output_peak: f32,
+}
+
+pub(crate) fn charge_history(remaining: &mut usize, frames: usize) -> Result<()> {
+    *remaining = remaining.checked_sub(frames).ok_or_else(|| {
+        invalid("Too much audio history to reconstruct. Start earlier or select fewer players.")
+    })?;
+    Ok(())
+}
 
 pub(crate) fn charge_preview(remaining: &mut usize, frames: usize) -> Result<()> {
     *remaining = remaining.checked_sub(frames).ok_or_else(|| {
@@ -42,17 +90,24 @@ pub(crate) struct WavExporter<'a> {
     pub project: Option<&'a Path>,
 }
 
-impl Exporter for WavExporter<'_> {
-    fn export(&self, score: &Score, output: &mut dyn Write) -> Result<()> {
+impl WavExporter<'_> {
+    pub(crate) fn render(&self, score: &Score, end: RenderEnd) -> Result<AudioRender> {
         let performance = Performance::for_delivery(score)?;
-        AudioRender::in_project(
+        AudioRender::with_end(
             score,
             &performance,
             0.0..performance.length.to_f64(),
             |_| true,
             self.project,
-        )?
-        .write_wav(output)
+            &AudioRenderOptions::default(),
+            end,
+        )
+    }
+}
+
+impl Exporter for WavExporter<'_> {
+    fn export(&self, score: &Score, output: &mut dyn Write) -> Result<()> {
+        self.render(score, RenderEnd::Exact)?.write_wav(output)
     }
 
     fn file_extension(&self) -> &'static str {
@@ -90,6 +145,7 @@ impl Clock {
         elapsed + (time - from) * rate
     }
 
+    /// Inverse of `seconds` on the supplied performance, before lane remapping.
     pub(crate) fn score_time(&self, seconds: f64) -> f64 {
         let index = self
             .0
@@ -97,6 +153,126 @@ impl Clock {
             .saturating_sub(1);
         let (from, elapsed, rate) = self.0[index];
         from + (seconds - elapsed) / rate
+    }
+}
+
+#[derive(Clone)]
+enum LaneClock {
+    Written(Arc<Clock>),
+    Delivery(Arc<Clock>, Arc<[Jump]>),
+}
+
+struct Jump {
+    frame: i64,
+    performed: f64,
+    written: f64,
+}
+
+impl LaneClock {
+    fn prepare(score: &Score, performance: &Performance, clock: &Arc<Clock>) -> Result<Self> {
+        use crate::common::fraction::Fraction;
+        use crate::core::context::{
+            repeat_ranges, timeline_pickup, timeline_settings, volta_ranges,
+        };
+        use crate::core::{ContextChange, MetadataKey, Movement, Timeline};
+        use crate::errors::{Position, Span};
+
+        const MAX_JUMPS: usize = 80_000;
+
+        fn context<'a>(
+            score: &'a Score,
+            (timeline, movement): (&'a Timeline, Option<&'a Movement>),
+        ) -> impl Iterator<Item = &'a ContextChange> {
+            score
+                .context_changes
+                .iter()
+                .chain(movement.into_iter().flat_map(|m| &m.context_changes))
+                .chain(&timeline.context_changes)
+        }
+        let repeats = score.timelines().any(|pair| {
+            context(score, pair).any(|change| matches!(change.value, MetadataValue::Repeat(..)))
+        });
+        // Normal navigation retains the written length. A validated repeat
+        // always adds a positive duration, including the common part of a volta.
+        if !repeats || performance.length == score.total_duration() {
+            return Ok(Self::Written(Arc::clone(clock)));
+        }
+        let span = Span::single(Position::start());
+        let zero = Fraction::new(0, 1);
+        let mut written = zero;
+        let mut performed = zero;
+        let mut jumps = Vec::new();
+        let mut record = |at: Fraction, target: Fraction| -> Result<()> {
+            if jumps.len() >= MAX_JUMPS {
+                return Err(invalid("Too many repeat jumps for audio automation"));
+            }
+            let performed = at.to_f64();
+            jumps.push(Jump {
+                frame: (clock.seconds(performed) * f64::from(SAMPLE_RATE)).round() as i64,
+                performed,
+                written: target.checked(span)?.to_f64(),
+            });
+            Ok(())
+        };
+        for (timeline, movement) in score.timelines() {
+            let duration = timeline.total_duration().checked(span)?;
+            let mut cursor = zero;
+            let changes: Vec<_> = context(score, (timeline, movement)).cloned().collect();
+            if changes.iter().any(|c| c.key == MetadataKey::Repeat) {
+                let mut meters =
+                    timeline_settings(timeline, &changes, "time signatures", |c| {
+                        match (&c.key, &c.value) {
+                            (MetadataKey::TimeSignature, MetadataValue::TimeSignature(n, d)) => {
+                                Some((*n, *d))
+                            }
+                            _ => None,
+                        }
+                    })?;
+                meters.entry(zero).or_insert((4, 4));
+                let pickup = timeline_pickup(timeline, &changes, &meters)?;
+                let repeats = repeat_ranges(&changes, duration, &meters, pickup)?;
+                let voltas = volta_ranges(&changes, &repeats, duration, &meters, pickup)?;
+                for (range, plays) in repeats {
+                    performed = (performed + (range.end - cursor)).checked(span)?;
+                    cursor = range.end;
+                    let turn = voltas.get(&range.end).map_or(range.end, |v| v.0);
+                    for _ in 1..plays {
+                        record(performed, written + range.start)?;
+                        performed = (performed + (turn - range.start)).checked(span)?;
+                    }
+                    if turn != range.end {
+                        record(performed, written + range.end)?;
+                    }
+                }
+            }
+            performed = (performed + (duration - cursor)).checked(span)?;
+            written = (written + duration).checked(span)?;
+        }
+        if performed != performance.length {
+            return Err(invalid(
+                "The repeat map does not match the audio performance",
+            ));
+        }
+        debug_assert!(!jumps.is_empty() && jumps.len() <= MAX_JUMPS);
+        debug_assert!(jumps.windows(2).all(|w| w[0].frame <= w[1].frame));
+        Ok(Self::Delivery(Arc::clone(clock), jumps.into()))
+    }
+
+    fn at(&self, frame: i64) -> f64 {
+        let seconds = frame as f64 / f64::from(SAMPLE_RATE);
+        match self {
+            Self::Written(clock) => clock.score_time(seconds),
+            Self::Delivery(clock, jumps) => {
+                let time = clock.score_time(seconds);
+                let next = jumps.partition_point(|jump| jump.frame <= frame);
+                if next == 0 {
+                    time
+                } else {
+                    let jump = &jumps[next - 1];
+                    jump.written + (time - jump.performed).max(0.0)
+                }
+            }
+        }
     }
 }
 
@@ -151,7 +327,7 @@ fn interpolate(points: &[(f64, f64)], time: f64) -> f64 {
 /// Immutable controls shared by all notes of a part. No frame history: the
 /// clock and note age are sufficient even in the middle of a tempo ramp.
 struct Motion {
-    clock: Arc<Clock>,
+    clock: LaneClock,
     origin: i64,
     routes: Vec<Route>,
     curves: Vec<Curve>,
@@ -160,6 +336,10 @@ struct Motion {
 
 impl Motion {
     fn new(patch: &Patch, clock: &Arc<Clock>, origin: i64) -> Option<Arc<Self>> {
+        Self::for_score(patch, &LaneClock::Written(Arc::clone(clock)), origin)
+    }
+
+    fn for_score(patch: &Patch, clock: &LaneClock, origin: i64) -> Option<Arc<Self>> {
         if patch.lanes.is_empty() && patch.routes.is_empty() {
             return None;
         }
@@ -178,7 +358,7 @@ impl Motion {
             })
             .collect();
         Some(Arc::new(Self {
-            clock: Arc::clone(clock),
+            clock: clock.clone(),
             origin,
             routes: patch.routes.clone(),
             curves,
@@ -190,11 +370,10 @@ impl Motion {
         }))
     }
 
-    fn apply_lanes(&self, frame: i64, written_delta: f64, shape: &mut Shape) {
+    fn apply_lanes(&self, frame: i64, written_offset: f64, shape: &mut Shape) {
         shape.cutoff = self.cutoff;
         if !self.curves.is_empty() {
-            let seconds = (self.origin + frame) as f64 / f64::from(SAMPLE_RATE);
-            let time = self.clock.score_time(seconds) + written_delta;
+            let time = self.clock.at(self.origin + frame) + written_offset;
             for curve in &self.curves {
                 let value = interpolate(&curve.points, time);
                 match curve.parameter {
@@ -269,11 +448,12 @@ impl Span {
 struct Tone {
     start: i64,
     end: i64,
+    morph_frames: i64,
     alternate: bool,
     step: f64,
     velocity: f64,
     motion: Option<Arc<Motion>>,
-    written_delta: f64,
+    written_offset: f64,
     expression: Vec<(i64, f64)>,
     left: bool,
     pan: Option<f32>,
@@ -311,7 +491,7 @@ impl Tone {
                 ((frame + 1) as f64 / 160.0)
                     .min((frames - frame - 1) as f64 / 160.0)
                     .clamp(0.0, 1.0),
-                (self.end - self.start) as f64,
+                self.morph_frames as f64,
             ),
             // A held key has no written duration. Match the one-second test
             // note's morph and never retime it when the key is released.
@@ -331,7 +511,7 @@ impl Tone {
             cutoff: 0.0,
         };
         if let Some(motion) = &self.motion {
-            motion.apply_lanes(frame, self.written_delta, &mut shape);
+            motion.apply_lanes(frame, self.written_offset, &mut shape);
         }
         // A gesture replaces the current lane value, never the note's cables.
         apply_live(&mut shape);
@@ -620,9 +800,11 @@ fn orchestral_pan(part: &Part, index: usize, total: usize) -> f32 {
     pan.clamp(-0.65, 0.65)
 }
 
-/// A prepared audition region. Buffers can be rendered independently and in any order.
+/// A prepared audition region. Sampled releases and room tails each have two
+/// seconds of history. Continuous playback does not truncate their state.
 pub struct AudioRender {
     frames: usize,
+    lead: usize,
     tones: Vec<Tone>,
     latest_ends: Vec<i64>,
     sampled: Vec<Mutex<SampleTrack>>,
@@ -632,7 +814,7 @@ pub struct AudioRender {
 }
 
 pub(crate) enum Mode<'a> {
-    Offline,
+    Offline(RenderEnd),
     Preview(usize),
     Live(&'a Patch),
 }
@@ -675,6 +857,27 @@ impl AudioRender {
         project: Option<&Path>,
         options: &AudioRenderOptions<'_>,
     ) -> Result<Self> {
+        Self::with_end(
+            score,
+            performance,
+            range,
+            audible,
+            project,
+            options,
+            RenderEnd::Exact,
+        )
+    }
+
+    /// Choose an exact selection or an extra, bounded release window, in sample frames.
+    pub fn with_end(
+        score: &Score,
+        performance: &Performance,
+        range: Range<f64>,
+        audible: impl Fn(usize) -> bool,
+        project: Option<&Path>,
+        options: &AudioRenderOptions<'_>,
+        end: RenderEnd,
+    ) -> Result<Self> {
         Self::prepare(
             score,
             performance,
@@ -682,7 +885,7 @@ impl AudioRender {
             audible,
             project,
             options,
-            Mode::Offline,
+            Mode::Offline(end),
         )
     }
 
@@ -711,12 +914,26 @@ impl AudioRender {
         let rate = f64::from(SAMPLE_RATE);
         let clock = Arc::new(Clock::new(performance));
         let origin = clock.seconds(range.start);
-        let origin_frame = (origin * rate).round() as i64;
+        let score_frames = clock.seconds(performance.length.to_f64()) * rate;
+        if !(0.0..(1u64 << 53) as f64).contains(&score_frames) {
+            return Err(invalid("The score exceeds sample-accurate audio timing"));
+        }
+        let first_frame = (origin * rate).round() as i64;
         let frames = ((clock.seconds(range.end) - origin) * rate).ceil();
-        if !(1.0..i64::MAX as f64).contains(&frames) {
+        if !(1.0..i64::MAX as f64).contains(&frames) || frames >= usize::MAX as f64 {
             return Err(invalid("The audition range has no playable duration"));
         }
-        let frames = frames as usize;
+        let ring = match mode {
+            Mode::Offline(RenderEnd::RingOut { frames }) => {
+                if !(1..=MAX_RING_OUT_FRAMES).contains(&frames) {
+                    return Err(invalid(
+                        "Choose a ring-out between one frame and 1.5 seconds",
+                    ));
+                }
+                frames
+            }
+            _ => 0,
+        };
         let width = if options.stereo_width.is_finite() {
             options.stereo_width.clamp(0.0, 1.0)
         } else {
@@ -732,6 +949,26 @@ impl AudioRender {
         } else {
             0.55
         };
+        let lead = if reverb_wet > 0.0 {
+            first_frame.min(ROOM_HISTORY as i64) as usize
+        } else {
+            0
+        };
+        let origin_frame = first_frame - lead as i64;
+        let gate_end = (frames as usize)
+            .checked_add(lead)
+            .ok_or_else(|| invalid("The audition range is too long"))?;
+        let frames = gate_end
+            .checked_add(ring)
+            .filter(|&n| n < i64::MAX as usize)
+            .ok_or_else(|| invalid("The audition range is too long"))?;
+        debug_assert!(lead <= ROOM_HISTORY && origin_frame >= 0);
+        debug_assert!(lead < gate_end && gate_end <= frames);
+        let mut history_budget = HISTORY_BUDGET;
+        let mut controller_budget = MAX_CONTROLLER_HISTORY;
+        let mut expression_budget = SampleExpression::MAX_STEPS;
+        let linear = LaneClock::Written(Arc::clone(&clock));
+        let mut automation_clock = None;
         let mut tones = Vec::new();
         let mut sampled = Vec::new();
         let mut modular = Vec::new();
@@ -782,7 +1019,11 @@ impl AudioRender {
                     "The selected movement has an invalid written offset",
                 ));
             }
-            let motion = patch.and_then(|patch| Motion::new(patch, &clock, origin_frame));
+            if automation_clock.is_none() && spectra && patch.is_some_and(|p| !p.lanes.is_empty()) {
+                automation_clock = Some(LaneClock::prepare(score, performance, &clock)?);
+            }
+            let lane_clock = automation_clock.as_ref().unwrap_or(&linear);
+            let motion = patch.and_then(|patch| Motion::for_score(patch, lane_clock, origin_frame));
             let dynamic_cutoff =
                 graph.is_some() || patch.is_some_and(|p| p.modulates(Parameter::Cutoff));
             let (harmonics, settings) = match patch {
@@ -791,11 +1032,7 @@ impl AudioRender {
             };
             let frame = |time: crate::common::fraction::Fraction| {
                 let seconds = clock.seconds(time.to_f64());
-                if spectra {
-                    (seconds * rate).round() as i64 - origin_frame
-                } else {
-                    ((seconds - origin) * rate).round() as i64
-                }
+                (seconds * rate).round() as i64 - origin_frame
             };
             let stage_pan = orchestral_pan(part, player, players) * width;
             let default_program = part_program(part);
@@ -806,42 +1043,37 @@ impl AudioRender {
                 None
             };
             let use_sampled = explicit_choice.is_some() || default_sf_path.is_some();
-            let base_program = track
-                .programs
-                .iter()
-                .rev()
-                .find(|(t, _)| t.to_f64() <= range.start)
-                .map(|(_, &p)| p)
-                .or_else(|| {
-                    track
-                        .notes
-                        .iter()
-                        .find(|n| {
-                            n.sounding_end.to_f64() > range.start && n.start.to_f64() < range.end
-                        })
-                        .and_then(|n| {
-                            track
-                                .programs
-                                .range(..=n.start)
-                                .next_back()
-                                .map(|(_, &p)| p)
-                        })
-                })
-                .or_else(|| part.midi_program().map(|p| p.saturating_sub(1)))
+            let base_program = part
+                .midi_program()
+                .map(|p| p.saturating_sub(1))
                 .or(default_program)
                 .unwrap_or(0);
             let mut sample_notes = Vec::new();
             let mut sample_controls = Vec::new();
             let mut pedal_spans: Vec<(i64, i64)> = Vec::new();
-            let mut starts_by_pitch: std::collections::HashMap<u8, Vec<i64>> =
-                std::collections::HashMap::new();
-            if use_sampled {
-                for &(time, event) in &track.midi_events {
-                    let t = time.to_f64();
-                    if t > range.end || t < range.start - 1.0 {
-                        continue;
+            let mut down_at = None;
+            let mut authored_expression = false;
+            for &(time, event) in &track.midi_events {
+                let at = frame(time);
+                match event {
+                    MidiEvent::Control(64, 64..) => {
+                        down_at.get_or_insert(at);
                     }
-                    let at = frame(time).max(0);
+                    MidiEvent::Control(64 | 121, _) => {
+                        authored_expression |= matches!(event, MidiEvent::Control(121, _));
+                        if let Some(start) = down_at.take() {
+                            if at > start {
+                                pedal_spans.push((start, at));
+                            }
+                        }
+                    }
+                    MidiEvent::Control(11 | 43, _) => authored_expression = true,
+                    _ => {}
+                }
+                if use_sampled && time.to_f64() <= range.end {
+                    if at < lead as i64 {
+                        charge_history(&mut controller_budget, 1)?;
+                    }
                     let kind = match event {
                         MidiEvent::Control(cc, val) => SampleControlKind::Control(cc, val),
                         MidiEvent::Bend(val) => SampleControlKind::Bend(val),
@@ -849,88 +1081,135 @@ impl AudioRender {
                     };
                     sample_controls.push(SampleControl { at, kind });
                 }
-            } else {
-                let mut down_at: Option<i64> = None;
-                for &(time, event) in &track.midi_events {
-                    if let MidiEvent::Control(64, val) = event {
-                        let at = frame(time);
-                        if val >= 64 {
-                            if down_at.is_none() {
-                                down_at = Some(at);
-                            }
-                        } else if let Some(start) = down_at.take() {
-                            if at > start {
-                                pedal_spans.push((start, at));
-                            }
-                        }
-                    }
-                }
-                if let Some(start) = down_at {
-                    pedal_spans.push((start, i64::MAX));
-                }
-                if !pedal_spans.is_empty() {
-                    for note in &track.notes {
-                        starts_by_pitch
-                            .entry(note.midi)
-                            .or_default()
-                            .push(frame(note.start));
-                    }
-                    for starts in starts_by_pitch.values_mut() {
-                        starts.sort_unstable();
-                    }
+            }
+            if let Some(start) = down_at {
+                pedal_spans.push((start, i64::MAX));
+            }
+            let mut starts_by_pitch = HashMap::<(u8, i16), Vec<i64>>::new();
+            if !use_sampled && !pedal_spans.is_empty() {
+                for note in &track.notes {
+                    starts_by_pitch
+                        .entry((note.midi, note.pitch.cents()))
+                        .or_default()
+                        .push(frame(note.start));
                 }
             }
             let mut current_pizz = false;
             let mut pizz_switches: Vec<(i64, bool, u8)> = Vec::new();
+            let expression_tail = if use_sampled
+                && track
+                    .notes
+                    .iter()
+                    .any(|n| n.start.to_f64() < range.end && !n.expression.is_empty())
+            {
+                let bank = if let Some(choice) = explicit_choice {
+                    project_bank(project, choice, &mut banks)?
+                } else {
+                    let path = default_sf_path.expect("sampled track has a bank");
+                    Arc::clone(match &default_bank {
+                        Some(bank) => bank,
+                        None => default_bank.insert(read_bank(path)?),
+                    })
+                };
+                expression_release(&bank, explicit_choice, base_program, track)?
+            } else {
+                0
+            };
             let mut attacks = modular::Alternator::new();
-            let tail = graph.map_or(0, modular::tail_frames);
+            let effects = modular::Effects::new(graph, matches!(mode, Mode::Live(_)));
+            let tail = effects.frames();
+            let plan = graph.map(|patch| {
+                modular::Plan::compile(patch, lane_clock.clone(), origin_frame, effects)
+            });
             for note in &track.notes {
                 // Performance notes are sorted and ties are already coalesced.
                 // Count exact starts *before* rounding to samples or clipping
                 // the audition range, even if the prior notes have gone quiet.
                 let alternate = graph.is_some() && attacks.attack(Some(note.start));
-                // A pedal-held Spectra voice can overlap a seek after its written gate.
-                if note.start.to_f64() >= range.end
-                    || (note.sounding_end.to_f64() <= range.start
-                        && (tail == 0 || frame(note.sounding_end) <= -tail)
-                        && (!spectra || pedal_spans.is_empty()))
-                {
-                    continue;
+                if note.start.to_f64() >= range.end {
+                    break;
                 }
                 let start = frame(note.start);
                 let mut end = frame(note.sounding_end);
-                if end <= start {
+                if end <= start || start >= gate_end as i64 {
                     continue;
                 }
-                if !use_sampled && !pedal_spans.is_empty() {
-                    let span = pedal_spans.partition_point(|&(_, up)| up <= start);
-                    if let Some(&(_, pedal_up)) =
-                        pedal_spans.get(span).filter(|&&(down, _)| down <= start)
-                    {
-                        let starts = &starts_by_pitch[&note.midi];
+                let span = pedal_spans.partition_point(|&(_, up)| up <= end);
+                let held_until = pedal_spans
+                    .get(span)
+                    .filter(|&&(down, _)| down <= end)
+                    .map_or(end, |&(_, up)| up);
+                let mut retire_at = held_until;
+                if use_sampled {
+                    if !note.expression.is_empty() {
+                        retire_at = held_until.saturating_add(expression_tail);
+                    }
+                    if retire_at <= -SAMPLE_RELEASE {
+                        continue;
+                    }
+                } else {
+                    if held_until > end {
+                        let starts = &starts_by_pitch[&(note.midi, note.pitch.cents())];
                         let next = starts.partition_point(|&at| at <= start);
                         let next_same = starts.get(next).copied().unwrap_or(i64::MAX);
                         let cap = start.saturating_add((4.5 * rate) as i64);
-                        let extended = pedal_up.min(next_same).min(cap);
-                        if extended > end {
-                            end = extended;
-                        }
+                        end = end.max(held_until.min(next_same).min(cap));
                     }
                     if end <= -tail {
                         continue;
                     }
                 }
+                let morph_frames = end - start;
+                if ring != 0 {
+                    end = end.min(gate_end as i64);
+                }
+                debug_assert!(end > start && end - start <= morph_frames);
+                let history = if use_sampled {
+                    // The sampler is charged per stream, not once per note in the chord.
+                    0
+                } else if let Some(plan) = &plan {
+                    plan.history_frames(start, end, lead as i64)
+                } else {
+                    (end.min(lead as i64) - start.max(0)).max(0)
+                };
+                let history = usize::try_from(history)
+                    .map_err(|_| invalid("Too much audio history to reconstruct"))?;
+                charge_history(&mut history_budget, history)?;
                 // Charge audible frames, including effect tails, after pedal,
                 // reattack and seek clipping, before allocating the voice.
                 if let Some(remaining) = &mut voice_budget {
-                    let length =
-                        (end.saturating_add(tail).min(frames as i64) - start.max(0)).max(0);
+                    charge_preview(remaining, history)?;
+                    let audible_end = end.saturating_add(tail).min(frames as i64);
+                    let length = (audible_end - start.max(lead as i64)).max(0);
                     charge_preview(remaining, length as usize)?;
                 }
                 if use_sampled {
+                    if start < lead as i64 {
+                        charge_history(&mut controller_budget, 2)?;
+                    }
+                    let expression = if note.expression.is_empty() {
+                        None
+                    } else {
+                        let points: Vec<_> = note
+                            .expression
+                            .iter()
+                            .map(|&(time, gain)| (frame(time), gain))
+                            .collect();
+                        let window = start..=end.min(frames as i64 - 1);
+                        Some(SampleExpression::prepare(
+                            &points,
+                            window,
+                            lead as i64,
+                            authored_expression,
+                            &mut controller_budget,
+                            &mut expression_budget,
+                        )?)
+                    };
                     sample_notes.push(SampleNote {
                         start,
                         end,
+                        retire_at,
+                        expression,
                         key: note.midi,
                         cents: note.pitch.cents(),
                         velocity: note.velocity,
@@ -949,46 +1228,12 @@ impl AudioRender {
                     }
                     if note.articulation == crate::performance::PerformanceArticulation::Muted {
                         sample_controls.push(SampleControl {
-                            at: start.max(0),
+                            at: start,
                             kind: SampleControlKind::Control(74, 28),
                         });
                         sample_controls.push(SampleControl {
-                            at: end.max(0),
-                            kind: SampleControlKind::Control(74, 64),
-                        });
-                    }
-                    if !note.expression.is_empty() {
-                        let expr_frames: Vec<(i64, f64)> = note
-                            .expression
-                            .iter()
-                            .map(|&(t, gain)| (frame(t), gain))
-                            .collect();
-                        let mut f = start.max(0);
-                        while f <= end {
-                            let next = expr_frames.partition_point(|(at, _)| *at <= f);
-                            let gain = match (
-                                next.checked_sub(1).and_then(|i| expr_frames.get(i)),
-                                expr_frames.get(next),
-                            ) {
-                                (Some(&(s, g0)), Some(&(e, g1))) if e > s => {
-                                    g0 + (g1 - g0) * ((f - s) as f64 / (e - s) as f64)
-                                }
-                                (Some(&(_, g)), _) => g,
-                                _ => 1.0,
-                            };
-                            let cc_val = (gain * 100.0).round().clamp(1.0, 127.0) as u8;
-                            sample_controls.push(SampleControl {
-                                at: f,
-                                kind: SampleControlKind::Control(11, cc_val),
-                            });
-                            if f == end {
-                                break;
-                            }
-                            f = (f + 512).min(end);
-                        }
-                        sample_controls.push(SampleControl {
                             at: end,
-                            kind: SampleControlKind::Control(11, 100),
+                            kind: SampleControlKind::Control(74, 64),
                         });
                     }
                     continue;
@@ -1043,12 +1288,12 @@ impl AudioRender {
                 tones.push(Tone {
                     start,
                     end,
+                    morph_frames,
                     alternate,
                     step: std::f64::consts::TAU * hz / rate,
                     velocity: f64::from(note.velocity) / 127.0,
                     motion: motion.clone(),
-                    written_delta: written_offset + note.written_start.to_f64()
-                        - note.start.to_f64(),
+                    written_offset,
                     expression: note
                         .expression
                         .iter()
@@ -1060,24 +1305,24 @@ impl AudioRender {
                     partials,
                 });
             }
-            if let Some(patch) = graph {
-                let stream = LiveRender::prepare(
-                    patch,
-                    Arc::clone(&clock),
-                    origin_frame,
-                    frames,
-                    tones.split_off(first_tone),
-                )
-                .map_err(invalid)?;
+            if let Some(plan) = plan {
+                let stream = LiveRender::prepare(plan, frames, tones.split_off(first_tone))
+                    .map_err(invalid)?;
                 modular_budget = modular_budget.checked_sub(stream.cost()).ok_or_else(|| {
                     invalid("Too many simultaneous modular voices and effects. Render a smaller section.")
                 })?;
                 modular.push(Mutex::new(stream));
             }
             if !sample_notes.is_empty() {
-                if let Some(choice) = explicit_choice {
+                if ring != 0 {
+                    sample_controls.push(SampleControl {
+                        at: gate_end as i64,
+                        kind: SampleControlKind::Control(64, 0),
+                    });
+                }
+                let track = if let Some(choice) = explicit_choice {
                     let bank = project_bank(project, choice, &mut banks)?;
-                    sampled.push(Mutex::new(SampleTrack::new_with_options(
+                    SampleTrack::new_with_options(
                         &bank,
                         choice.clone(),
                         sample_notes,
@@ -1085,7 +1330,7 @@ impl AudioRender {
                         options.enable_sf_effects,
                         stage_pan,
                         false,
-                    )?));
+                    )?
                 } else if let Some(sf_path) = default_sf_path {
                     let bank = if let Some(cached) = &default_bank {
                         cached
@@ -1118,9 +1363,11 @@ impl AudioRender {
                         }
                     };
                     for (time, &prog) in &track.programs {
-                        let t = time.to_f64();
-                        if t > range.end || t < range.start - 1.0 {
-                            continue;
+                        if time.to_f64() > range.end {
+                            break;
+                        }
+                        if frame(*time) < lead as i64 {
+                            charge_history(&mut controller_budget, 1)?;
                         }
                         sample_controls.push(SampleControl {
                             at: frame(*time),
@@ -1146,7 +1393,7 @@ impl AudioRender {
                         bank: 0,
                         program: base_program.saturating_add(1).clamp(1, 128),
                     };
-                    sampled.push(Mutex::new(SampleTrack::new_with_options(
+                    SampleTrack::new_with_options(
                         bank,
                         choice,
                         sample_notes,
@@ -1154,8 +1401,12 @@ impl AudioRender {
                         options.enable_sf_effects,
                         stage_pan,
                         true,
-                    )?));
-                }
+                    )?
+                } else {
+                    unreachable!("sample notes require a selected bank")
+                };
+                let track = track.with_history(origin_frame, lead, &mut history_budget)?;
+                sampled.push(Mutex::new(track));
             }
         }
         tones.sort_by_key(|tone| tone.start);
@@ -1175,7 +1426,8 @@ impl AudioRender {
         });
         let use_limiter = reverb_wet > 0.0 || options.default_soundfont.is_some();
         Ok(Self {
-            frames,
+            frames: frames - lead,
+            lead,
             tones,
             latest_ends,
             sampled,
@@ -1190,16 +1442,43 @@ impl AudioRender {
     }
 
     /// Write the requested frames to the leading portion of two equally sized channel buffers.
+    /// An over-budget jump clears the buffers and returns zero. Use `try_fill` for diagnostics.
     pub fn fill(&self, start: usize, left: &mut [f32], right: &mut [f32]) -> usize {
-        let length = left
-            .len()
-            .min(right.len())
-            .min(self.frames.saturating_sub(start));
-        if length == 0 {
-            return 0;
-        }
-        left[..length].fill(0.0);
-        right[..length].fill(0.0);
+        self.try_fill(start, left, right).unwrap_or(0)
+    }
+
+    /// As `fill`, but report a discontinuous seek beyond the history budget.
+    pub fn try_fill(&self, start: usize, left: &mut [f32], right: &mut [f32]) -> Result<usize> {
+        self.fill_inner(start, left, right, None, 1.0)
+    }
+
+    /// Render the same protected samples as `fill`, additionally measuring the raw mix.
+    pub fn fill_metered(
+        &self,
+        start: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) -> (usize, MixMeter) {
+        let mut meter = MixMeter::default();
+        let length = self
+            .fill_inner(start, left, right, Some(&mut meter), 1.0)
+            .unwrap_or(0);
+        (length, meter)
+    }
+
+    fn mix(
+        &self,
+        start: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        budget: &mut usize,
+    ) -> Result<()> {
+        let length = left.len();
+        let frames = self.frames + self.lead;
+        debug_assert_eq!(length, right.len());
+        debug_assert!(start <= frames && length <= frames - start);
+        left.fill(0.0);
+        right.fill(0.0);
         let first = start as i64;
         let last = (start + length) as i64;
         let begin = self.latest_ends.partition_point(|&end| end <= first);
@@ -1209,7 +1488,7 @@ impl AudioRender {
             }
             let (l_gain, r_gain) = tone.pan_gains();
             for frame in first.max(tone.start)..last.min(tone.end) {
-                let sample = tone.sample(frame, self.frames as i64);
+                let sample = tone.sample(frame, frames as i64);
                 let index = (frame - first) as usize;
                 left[index] += sample * l_gain;
                 right[index] += sample * r_gain;
@@ -1218,35 +1497,98 @@ impl AudioRender {
         // Only the random-access, shared offline renderer synchronizes. The
         // real-time stream is extracted by value before the callback starts.
         for stream in &self.modular {
-            stream.lock().unwrap_or_else(|p| p.into_inner()).mix(
-                start,
-                &mut left[..length],
-                &mut right[..length],
-            );
+            stream
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .mix_offline(start, left, right, budget)
+                .map_err(invalid)?;
         }
         for track in &self.sampled {
-            track
+            let mut track = track
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .mix(
-                    start,
-                    &mut left[..length],
-                    &mut right[..length],
-                    self.frames,
-                );
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            track.seek(start, budget)?;
+            track.mix(start, left, right, frames);
         }
+        Ok(())
+    }
+
+    fn fill_inner(
+        &self,
+        start: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        meter: Option<&mut MixMeter>,
+        linear_gain: f32,
+    ) -> Result<usize> {
+        debug_assert!(linear_gain > 0.0 && linear_gain <= 1.0);
+        let length = left
+            .len()
+            .min(right.len())
+            .min(self.frames.saturating_sub(start));
+        if length == 0 {
+            return Ok(0);
+        }
+        let left = &mut left[..length];
+        let right = &mut right[..length];
+        if let Err(error) = self.mix_room(start, left, right) {
+            left.fill(0.0);
+            right.fill(0.0);
+            return Err(error);
+        }
+        if let Some(meter) = meter {
+            for sample in left.iter().chain(right.iter()) {
+                let peak = sample.abs();
+                if !peak.is_finite() {
+                    return Err(invalid("Non-finite sample in the audio mix"));
+                }
+                meter.peak = meter.peak.max(peak);
+                meter.overloads += usize::from(peak > 1.0);
+            }
+        }
+        for sample in left.iter_mut().chain(right.iter_mut()) {
+            let value = *sample * linear_gain;
+            *sample = if self.use_limiter {
+                soft_limit(value)
+            } else {
+                value.clamp(-1.0, 1.0)
+            };
+        }
+        Ok(length)
+    }
+
+    fn mix_room(&self, start: usize, left: &mut [f32], right: &mut [f32]) -> Result<()> {
+        let length = left.len();
+        let mut budget = HISTORY_BUDGET;
         if let Some(reverb) = &self.reverb {
             let mut state = reverb
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if start != state.position {
+            let target = start + self.lead;
+            if target != state.position {
                 state.verb.reset();
-                state.position = start;
+                state.position = 0;
+                let (mut l, mut r) = ([0.0; 1024], [0.0; 1024]);
+                let mut at = target.saturating_sub(ROOM_HISTORY);
+                while at < target {
+                    let n = (target - at).min(l.len());
+                    debug_assert!(n > 0 && n <= r.len());
+                    self.mix(at, &mut l[..n], &mut r[..n], &mut budget)?;
+                    state.verb.process(&mut l[..n], &mut r[..n]);
+                    at += n;
+                    state.position = at;
+                }
             }
-            state
-                .verb
-                .process(&mut left[..length], &mut right[..length]);
-            state.position = start + length;
+            self.mix(target, left, right, &mut budget)?;
+            state.verb.process(left, right);
+            state.position = target + length;
+            if self.lead > 0 {
+                for i in 0..length.min(160usize.saturating_sub(start)) {
+                    let edge = (start + i + 1) as f32 / 160.0;
+                    left[i] *= edge;
+                    right[i] *= edge;
+                }
+            }
             let tail_start = self.frames.saturating_sub(160);
             let end = start + length;
             if end > tail_start {
@@ -1257,27 +1599,56 @@ impl AudioRender {
                     right[idx] *= edge;
                 }
             }
-        }
-        if self.use_limiter {
-            for sample in left[..length].iter_mut().chain(&mut right[..length]) {
-                *sample = soft_limit(*sample);
-            }
         } else {
-            for sample in left[..length].iter_mut().chain(&mut right[..length]) {
-                *sample = sample.clamp(-1.0, 1.0);
-            }
+            self.mix(start, left, right, &mut budget)?;
         }
-        length
+        Ok(())
     }
 
     /// Stream a stereo Float32 RIFF/WAVE file without buffering the complete piece.
     pub fn write_wav(&self, output: &mut dyn Write) -> Result<()> {
+        self.stream_wav(output, None).map(|_| ())
+    }
+
+    /// Stream a metered WAV. `SafePeak` makes two bounded-memory passes over
+    /// the same prepared render, including its ring-out, without boosting quiet music.
+    pub fn write_wav_with_gain(&self, output: &mut dyn Write, gain: WavGain) -> Result<WavReport> {
+        self.stream_wav(output, Some(gain))
+    }
+
+    fn stream_wav(&self, output: &mut dyn Write, gain: Option<WavGain>) -> Result<WavReport> {
         let size = u32::try_from(self.frames.saturating_mul(8))
             .ok()
             .filter(|size| *size <= u32::MAX - 48)
             .ok_or_else(|| {
                 invalid("The render is too large for WAV. Export a movement or player.")
             })?;
+        let mut left = vec![0.0; BLOCK];
+        let mut right = vec![0.0; BLOCK];
+        let linear_gain = match gain.unwrap_or_default() {
+            WavGain::Unity => 1.0,
+            WavGain::AttenuateDb(db) => {
+                if !(-96.0..=0.0).contains(&db) {
+                    return Err(invalid("Choose a WAV gain between -96 and 0 dB"));
+                }
+                10.0_f32.powf(db / 20.0)
+            }
+            WavGain::SafePeak => {
+                let mut meter = MixMeter::default();
+                for at in (0..self.frames).step_by(BLOCK) {
+                    let n = self.fill_inner(at, &mut left, &mut right, Some(&mut meter), 1.0)?;
+                    debug_assert_eq!(n, BLOCK.min(self.frames - at));
+                }
+                let ceiling = 10.0_f32.powf(-1.0 / 20.0);
+                ceiling / meter.peak.max(ceiling)
+            }
+        };
+        debug_assert!(linear_gain > 0.0 && linear_gain <= 1.0);
+        let mut report = WavReport {
+            input: MixMeter::default(),
+            linear_gain,
+            output_peak: 0.0,
+        };
         let failure = |error| invalid(format!("Could not write audio: {error}"));
         let mut header = b"RIFF".to_vec();
         header.extend((size + 48).to_le_bytes());
@@ -1295,19 +1666,31 @@ impl AudioRender {
         header.extend(b"data");
         header.extend(size.to_le_bytes());
         output.write_all(&header).map_err(failure)?;
-        let mut left = vec![0.0; BLOCK];
-        let mut right = vec![0.0; BLOCK];
         let mut bytes = Vec::with_capacity(BLOCK * 8);
         for position in (0..self.frames).step_by(BLOCK) {
-            let count = self.fill(position, &mut left, &mut right);
+            let count = self.fill_inner(
+                position,
+                &mut left,
+                &mut right,
+                gain.map(|_| &mut report.input),
+                linear_gain,
+            )?;
+            debug_assert_eq!(count, BLOCK.min(self.frames - position));
+            if gain == Some(WavGain::SafePeak) && report.input.peak * linear_gain > 1.0 {
+                return Err(invalid("The mix changed during WAV peak measurement"));
+            }
             bytes.clear();
             for (&left, &right) in left[..count].iter().zip(&right[..count]) {
+                if gain.is_some() {
+                    report.output_peak = report.output_peak.max(left.abs()).max(right.abs());
+                }
                 bytes.extend(left.to_le_bytes());
                 bytes.extend(right.to_le_bytes());
             }
+            debug_assert_eq!(bytes.len(), count * 8);
             output.write_all(&bytes).map_err(failure)?;
         }
-        Ok(())
+        Ok(report)
     }
 }
 
@@ -1561,11 +1944,12 @@ fn preview_tone(
     Tone {
         start: 0,
         end: frames,
+        morph_frames: frames,
         alternate: false,
         step: std::f64::consts::TAU * hz / f64::from(SAMPLE_RATE),
         velocity: f64::from(velocity) / 127.0,
         motion,
-        written_delta: 0.0,
+        written_offset: 0.0,
         expression: vec![],
         left: true,
         pan: None,
@@ -1586,7 +1970,13 @@ pub(crate) fn preview_patch(patch: &Patch, midi: u8, velocity: u8, seconds: f64)
         patch.graph.is_some() || patch.modulates(Parameter::Cutoff),
     );
     if patch.graph.is_some() {
-        let mut stream = LiveRender::prepare(patch, clock, 0, frames as usize, vec![tone])
+        let plan = modular::Plan::compile(
+            patch,
+            LaneClock::Written(clock),
+            0,
+            modular::Effects::new(Some(patch), false),
+        );
+        let mut stream = LiveRender::prepare(plan, frames as usize, vec![tone])
             .expect("one validated note at the beginning of the range");
         stream.mono_preview();
         let mut left = vec![0.0; frames as usize];
@@ -1660,11 +2050,12 @@ mod tests {
             let tone = Tone {
                 start: 0,
                 end,
+                morph_frames: end,
                 alternate: false,
                 step: std::f64::consts::TAU * hz / rate,
                 velocity: 1.0,
                 motion: None,
-                written_delta: 0.0,
+                written_offset: 0.0,
                 left: true,
                 pan: None,
                 expression: Vec::new(),

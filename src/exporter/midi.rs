@@ -1,10 +1,11 @@
-use super::Exporter;
+use super::{DeliveryReport, Exporter};
 use crate::common::fraction::Fraction;
 use crate::core::{Cue, MetadataKey, MetadataValue, MidiEvent, Part, Score};
 use crate::errors::Result;
 use crate::performance::{
     controller_default, invalid, Performance, PerformanceNote, PerformanceTrack,
 };
+use crate::spectra::AutomationScope;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -38,6 +39,64 @@ fn ticks(time: Fraction) -> u64 {
 
 fn release_tick(note: &PerformanceNote, start: u64) -> u64 {
     ticks(note.sounding_end).max(start + 1).min(ticks(note.end))
+}
+
+fn in_clip(note: &PerformanceNote, (origin, limit): (u64, u64)) -> bool {
+    let start = ticks(note.start);
+    start < limit && release_tick(note, start) > origin
+}
+
+fn clip_gain(note: &PerformanceNote, clip: (u64, u64)) -> bool {
+    let points = note.expression_points();
+    if points.is_empty() || !in_clip(note, clip) {
+        return false;
+    }
+    let (origin, limit) = clip;
+    points.windows(2).any(|pair| {
+        let (start, from) = pair[0];
+        let (end, to) = pair[1];
+        ticks(start) < limit && ticks(end) > origin && (from != 1.0 || to != 1.0)
+    }) || points
+        .last()
+        .is_some_and(|&(at, gain)| ticks(at) < limit && gain != 1.0)
+}
+
+fn inspect_clip(
+    report: &mut DeliveryReport,
+    clip: (u64, u64),
+    part: &Part,
+    movement: Fraction,
+    track: &PerformanceTrack,
+) {
+    let (origin, limit) = clip;
+    debug_assert!(origin < limit);
+    report.held_note_curves += track
+        .notes
+        .iter()
+        .filter(|note| clip_gain(note, clip))
+        .count();
+    for &(at, event) in &track.midi_events {
+        if ticks(at) >= limit {
+            break;
+        }
+        if let MidiEvent::Control(cc, _) = event {
+            report.controllers.insert(cc);
+        }
+    }
+    let mut part_end = None;
+    for (at, gesture) in part.automation() {
+        let start = movement + part.offset + at;
+        let end = match gesture.scope {
+            AutomationScope::Part => {
+                *part_end.get_or_insert_with(|| movement + part.total_duration())
+            }
+            AutomationScope::Phrase { duration } => start + duration,
+        };
+        debug_assert!(start < end);
+        if ticks(start) < limit && ticks(end) > origin {
+            report.include_gesture(&gesture.parameter);
+        }
+    }
 }
 
 fn delta(out: &mut Vec<u8>, mut value: u64) -> Result<()> {
@@ -103,12 +162,7 @@ fn route_tracks(
         let mut notes: Vec<_> = part
             .notes
             .iter()
-            .filter(|note| {
-                clip.is_none_or(|(origin, limit)| {
-                    let start = ticks(note.start);
-                    start < limit && release_tick(note, start) > origin
-                })
-            })
+            .filter(|note| clip.is_none_or(|span| in_clip(note, span)))
             .collect();
         notes.sort_by_key(|note| (note.start, note.midi));
         let base = notes
@@ -177,6 +231,32 @@ impl MidiExporter {
     /// Export one uniquely named player, with its original routing and the full passage clock.
     pub fn clip_player(score: &Score, start: f64, end: f64, player: &str) -> Result<Vec<u8>> {
         let (performance, _) = player_performance(score, false)?;
+        let index = Self::player_index(&performance, player)?;
+        Self::clip_tracks(&performance, start, end, Some(index))
+    }
+
+    /// Encode a written-time clip and report only its selected player and tick window.
+    pub fn clip_with_report(
+        score: &Score,
+        start: f64,
+        end: f64,
+        player: Option<&str>,
+    ) -> Result<(Vec<u8>, DeliveryReport)> {
+        let clip = Self::clip_ticks(score.total_duration(), start, end)?;
+        let mut report = DeliveryReport::default();
+        let (performance, _) = player_performance_with(score, false, |part, movement, track| {
+            if player.is_none_or(|name| name == track.name) {
+                inspect_clip(&mut report, clip, part, movement, track);
+            }
+        })?;
+        let index = player
+            .map(|name| Self::player_index(&performance, name))
+            .transpose()?;
+        let bytes = Self::encode(&performance, Some(clip), None, index)?;
+        Ok((bytes, report))
+    }
+
+    fn player_index(performance: &Performance, player: &str) -> Result<usize> {
         let mut matches = performance
             .tracks
             .iter()
@@ -188,7 +268,7 @@ impl MidiExporter {
         if matches.next().is_some() {
             return Err(invalid(format!("MIDI player name '{player}' is ambiguous")));
         }
-        Self::clip_tracks(&performance, start, end, Some(index))
+        Ok(index)
     }
 
     /// Export a passage in whole-note units, rebased to zero at the existing MIDI resolution.
@@ -202,11 +282,12 @@ impl MidiExporter {
         end: f64,
         player: Option<usize>,
     ) -> Result<Vec<u8>> {
-        if !start.is_finite()
-            || !end.is_finite()
-            || start < 0.0
-            || end > performance.length.to_f64()
-        {
+        let clip = Self::clip_ticks(performance.length, start, end)?;
+        Self::encode(performance, Some(clip), None, player)
+    }
+
+    fn clip_ticks(length: Fraction, start: f64, end: f64) -> Result<(u64, u64)> {
+        if !start.is_finite() || !end.is_finite() || start < 0.0 || end > length.to_f64() {
             return Err(invalid("MIDI passage is outside the score"));
         }
         let to_ticks = |time: f64| (time * f64::from(PPQ) * 4.0).round() as u64;
@@ -214,7 +295,7 @@ impl MidiExporter {
         if start >= end {
             return Err(invalid("Select a passage of at least one MIDI tick"));
         }
-        Self::encode(performance, Some((start, end)), None, player)
+        Ok((start, end))
     }
 
     fn encode(
@@ -857,10 +938,16 @@ pub struct MidiMpeExporter;
 
 impl Exporter for MidiMpeExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
-        let data = MidiExporter::export_mpe(score)?;
+        self.export_with_report(score, writer).map(drop)
+    }
+
+    fn export_with_report(&self, score: &Score, writer: &mut dyn Write) -> Result<DeliveryReport> {
+        let (performance, cue) = player_performance(score, true)?;
+        let data = MidiExporter::encode_mpe(&performance, cue.as_ref())?;
         writer
             .write_all(&data)
-            .map_err(|e| invalid(format!("Failed to write MPE MIDI: {e}")))
+            .map_err(|e| invalid(format!("Failed to write MPE MIDI: {e}")))?;
+        Ok(DeliveryReport::from_performance(&performance).with_score_controls(score))
     }
 
     fn file_extension(&self) -> &'static str {
@@ -930,6 +1017,14 @@ fn player_identity(part: &Part) -> Option<(bool, &str)> {
 }
 
 fn player_performance(score: &Score, delivery: bool) -> Result<(Performance, Option<Cue>)> {
+    player_performance_with(score, delivery, |_, _, _| {})
+}
+
+fn player_performance_with(
+    score: &Score,
+    delivery: bool,
+    mut inspect: impl FnMut(&Part, Fraction, &PerformanceTrack),
+) -> Result<(Performance, Option<Cue>)> {
     let (mut performance, movements) = if delivery {
         Performance::delivery_with_movements(score)?
     } else {
@@ -965,10 +1060,12 @@ fn player_performance(score: &Score, delivery: bool) -> Result<(Performance, Opt
             .iter()
             .zip(sources.by_ref().take(movement.tracks.len()))
         {
-            if let Some(id) = player_identity(part).filter(|id| !ambiguous.contains(id)) {
-                if id.0 {
-                    track.name = id.1.to_owned();
-                }
+            let identity = player_identity(part).filter(|id| !ambiguous.contains(id));
+            if let Some((true, name)) = identity {
+                track.name = name.to_owned();
+            }
+            inspect(part, movement.range.start, &track);
+            if let Some(id) = identity {
                 if let Some(&index) = players.get(&id) {
                     let player = &mut tracks[index];
                     if player.channel.is_some()
@@ -1013,11 +1110,16 @@ fn settings<T: Copy>(
 
 impl Exporter for MidiExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
+        self.export_with_report(score, writer).map(drop)
+    }
+
+    fn export_with_report(&self, score: &Score, writer: &mut dyn Write) -> Result<DeliveryReport> {
         let (performance, cue) = player_performance(score, true)?;
         let data = Self::encode(&performance, None, cue.as_ref(), None)?;
         writer
             .write_all(&data)
-            .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))
+            .map_err(|e| invalid(format!("Failed to write MIDI: {e}")))?;
+        Ok(DeliveryReport::from_performance(&performance).with_score_controls(score))
     }
 
     fn file_extension(&self) -> &'static str {

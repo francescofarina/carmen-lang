@@ -1,0 +1,63 @@
+include "palette.carmen";
+control electric(0, 0, 1);
+
+let drops = [1/8 d4 p staccato, 1/8 d4 mp staccato, 1/8 d4 mf staccato, 1/8 f4, 1/4 e4];
+let arc = [1/4 d3 p slur_start, 1/8 [a3, g], 1/4 f3 slur_end];
+let call = [1/8 d5 mp staccato, 1/8 d5 p staccato, 1/8 a5 mf slur_start, 1/8 g5, 1/4 f5 slur_end];
+let breath = [1/2 e5 mp tenuto, 1/8 d5 p, 1/8 ~];
+let pair = repeat(3/4 ~, 2);
+
+score "After Rain" {
+    @tempo 96;
+    @time_signature 3/4;
+    @key_signature "D minor";
+    timeline {
+        part "Piano" {
+            @midi_program 1;
+            if (electric == 1) { @synth porcelain; };
+            @rehearsal "Drops";
+            drops;
+            1/2 (a3, d4, f) mp tenuto; 1/4 ~;
+            @rehearsal "Bow";
+            pair;
+            @rehearsal "Call";
+            pair;
+            @rehearsal "Clearing";
+            1/8 [d4, a, f, e, d, a3] p;
+            1/2 (b3, d4, g) mp; 1/4 ~;
+            drops;
+            1/2 (a3, cs4, g) mp; 1/4 ~;
+            1/8 [d4, f, a, e5, d, a4] p;
+            1/2 (a3, d4, e) p; 1/4 ~;
+        };
+        part "Cello" {
+            @clef "bass";
+            @midi_program 43;
+            if (electric == 1) { @synth rosin; };
+            pair;
+            arc |> hairpin("crescendo");
+            breath |> transpose(-24);
+            pair;
+            3/4 d3 mp tenuto;
+            1/2 g2 p; 1/4 b2;
+            arc |> with_pitches([bb2, f3, e, d]);
+            1/2 a2 mf; 1/4 cs3;
+            @hairpin (0, 3/4, "diminuendo");
+            3/4 d3 mf;
+            1/2 d2 p; 1/4 ~;
+        };
+        part "Flute" {
+            @midi_program 74;
+            if (electric == 1) { @synth nightjar; };
+            pair; pair;
+            call;
+            breath;
+            1/4 ~; 1/8 e5 mp slur_start; 1/8 f5; 1/4 a5 slur_end;
+            1/2 b5 mf; 1/4 ~;
+            call;
+            breath;
+            1/4 a5 mp slur_start; 1/4 f5; 1/4 e5 slur_end;
+            1/2 d5 p; 1/4 ~;
+        };
+    };
+};

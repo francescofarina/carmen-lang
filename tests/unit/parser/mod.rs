@@ -125,6 +125,29 @@ mod expression_parsing_tests {
     }
 
     #[test]
+    fn pipe_spans_include_grouping_without_widening_the_identifier() {
+        for input in ["theme", "(theme)", "((theme))"] {
+            let first = format!("{input} |> transpose(2)");
+            let chain = format!("{first} |> retrograde()");
+            let source = format!("  {chain};");
+            let Statement::Expression(expr) = parse_first_statement(&source).unwrap().node else {
+                panic!("expected expression");
+            };
+            let text = |e: &SpannedExpression| &source[e.span.start.offset..e.span.end.offset];
+            assert_eq!(text(&expr), chain);
+            let Expression::Pipe { left, .. } = &expr.node else {
+                panic!("expected outer pipe");
+            };
+            assert_eq!(text(left), first);
+            let Expression::Pipe { left, .. } = &left.node else {
+                panic!("expected inner pipe");
+            };
+            assert!(matches!(&left.node, Expression::Identifier(name) if name == "theme"));
+            assert_eq!(text(left), "theme");
+        }
+    }
+
+    #[test]
     fn test_list_expression() {
         let expr = parse_expression_node("[1, 2, 3];").unwrap();
         assert!(matches!(expr, Expression::List { elements } if elements.len() == 3));

@@ -1,0 +1,33 @@
+// Raise the crest to forte without changing the filter or the cello pulse.
+control stronger(0, 0, 1);
+let crest = if (stronger == 1) { "f"; } else { "mf"; };
+let glass = spectra(
+    harmonics = [1, 0.52, 0.31, 0.12], attack = 15, release = 65,
+    notation = "technical"
+);
+let ascent = [1/4 [d4, f], 1/2 (a4, c5)];
+let held = [1/2 (a4, c5) tie, 1/2 (a4, c5)];
+let pulse = 1/4 [d3, a, f, a] pp;
+
+score "Tide Lines" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        @tempo (72, 5/2);
+        part "Glass" {
+            @synth glass;
+            ascent |> crescendo("p", crest) |> automate("cutoff", [(0, 450), (1, 3600)]);
+            1/1 d5;
+            @rehearsal "Ebb";
+            held |> diminuendo(crest, "pp");
+            1/1 d4;
+        };
+        part "Cello" {
+            @clef "bass";
+            @midi_program 43;
+            pulse; pulse;
+            @rehearsal "Ebb";
+            pulse; pulse;
+        };
+    };
+};

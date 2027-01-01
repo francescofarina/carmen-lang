@@ -194,6 +194,112 @@ pub(crate) fn cue<'a>(
         })
 }
 
+pub(crate) fn check_rehearsals(score: &super::Score) -> Result<()> {
+    for (timeline, movement) in score.timelines() {
+        let inherited = score
+            .context_changes
+            .iter()
+            .chain(movement.into_iter().flat_map(|m| &m.context_changes))
+            .chain(&timeline.context_changes);
+        let parts = timeline.parts.iter().flat_map(|part| {
+            part.context_changes
+                .iter()
+                .chain(part.staves.iter().flat_map(|staff| &staff.context_changes))
+        });
+        if inherited
+            .clone()
+            .chain(parts)
+            .any(|change| change.key == MetadataKey::Rehearsal)
+        {
+            let context: Vec<_> = inherited.cloned().collect();
+            rehearsal_marks(timeline, &context)?;
+        }
+    }
+    Ok(())
+}
+
+struct MarkSite {
+    owner: String,
+    at: Fraction,
+    source: Option<Span>,
+}
+
+fn mark_mismatch(
+    timeline: &Timeline,
+    context: &[ContextChange],
+    length: Fraction,
+    label: &str,
+    first: &MarkSite,
+    second: &MarkSite,
+) -> Result<()> {
+    let zero = Fraction::new(0, 1);
+    let mut meter = timeline_settings(timeline, context, "time signatures", |change| match change
+        .value
+    {
+        MetadataValue::TimeSignature(n, d) => Some((n, d)),
+        _ => None,
+    })?;
+    meter.entry(zero).or_insert((4, 4));
+    let pickup = timeline_pickup(timeline, context, &meter)?;
+    let free = free_meter_spans(timeline, context, length);
+    let grid = measures(length, &meter, pickup, "Rehearsal grid exceeds 10,000 bars")?;
+    let position = |site: &MarkSite| -> Result<(String, bool)> {
+        let at = site.at;
+        let source = site
+            .source
+            .map_or_else(String::new, |span| format!(" at {}", span.start));
+        let name = format!("{}{source}", site.owner);
+        if free.iter().any(|range| range.contains(&at)) {
+            return Ok((format!("{name}, free meter ({at} whole notes)"), false));
+        }
+        let bar = grid.partition_point(|measure| measure.start <= at);
+        debug_assert!((1..=grid.len()).contains(&bar));
+        let start = grid[bar - 1].start;
+        let (_, &(_, unit)) = meter.range(..=start).next_back().expect("opening meter");
+        let span = site
+            .source
+            .unwrap_or_else(|| Span::single(Position::start()));
+        let beat = ((at - start) * unit + 1).checked(span)?;
+        let beat = if beat.denominator == 1 {
+            beat.numerator.to_string()
+        } else {
+            beat.to_string()
+        };
+        Ok((
+            format!("{name}, bar {bar}, beat {beat} ({at} whole notes)"),
+            at == start,
+        ))
+    };
+    let (a, on_a) = position(first)?;
+    let (b, on_b) = position(second)?;
+    let (expected, actual, reference, conflict) = if on_b && !on_a {
+        (b, a, second, first)
+    } else {
+        (a, b, first, second)
+    };
+    let span = conflict
+        .source
+        .or(reference.source)
+        .unwrap_or_else(|| Span::single(Position::start()));
+    let delta = (first.at.max(second.at) - first.at.min(second.at)).checked(span)?;
+    let direction = if conflict.at < reference.at {
+        "early"
+    } else {
+        "late"
+    };
+    let units = if delta.numerator < delta.denominator {
+        "of a whole note"
+    } else if delta.numerator == delta.denominator {
+        "whole note"
+    } else {
+        "whole notes"
+    };
+    Err(ErrorSource::Music(format!(
+        "Rehearsal mark '{label}' occurs at more than one location in this movement. Expected {expected}; actual {actual}, {direction} by {delta} {units}. Check durations or rests before '{label}', or rename the mark for an independent entrance."
+    ))
+    .with_span(span))
+}
+
 pub(crate) fn rehearsal_marks(
     timeline: &Timeline,
     context: &[ContextChange],
@@ -201,36 +307,52 @@ pub(crate) fn rehearsal_marks(
     let zero = Fraction::new(0, 1);
     let span = Span::single(Position::start());
     let length = timeline.total_duration().checked(span)?;
-    let mut labels = BTreeMap::new();
+    let mut labels = BTreeMap::<String, MarkSite>::new();
     let mut marks = RehearsalMarks::new();
-    let mut add = |changes: &[ContextChange], offset: Fraction| -> Result<()> {
+    let mut add = |changes: &[ContextChange], offset: Fraction, owner: &str| -> Result<()> {
         for change in changes {
-            if let (MetadataKey::Rehearsal, MetadataValue::String(label)) =
-                (&change.key, &change.value)
-            {
-                let at = (change.time_offset + offset).checked(span)?;
-                if at >= length {
-                    return Err(ErrorSource::Music(format!(
-                        "Rehearsal mark '{label}' must start inside the movement"
-                    ))
-                    .with_span(span));
+            let (label, source) = match (&change.key, &change.value) {
+                (MetadataKey::Rehearsal, MetadataValue::String(label)) => (label, None),
+                (MetadataKey::Rehearsal, MetadataValue::Rehearsal(mark)) => {
+                    (&mark.label, Some(mark.source))
                 }
-                if let Some(previous) = labels.insert(label.clone(), at) {
-                    if previous == at {
-                        continue;
-                    }
-                    return Err(ErrorSource::Music(format!("Rehearsal mark '{label}' occurs at more than one location in this movement")).with_span(span));
-                }
-                marks.entry(at).or_default().push(label.clone());
+                _ => continue,
+            };
+            let at = (change.time_offset + offset).checked(source.unwrap_or(span))?;
+            if at >= length {
+                return Err(ErrorSource::Music(format!(
+                    "Rehearsal mark '{label}' must start inside the movement ({owner})"
+                ))
+                .with_span(source.unwrap_or(span)));
             }
+            let site = MarkSite {
+                owner: owner.to_owned(),
+                at,
+                source,
+            };
+            if let Some(previous) = labels.get(label) {
+                if previous.at != at {
+                    return mark_mismatch(timeline, context, length, label, previous, &site);
+                }
+                continue;
+            }
+            labels.insert(label.clone(), site);
+            marks.entry(at).or_default().push(label.clone());
         }
         Ok(())
     };
-    add(context, zero)?;
-    for part in &timeline.parts {
-        add(&part.context_changes, part.offset)?;
+    add(context, zero, "Timeline")?;
+    for (index, part) in timeline.parts.iter().enumerate() {
+        let name = part.name.as_deref().or(part.instrument.as_deref());
+        let owner = match (name, part.player_id()) {
+            (Some(name), Some(id)) if name != id => format!("{name} ({id})"),
+            (Some(name), _) | (_, Some(name)) => name.to_owned(),
+            _ => format!("Part {}", index + 1),
+        };
+        add(&part.context_changes, part.offset, &owner)?;
         for staff in &part.staves {
-            add(&staff.context_changes, part.offset)?;
+            let staff_name = format!("{owner}, staff {}", staff.number);
+            add(&staff.context_changes, part.offset, &staff_name)?;
         }
     }
     Ok(marks)
@@ -371,31 +493,59 @@ pub(crate) fn timeline_settings<T: Copy + PartialEq + std::fmt::Debug>(
         .collect()
 }
 
-pub(crate) fn hairpins<'a>(
+#[derive(PartialEq)]
+pub(crate) struct Hairpin {
+    pub range: Range<Fraction>,
+    pub crescendo: bool,
+    pub voice: Option<usize>,
+    pub target: Option<Box<super::DynamicGesture>>,
+}
+
+pub(crate) fn resolved_hairpins<'a>(
     context: impl Iterator<Item = (&'a ContextChange, Fraction)>,
     length: Fraction,
-) -> Result<Vec<(Range<Fraction>, bool)>> {
+) -> Result<Vec<Hairpin>> {
     let span = Span::single(Position::start());
     let mut result = Vec::new();
     for (change, shift) in context {
-        if let MetadataValue::Hairpin(start, end, crescendo) = change.value {
-            let base = (change.time_offset + shift).checked(span)?;
-            let range = (base + start).checked(span)?..(base + end).checked(span)?;
-            if range.end > length || range.start >= range.end {
-                return Err(crate::performance::invalid(
-                    "A hairpin must lie within its movement",
-                ));
-            }
-            result.push((range, crescendo));
+        let (start, end, crescendo, voice, target) = match change.value {
+            MetadataValue::Hairpin(start, end, crescendo) => (start, end, crescendo, None, None),
+            MetadataValue::VoiceHairpin {
+                voice,
+                start,
+                end,
+                crescendo,
+            } => (start, end, crescendo, Some(voice), None),
+            MetadataValue::TargetHairpin(ref gesture) => (
+                Fraction::new(0, 1),
+                gesture.duration,
+                gesture.from.to_velocity() < gesture.to.to_velocity(),
+                gesture.voice,
+                Some(gesture.clone()),
+            ),
+            _ => continue,
+        };
+        let base = (change.time_offset + shift).checked(span)?;
+        let range = (base + start).checked(span)?..(base + end).checked(span)?;
+        if range.end > length || range.start >= range.end {
+            return Err(crate::performance::invalid(
+                "A hairpin must lie within its movement",
+            ));
         }
+        result.push(Hairpin {
+            range,
+            crescendo,
+            voice,
+            target,
+        });
     }
-    result.sort_by_key(|(range, _)| range.start);
+    result.sort_by_key(|pin| pin.range.start);
     if result
         .windows(2)
-        .any(|pair| pair[0].0.end > pair[1].0.start)
+        .any(|pair| pair[0].range.end > pair[1].range.start)
     {
         return Err(crate::performance::invalid(
-            "Hairpins on the same staff cannot overlap",
+            "Hairpins on the same staff cannot overlap. Use separate staves for overlapping wedges.",
         ));
     }
     Ok(result)

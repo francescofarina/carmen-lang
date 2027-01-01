@@ -9,11 +9,11 @@ mod palette;
 pub use keyboard::KeyboardRender;
 
 use super::{
-    AudioRender, AudioRenderOptions, Clock, Envelope, Patch, Performance, Score, Span, Tone,
-    SAMPLE_RATE,
+    AudioRender, AudioRenderOptions, Clock, Envelope, LaneClock, Patch, Performance, Score, Span,
+    Tone, SAMPLE_RATE,
 };
 use crate::spectra::graph::{Graph, MAX_MODULES};
-use dsp::{Delay, Filter, Wave};
+use dsp::{Delay, Drive, Filter, Wave, DRIVE_LATENCY};
 use palette::{Bank, Cloud};
 use std::ops::Range;
 use std::sync::{
@@ -23,7 +23,7 @@ use std::sync::{
 
 const RATE: f64 = SAMPLE_RATE as f64;
 const MAX_VOICES: usize = 32;
-const MAX_HISTORY: i64 = 8_000_000;
+const MAX_RENDER_SLOTS: usize = MAX_VOICES * 2;
 const RAMP: u16 = 221;
 const UNSET: u32 = f32::NAN.to_bits();
 const MASTER: usize = 3;
@@ -52,21 +52,63 @@ impl<T: Eq> Alternator<T> {
     }
 }
 
-pub(super) fn tail_frames(patch: &Patch) -> i64 {
-    let Some(graph) = &patch.graph else {
-        return 0;
-    };
-    // Spare modules outside the signal path must never extend a dry voice.
-    graph
-        .order
-        .iter()
-        .map(|&i| match graph.modules[i].spec.kind {
-            "delay" | "reverb" => (1.5 * RATE) as i64,
-            "chorus" | "convolution" => 2205,
-            _ => 0,
-        })
-        .max()
-        .unwrap_or(0)
+#[derive(Default)]
+pub(super) struct Effects {
+    bypass: [bool; MAX_MODULES],
+    frames: i64,
+}
+
+impl Effects {
+    pub(super) fn new(patch: Option<&Patch>, live: bool) -> Self {
+        let mut effects = Self::default();
+        let Some(patch) = patch else {
+            return effects;
+        };
+        let Some(graph) = &patch.graph else {
+            return effects;
+        };
+        for &i in graph.order.iter().rev() {
+            let module = &graph.modules[i];
+            let tail = match module.spec.kind {
+                "delay" | "reverb" => super::MAX_RING_OUT_FRAMES as i64,
+                "chorus" | "convolution" => 2205,
+                "drive4x" => 0,
+                _ => continue,
+            };
+            let mix = module.first
+                + module
+                    .spec
+                    .params
+                    .iter()
+                    .position(|param| param.id == "mix")
+                    .expect("effect has a mix parameter");
+            let knob = &graph.knobs[mix];
+            debug_assert_eq!(knob.param.id, "mix");
+            // Preserve envelope placement. Only remove a terminal chain with no
+            // downstream state and no way for a control to open the wet path.
+            effects.bypass[i] = !live
+                && knob.value == 0.0
+                && !patch.lanes.iter().any(|lane| lane.parameter == knob.id)
+                && !graph
+                    .macros
+                    .iter()
+                    .any(|m| m.targets.iter().any(|&(j, _)| j == mix))
+                && graph.connections.iter().all(|c| {
+                    (c.to != i || c.port != "mix")
+                        && (c.from != i
+                            || graph.modules[c.to].spec.kind == "output"
+                            || effects.bypass[c.to])
+                });
+            if !effects.bypass[i] {
+                effects.frames = effects.frames.max(tail);
+            }
+        }
+        effects
+    }
+
+    pub(super) fn frames(&self) -> i64 {
+        self.frames
+    }
 }
 
 struct Control {
@@ -163,9 +205,11 @@ enum Op {
     Adsr,
     Mix,
     Gain,
+    Bypass,
     Filter,
     Delay(usize),
     Drive,
+    Drive4x,
     Chorus(usize),
     Convolution(usize),
     Reverb(usize, usize),
@@ -198,6 +242,7 @@ struct Storage {
     lines: Vec<usize>,
     clouds: usize,
     rooms: usize,
+    drive4x: bool,
 }
 
 impl Storage {
@@ -207,22 +252,30 @@ impl Storage {
     }
 }
 
-struct Plan {
+pub(super) struct Plan {
     nodes: Vec<Node>,
     storage: Storage,
     default_values: Vec<f64>,
     lanes: Vec<(usize, Vec<(f64, f64)>)>,
     macros: Vec<(usize, usize, f64)>,
     controls: LiveControls,
-    clock: Arc<Clock>,
+    clock: LaneClock,
     origin: i64,
     cutoff: f64,
     has_spectra: bool,
     tail_frames: i64,
-    has_tail: bool,
+    gate_before_effects: bool,
 }
 
 impl Plan {
+    fn latency(&self) -> i64 {
+        if self.storage.drive4x {
+            DRIVE_LATENCY as i64
+        } else {
+            0
+        }
+    }
+
     fn voice_cost(&self) -> usize {
         // Account for both history buffers and the CPU cost of denser nodes.
         // 690 samples/unit keeps the original 32-unit half-second delay cost.
@@ -232,6 +285,7 @@ impl Plan {
             .iter()
             .map(|node| match node.op {
                 Op::Granular(..) => 12,
+                Op::Drive4x => 8,
                 Op::Reverb(..) | Op::Convolution(_) => 5,
                 Op::Wavetable(_) | Op::Chorus(_) | Op::Pluck(..) => 3,
                 _ => 1,
@@ -241,7 +295,8 @@ impl Plan {
     }
 
     fn needs_history(&self) -> bool {
-        !self.storage.lines.is_empty()
+        self.storage.drive4x
+            || !self.storage.lines.is_empty()
             || self.nodes.iter().any(|node| {
                 matches!(
                     node.op,
@@ -251,6 +306,28 @@ impl Plan {
     }
 
     fn new(patch: &Patch, clock: Arc<Clock>, origin: i64) -> Self {
+        Self::compile(
+            patch,
+            LaneClock::Written(clock),
+            origin,
+            Effects::new(Some(patch), true),
+        )
+    }
+
+    pub(super) fn history_frames(&self, start: i64, end: i64, lead: i64) -> i64 {
+        debug_assert!(end > start && lead >= 0);
+        let room = (lead.min(end + self.tail_frames) - start.max(0)).max(0);
+        let input_at = self.latency();
+        let chase = if start < input_at && self.needs_history() {
+            input_at - start
+        } else {
+            0
+        };
+        debug_assert!(room <= lead && chase >= 0);
+        room + chase
+    }
+
+    pub(super) fn compile(patch: &Patch, clock: LaneClock, origin: i64, effects: Effects) -> Self {
         let control = |id: &str, min, max| Control {
             id: id.to_owned(),
             min,
@@ -267,7 +344,8 @@ impl Plan {
         let mut lanes = vec![];
         let mut nodes = vec![];
         let mut storage = Storage::default();
-        let tail_frames = tail_frames(patch);
+        let tail_frames = effects.frames();
+        let mut gate_before_effects = false;
         if let Some(graph) = &patch.graph {
             for (i, k) in graph.knobs.iter().enumerate() {
                 controls.push(control(&k.id, k.param.min, k.param.max));
@@ -290,17 +368,28 @@ impl Plan {
                 let m = &graph.modules[index];
                 let is_tail_fx =
                     matches!(m.spec.kind, "delay" | "reverb" | "chorus" | "convolution");
+                gate_before_effects |= is_tail_fx;
                 let from_tail = graph.connections.iter().any(|c| {
                     c.to == index && m.spec.audio.contains(&c.port.as_str()) && post_tail[c.from]
                 });
                 post_tail[index] = is_tail_fx || from_tail;
             }
             for &index in &graph.order {
-                nodes.push(Node::compile(graph, index, &mut storage, &post_tail));
+                nodes.push(Node::compile(
+                    graph,
+                    index,
+                    &mut storage,
+                    &post_tail,
+                    effects.bypass[index],
+                ));
             }
         }
         let has_spectra = nodes.is_empty() || nodes.iter().any(|n| matches!(n.op, Op::Spectra));
         debug_assert!(nodes.len() <= MAX_MODULES);
+        debug_assert_eq!(
+            nodes.iter().filter(|n| matches!(n.op, Op::Drive4x)).count(),
+            usize::from(storage.drive4x)
+        );
         debug_assert!(tail_frames >= 0);
         Self {
             nodes,
@@ -314,7 +403,7 @@ impl Plan {
             cutoff: patch.settings.lowpass_hz,
             has_spectra,
             tail_frames,
-            has_tail: tail_frames > 0,
+            gate_before_effects,
         }
     }
 
@@ -381,8 +470,7 @@ impl Plan {
         }
         params.copy_from_slice(&self.default_values);
         if !self.lanes.is_empty() {
-            let time =
-                self.clock.score_time((self.origin + frame) as f64 / RATE) + tone.written_delta;
+            let time = self.clock.at(self.origin + frame) + tone.written_offset;
             for (i, points) in &self.lanes {
                 params[*i] = super::interpolate(points, time);
             }
@@ -475,8 +563,18 @@ impl Plan {
                 ),
                 Op::Mix => input(0) * (1.0 - p(0)) + input(1) * p(0),
                 Op::Gain => input(0) * p(0),
+                Op::Bypass => input(0),
                 Op::Filter => state.filters[i].tick(input(0), p(0), p(1)),
                 Op::Drive => dsp::drive(input(0), p(0), p(1)),
+                Op::Drive4x => {
+                    let insert = state.insert.as_mut().expect("prepared final insert");
+                    let x = if frame < tone.end + self.tail_frames {
+                        input(0)
+                    } else {
+                        0.0
+                    };
+                    insert.drive.tick(x, p(0), p(1))
+                }
                 Op::Delay(slot) => state.delays[slot].tick(input(0), p(0), p(1), p(2)),
                 Op::Chorus(slot) => {
                     palette::chorus(&mut state.delays[slot], phase, input(0), p(0), p(1), p(2))
@@ -493,14 +591,26 @@ impl Plan {
                     palette::convolve(&mut state.delays[slot], input(0), p(0), p(1))
                 }
                 Op::Output => {
-                    state.pan = p(1) as f32;
-                    let sample = if self.has_tail {
-                        let tail_fade =
-                            ((tone.end + self.tail_frames - frame) as f64 / 220.0).clamp(0.0, 1.0);
-                        shape.tail_level * tail_fade * gain * (input(0) * p(0)).clamp(-1.0, 1.0)
+                    let gain = if self.gate_before_effects {
+                        let tail_fade = if self.tail_frames == 0 {
+                            1.0
+                        } else {
+                            ((tone.end + self.tail_frames - frame) as f64 / 220.0).clamp(0.0, 1.0)
+                        };
+                        shape.tail_level * tail_fade * gain
                     } else {
-                        shape.level * gain * (input(0) * p(0)).clamp(-1.0, 1.0)
+                        shape.level * gain
                     };
+                    let mut output = Output {
+                        gain,
+                        level: p(0),
+                        pan: p(1) as f32,
+                    };
+                    if let Some(insert) = &mut state.insert {
+                        output = insert.align(output);
+                    }
+                    state.pan = output.pan;
+                    let sample = output.gain * (input(0) * output.level).clamp(-1.0, 1.0);
                     let out = sample as f32;
                     debug_assert!(out.is_finite());
                     return out;
@@ -518,6 +628,7 @@ impl Node {
         index: usize,
         storage: &mut Storage,
         post_tail: &[bool; MAX_MODULES],
+        bypass: bool,
     ) -> Self {
         let m = &graph.modules[index];
         let seed = || {
@@ -525,6 +636,7 @@ impl Node {
                 .fold(0u32, |s, b| s.wrapping_mul(16777619) ^ u32::from(b))
         };
         let op = match m.spec.kind {
+            _ if bypass => Op::Bypass,
             "spectra" => Op::Spectra,
             "sine" => Op::Oscillator(Wave::Sine),
             "saw" => Op::Oscillator(Wave::Saw),
@@ -544,6 +656,11 @@ impl Node {
             "gain" => Op::Gain,
             "filter" => Op::Filter,
             "drive" => Op::Drive,
+            "drive4x" => {
+                debug_assert!(!storage.drive4x);
+                storage.drive4x = true;
+                Op::Drive4x
+            }
             "delay" => Op::Delay(storage.line(dsp::DELAY_SAMPLES)),
             "chorus" => Op::Chorus(storage.line(1280)),
             "convolution" => Op::Convolution(storage.line(947)),
@@ -597,6 +714,30 @@ impl Node {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Output {
+    gain: f64,
+    level: f64,
+    pan: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct DriveInsert {
+    drive: Drive,
+    output: [Output; DRIVE_LATENCY],
+}
+
+impl DriveInsert {
+    fn align(&mut self, current: Output) -> Output {
+        debug_assert!(current.gain.is_finite() && (0.0..=1.0).contains(&current.level));
+        debug_assert!((-1.0..=1.0).contains(&current.pan));
+        let delayed = self.output[0];
+        self.output.copy_within(1.., 0);
+        self.output[DRIVE_LATENCY - 1] = current;
+        delayed
+    }
+}
+
 #[derive(Clone)]
 struct Voice {
     note: Option<usize>,
@@ -605,6 +746,7 @@ struct Voice {
     delays: Vec<Delay>,
     clouds: Vec<Cloud>,
     rooms: Vec<[f64; 4]>,
+    insert: Option<Box<DriveInsert>>,
     pan: f32,
 }
 
@@ -621,6 +763,7 @@ impl Voice {
                 .collect(),
             clouds: vec![Cloud::default(); storage.clouds],
             rooms: vec![[0.0; 4]; storage.rooms],
+            insert: storage.drive4x.then(Box::default),
             pan: 0.0,
         }
     }
@@ -636,6 +779,9 @@ impl Voice {
         self.filters.fill(Filter::default());
         self.clouds.fill(Cloud::default());
         self.rooms.fill([0.0; 4]);
+        if let Some(insert) = &mut self.insert {
+            **insert = DriveInsert::default();
+        }
         for delay in &mut self.delays {
             delay.reset();
         }
@@ -648,6 +794,10 @@ impl Voice {
             self.filters = source.filters;
             self.clouds.copy_from_slice(&source.clouds);
             self.rooms.copy_from_slice(&source.rooms);
+            debug_assert_eq!(self.insert.is_some(), source.insert.is_some());
+            if let (Some(dst), Some(src)) = (&mut self.insert, &source.insert) {
+                **dst = **src;
+            }
             for (dst, src) in self.delays.iter_mut().zip(&source.delays) {
                 dst.copy_from(src);
             }
@@ -672,7 +822,8 @@ impl Voice {
     }
 }
 
-/// Prepared, single-owner stereo stream for a live score track.
+/// Prepared, single-owner stereo stream for a live score track. A final
+/// `drive4x` insert reads four frames ahead to preserve score timing.
 pub struct LiveRender {
     frames: usize,
     position: usize,
@@ -690,6 +841,7 @@ pub struct LiveRender {
 
 impl LiveRender {
     /// Prepare off the audio thread. `range` is in absolute whole notes.
+    /// The preset contains only shared lanes; rebind gestures from this score track.
     pub fn new(
         score: &Score,
         performance: &Performance,
@@ -698,7 +850,7 @@ impl LiveRender {
         patch_json: &str,
         stereo_width: f32,
     ) -> Result<Self, String> {
-        let patch = Patch::from_json(patch_json)?;
+        let patch = Patch::from_json_for_track(patch_json, score, track)?;
         let options = AudioRenderOptions {
             stereo_width,
             ..Default::default()
@@ -720,32 +872,31 @@ impl LiveRender {
             .ok_or_else(|| "Select an existing score track".into())
     }
 
-    pub(super) fn prepare(
-        patch: &Patch,
-        clock: Arc<Clock>,
-        origin: i64,
-        frames: usize,
-        mut notes: Vec<Tone>,
-    ) -> Result<Self, String> {
+    pub(super) fn prepare(plan: Plan, frames: usize, mut notes: Vec<Tone>) -> Result<Self, String> {
         notes.sort_by_key(|n| n.start);
-        let plan = Plan::new(patch, clock, origin);
-        let mut ends = Vec::new();
+        let latency = plan.latency();
+        let mut ends = Vec::<i64>::with_capacity(MAX_RENDER_SLOTS);
         let mut slots = Vec::with_capacity(notes.len());
         for note in &notes {
-            let tail_end = note.end + plan.tail_frames;
+            let held = ends.iter().filter(|&&end| end > note.start).count();
+            if held >= MAX_VOICES {
+                return Err(format!(
+                    "Modular voices exceed {MAX_VOICES} simultaneous notes on a track"
+                ));
+            }
             let slot = ends
                 .iter()
-                .position(|end| *end <= note.start)
+                .position(|end| *end + plan.tail_frames <= note.start - latency)
                 .unwrap_or(ends.len());
             if slot == ends.len() {
-                if slot == MAX_VOICES {
+                if slot == MAX_RENDER_SLOTS {
                     return Err(format!(
-                        "Modular voices exceed {MAX_VOICES} simultaneous notes on a track"
+                        "Modular notes and ringing effects exceed {MAX_RENDER_SLOTS} slots on a track"
                     ));
                 }
-                ends.push(tail_end);
+                ends.push(note.end);
             } else {
-                ends[slot] = tail_end;
+                ends[slot] = note.end;
             }
             slots.push(slot);
         }
@@ -754,7 +905,7 @@ impl LiveRender {
         }
         let voices: Vec<_> = (0..ends.len()).map(|_| Voice::new(&plan.storage)).collect();
         debug_assert!(frames > 0);
-        debug_assert!(voices.len() <= MAX_VOICES);
+        debug_assert!(voices.len() <= MAX_RENDER_SLOTS);
         debug_assert_eq!(slots.len(), notes.len());
         debug_assert!(slots.iter().all(|&s| s < voices.len()));
         let pan = notes.first().map_or((1.0, 1.0), Tone::pan_gains);
@@ -811,24 +962,29 @@ impl LiveRender {
 
     /// Seek off thread, reconstructing only voices overlapping the new cursor.
     pub fn seek(&mut self, start: usize) -> Result<(), String> {
+        let mut budget = super::HISTORY_BUDGET;
+        self.seek_bounded(start, &mut budget)
+    }
+
+    fn seek_bounded(&mut self, start: usize, budget: &mut usize) -> Result<(), String> {
         if start > self.frames {
             return Err("Seek lies outside the prepared range".into());
         }
         if self.plan.needs_history() {
             let at = start as i64;
-            let mut budget = MAX_HISTORY;
+            let input_at = at + self.plan.latency();
             for tone in self
                 .notes
                 .iter()
-                .take_while(|n| n.start < at)
+                .take_while(|n| n.start < input_at)
                 .filter(|n| n.end + self.plan.tail_frames > at)
             {
-                if tone.start < at - budget {
+                if tone.start < input_at - *budget as i64 {
                     return Err(
                         "Too much modular voice history to chase. Use a shorter held note.".into(),
                     );
                 }
-                budget -= at - tone.start;
+                *budget -= (input_at - tone.start) as usize;
             }
         }
         self.chase(start);
@@ -839,7 +995,8 @@ impl LiveRender {
         self.plan.poll(&mut self.ramps, true);
         self.position = start;
         let at = start as i64;
-        self.next = self.notes.partition_point(|n| n.start < at);
+        let input_at = at + self.plan.latency();
+        self.next = self.notes.partition_point(|n| n.start < input_at);
         for voice in &mut self.voices {
             voice.note = None;
         }
@@ -853,7 +1010,7 @@ impl LiveRender {
             if !self.plan.needs_history() {
                 continue;
             }
-            for frame in note.start..at {
+            for frame in note.start..input_at {
                 self.plan.tick(
                     state,
                     note,
@@ -890,21 +1047,37 @@ impl LiveRender {
         n
     }
 
-    pub(super) fn mix(&mut self, start: usize, left: &mut [f32], right: &mut [f32]) {
+    pub(super) fn mix_offline(
+        &mut self,
+        start: usize,
+        left: &mut [f32],
+        right: &mut [f32],
+        budget: &mut usize,
+    ) -> Result<(), String> {
+        if start != 0 && start != self.position {
+            self.seek_bounded(start, budget)?;
+        }
+        self.mix(start, left, right);
+        Ok(())
+    }
+
+    fn mix(&mut self, start: usize, left: &mut [f32], right: &mut [f32]) {
         debug_assert_eq!(left.len(), right.len());
+        debug_assert!(start == 0 || self.position == start);
+        // Only the final insert delays audio. Feed it ahead of the score
+        // cursor while retiring each voice on its original output timeline.
+        let latency = self.plan.latency();
         if start == 0 && self.position != 0 {
             self.position = 0;
-            self.next = self.notes.partition_point(|n| n.start < 0);
+            self.next = self.notes.partition_point(|n| n.start < latency);
             for voice in &mut self.voices {
                 voice.note = None;
             }
             for (slot, seed) in &self.initial {
                 self.voices[*slot].restore(seed);
             }
-        } else if self.position != start {
-            // Offline random access only; fill() rejects discontinuities.
-            self.chase(start);
         }
+        debug_assert_eq!(self.position, start);
         let mut moving = self.plan.poll(&mut self.ramps, false);
         for (left, right) in left.iter_mut().zip(right) {
             if moving > 0 {
@@ -914,7 +1087,8 @@ impl LiveRender {
                 moving -= 1;
             }
             let frame = self.position as i64;
-            while self.next < self.notes.len() && self.notes[self.next].start == frame {
+            let input_frame = frame + latency;
+            while self.next < self.notes.len() && self.notes[self.next].start == input_frame {
                 self.voices[self.slots[self.next]].begin(self.next);
                 self.next += 1;
             }
@@ -928,7 +1102,7 @@ impl LiveRender {
                 let sample = self.plan.tick(
                     voice,
                     note,
-                    frame,
+                    input_frame,
                     Span::Score(self.frames as i64),
                     &self.ramps,
                     &mut self.params,

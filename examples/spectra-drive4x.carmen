@@ -1,0 +1,36 @@
+let ember = spectra(
+    harmonics = [1],
+    attack = 5,
+    decay = 140,
+    sustain = 0.8,
+    release = 35,
+    lanes = [
+        ("heat.drive", [(0, 2), (1/2, 8), (1, 4)]),
+        ("heat.mix", [(0, 0), (1/4, 0.7), (1/2, 1), (1, 0.2)])
+    ],
+    notation = ("technical", [
+        ("heat.drive", "Drive", "auto", [(0, "warm"), (1/2, "bite"), (1, "ease")]),
+        ("heat.mix", "Mix", "auto", [(0, "dry"), (1/2, "full"), (1, "trace")])
+    ]),
+    modules = [
+        ("body", "spectra"),
+        ("heat", "drive4x", [("drive", 8), ("mix", 0.7)]),
+        ("main", "output", [("level", 0.8)])
+    ],
+    connections = [
+        ("send", "body.out", "heat.in", 1),
+        ("finish", "heat.out", "main.in", 1)
+    ]
+);
+
+score "Ember" {
+    @tempo 120;
+    timeline {
+        part "Ember" {
+            @synth ember;
+            1/8 [d5, f, a, c6];
+            1/4 [a6, f];
+            1/2 (d4, f, a) mp;
+        };
+    };
+};

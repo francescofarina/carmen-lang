@@ -26,7 +26,7 @@
 
 - **Expressive Musical Notation:** Define pitches, durations, chords, rests, dynamics, and 18 performance articulations with a clear, concise syntax.
 - **Hierarchical Structure:** Organize music into independent parameter streams, sequences, multi-voice parts, staves, timelines, movements, and scores.
-- **Programmatic Control & Functional Library:** Use lexical closures (`fn(...) => expr`), negative-aware indexing, loops, and a 12-category library of 192 built-in functions across parameter streams (`make_phrase`, `extract_*`), math, strings, and list combinators.
+- **Programmatic Control & Functional Library:** Use lexical closures (`fn(...) => expr`), negative-aware indexing, loops, and a 12-category library of 195 built-in functions across parameter streams (`make_phrase`, `extract_*`), math, strings, and list combinators.
 - **Harmony, Counterpoint & Set Theory:** Work with 43 named scales, 25 chord qualities (`tonality_map`, `harmonic_path`), Fuxian species 1–5 counterpoint (`counterpoint_species`), 2–6 voice harmonization, Roman numeral harmonic analysis, and all 224 Allen Forte set classes (`forte_name`, `forte_set`, `z_mate`, `row_form`, `invariance_matrix`).
 - **Stochastic, Chaos & Vector Engine:** Generate seeded distributions (`gaussian`, `exponential`, `poisson`, `cauchy`, `beta_dist`), variable-order Markov chains, Brownian bridges, 1D/2D cellular automata, and wave/noise curves mapped to music.
 - **Context & Picture Sync:** Control tempo, time signatures, key signatures, clefs, and SMPTE cues (`23.976`–`60` and `"29.97df"` drop-frame) at any point in the score.
@@ -202,6 +202,17 @@ Explore three chamber scores in the [example collection](examples/README.md).
 Count the changing groups of seven in the [mallet trio](examples/mallet-trio.carmen),
 trace the melody through the [string quartet](examples/string-quartet.carmen),
 or compare the written and sounding pitches of the [wind quintet](examples/wind-quintet.carmen).
+
+In [Independent Gestures](examples/independent-gestures.carmen), two players
+share one Spectra sound. [Brighten just the answer](docs/language_manual.md#shape-one-player-or-phrase)
+without changing the other player. In [After Rain](examples/after-rain/after-rain.carmen),
+switch `electric` from `0` to `1` to hear the same piano, cello and flute lines
+on three [reusable patches](examples/after-rain/palette.carmen).
+
+In [Tide Lines](examples/tide-lines.carmen), `ascent |> crescendo("p", crest)`
+sets a [named arrival dynamic](docs/language_manual.md#named-arrival-dynamics).
+Change `stronger` to `1` to raise the crest without moving the cello pulse
+or changing the instrument’s filter sweep.
 
 [Texture and Form](tests/fixtures/workspace/texture-and-form.carmen) distributes a phrase between two players, assembles an ABA form, and measures section recurrence, voice density, register, pitch and rhythm. Try it in Studio’s Function Lab or follow the [language reference](docs/language_manual.md#building-and-inspecting-texture-and-form).
 

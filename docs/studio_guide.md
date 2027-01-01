@@ -135,25 +135,18 @@ without a recording, skip steps 2 and 3.
    rate below the grid. Click a cell to connect or disconnect it.
 5. Inspect the proposed expression in **Source**. **Cancel** discards the
    preview. Confirm **Apply to All Uses…** to change `glass` for both players.
-6. Below the roll, choose **Cutoff** and select the point at `5/4`. Press
-   **Return** or click the pencil, try `800` Hz, then **Audition** to hear
+6. Below the roll, choose **Cutoff** under **All uses · Instrument**.
+   Select the point at `5/4`. Press **Return** or click the pencil,
+   try `800` Hz, then **Audition** to hear
    that part near the point. **Apply** and confirm the shared edit. Play the
    score to hear both parts darken.
 7. Save as `Light.carmen`. Reopen and run it or use
    `carmen --export wav Light.carmen Light.wav`. The score stores the
    instrument values, not the recording.
 
-The lane menu also offers **Gain** and **Morph**. Click to add a point,
-drag to preview its position and release to apply on a 1/384 whole-note grid.
-Use **+** to start at the playhead, ←/→ to seek points, or **Delete** to
-remove one. Use exact fractions from score start even in free meter.
-**Show Automation Source** locates the definition. One **Undo** in the
-source editor reverses each applied edit.
-
-**One player only?** Open **Carmen Spectra…** in that player’s piano-keys
-menu in **Parts**. Studio refuses a local edit if it could change another
-part. Changes to a shared `let`, including lane edits, affect every part
-that uses it. To change just one part, give it a separate copy in source.
+Click to add a point or drag on a 1/384 whole-note grid. Use **+** to
+start at the playhead or the pencil to enter an exact fraction. **Source**
+locates the definition; **Use**, when shown, takes you to the reference.
 
 **Converting an existing sound?** If Spectra can represent the sound
 exactly, conversion alone preserves every audio sample. If the part sets
@@ -173,6 +166,40 @@ Spectra without changing the patch. If an Audio Unit is still assigned,
 use **Audio Unit (AUv3) → Remove Audio Unit** to hear the patch in Studio
 Audio. External MIDI plays the receiver’s sound. The CLI uses the score,
 not Studio’s plug-ins.
+
+### Edit one answer
+
+1. Open **File → Open Example → Technique Exercises → Independent Gestures**.
+   Choose **Studio Audio**. Below the piano roll, select **Echo** and open
+   the expression lane menu. Under **This phrase**, choose the first
+   **Light** entry. The shaded phrase starts at bar 2, beat 2, with a rest.
+   Or in the **Instant (Built-in)** or **LilyPond** preview under **Notation**,
+   click the first *bloom* diamond above Echo at the start of bar 3.
+2. If needed, use ←/→ to select the point at local time `3/4`.
+   Press **Return** or click the **Edit Point** pencil, set
+   **Value** to `0.25` instead of `0.9`, then choose **Audition**. This
+   plays Echo near the point without changing the draft.
+3. Choose **Apply** and confirm **Make this phrase independent?** Play
+   from the beginning. Only the first answer changes. Its notes still
+   come from `answer`; the second answer still uses `bloom`. One **Undo**
+   in the source editor restores the link. Run the draft again.
+
+To soften **all of Echo**, choose **Add player lane → Gain**. Use **+**,
+enter local time `0` and value `0.6`, then **Apply**. The lane now appears
+under **This player**. Its clock starts after Echo’s `@offset`, not at the
+first note of each phrase. Delete its last point to remove `@automation`.
+**All uses · Instrument** edits the shared patch in score time instead.
+This example selects **Colour** and **Light** for print. To show the new
+gain lane too, open [Notation → Timbre…](#print-a-timbre-gesture), select
+Echo, check **Gain** and apply.
+
+To create a phrase gesture, start in source. For example, replace the first
+`bloom;` with `answer |> automate("macro.light", [(0, 0.2), (1, 0.8)]);`
+and run the score. Keep at least one point or remove the wrapper in source.
+The lane editor needs a current single-file draft with literal points.
+Computed or commented points, indirect repeats, retimed gestures, included
+files and frozen takes are read-only there.
+[How local controls work](language_manual.md#shape-one-player-or-phrase)
 
 ### Play a modular instrument
 
@@ -208,7 +235,7 @@ Other parts using the same sound stay unchanged until you confirm
 The player must be audible and free of SoundFont and Audio Unit overrides.
 If a patch switch misses its cue, stop and replay.
 
-**Base** marks a control with a score lane. Moving it during playback
+**Base** marks a control with a patch lane. Moving it during playback
 latches a live override. Stop or use **Return to Automation** to release
 it. Editing the base value alone leaves the lane in charge on replay.
 MIDI Reset All Controllers (CC 121) releases overrides for controls
@@ -244,6 +271,9 @@ Lower **Contrast** toward zero to blend the sounds instead.
 
 #### Record a control gesture
 
+Recording writes instrument lanes. To change one player or one occurrence
+without editing a shared instrument, [use the expression lane](#edit-one-answer).
+
 1. To use a MIDI knob, choose a parameter under **MIDI Learn**, then send
    a 7-bit CC (0–119) to **Carmen Studio In** or use the **MIDI Control Input**
    selected in the Live Coding Console. Studio learns the channel and CC
@@ -267,13 +297,29 @@ discard it and record a shorter pass.
 
 #### Print a timbre gesture
 
+Open **File → Open Example → Technique Exercises → Ember · Distortion 4×
+(drive4x)**. Switch from Piano Roll to **Notation**. In **Timbre…**, choose
+**Performance** for expressive words or **Technical** for values. Ember
+starts in **Technical**.
+Above the high A6, **Drive** reaches 8 × and **Mix** reaches 100%.
+
+In either Studio preview, **Instant (Built-in)** or **LilyPond**, click a
+diamond above the staff to select that point in the lane below the score.
+If points overlap or the printed contour omits a point, use **Timbre… →
+Edit a gesture…** to choose the exact occurrence and time. Press **Return**
+or click the **Edit Point** pencil to open the precision editor. Change the
+time or value and choose **Apply**. For a [repeated phrase](#edit-one-answer),
+confirm **Make this phrase independent?** to detach only the selected use.
+One **Undo** in the source editor restores the original. Exported PDFs show
+the contours without Studio’s editing links.
+
 1. Open **File → Open Example → Technique Exercises → Timbre Notation ·
    Lanterns**. Run the draft and select **Notation → Instant (Built-in)**.
    Above the held chord, **Light** changes the filter and mixer together
    while **Echo** changes the delay independently. The parenthesis at bar
    2 tells you which way each control is moving, without adding an attack.
-2. Click either contour to open its automation lane below the score.
-   Edit a point and apply it. The page follows the new score; **Undo**
+2. Click a diamond on either contour to open its automation lane.
+   Edit the point and choose **Apply**. The page follows the new score; **Undo**
    in the editor reverses that edit. Click **Open Spectra**, or open
    **Layout → Sound**, then choose the **Notation** tab in Spectra.
 3. Switch from **Performance** to **Technical** to see values and control
@@ -287,13 +333,20 @@ discard it and record a shorter pass.
    LilyPond. For an engraved edition, the same settings travel with
    **Export → LilyPond…**.
 
-On your own score, [record a gesture](#record-a-control-gesture) and
-**Keep Take**. By default the enabled view follows all current and future
-lanes. Choose individual lanes for a fixed selection. Add a registration
-or expressive words in [the patch’s `notation` field](language_manual.md#timbre-notation).
-Words attach to exact written positions. A missing point hides its word
-until that position returns. Use Source for formulas. Hiding a row or
-choosing **Off** keeps all the annotations for later.
+**Older score with no contours?** Run the draft. In **Notation**, choose
+**Timbre…** beside the score selector and pick the player. Switch from
+**Off** to **Performance** or **Technical**, check the rows you want and
+choose **Apply**. Confirm **Apply to All Uses** for a shared patch.
+You can also add `notation = "technical"` inside `spectra(...)` in source.
+A static patch needs a written gesture before there is anything to draw.
+
+With no fixed selection, notation follows instrument, player and phrase
+lanes. **Performance words** label the original point times: from score
+start for the instrument, player entrance for `@automation`, or each
+phrase start for `automate`, before retiming. Words are shared by
+parameter; editing one occurrence’s values does not change the words.
+Hiding a row or choosing **Off** keeps its annotations and playback.
+[How to read continuations and gaps](language_manual.md#timbre-notation)
 
 #### Reuse a sound
 
@@ -338,11 +391,21 @@ flute rhythm changes. The example opens as an editable copy. Choose **File →
 Save** to keep your own comparison. If you downloaded the comparison from the
 website, double-click the `.carmencomparison` file in Finder.
 
-Choose **Pin Take A** to hold the evaluated score. Edit the source and use
-**Run Score** to create Take B. Switch takes to audition the same range
-and mix. **Analysis → Changed Bars** locates the written changes.
+Choose **Pin Take A** to hold the evaluated score temporarily. Edit the
+source and use **Run Score** to create Take B. Switch takes to audition the
+same range and mix. Saving a `.carmen` file keeps only the draft. If the
+status reads **Comparison unsaved · Source saved**, the pair is still
+temporary.
 
-Use **Takes → Name and Save Comparison…** to write a `.carmencomparison` file with both evaluated sources and the working draft. Reopening it selects Take B unless only Take A contains the saved bars or section. **Run Score** updates **Draft**. Use **Takes** to edit a checkpoint as a draft or explicitly replace a checkpoint with the evaluated draft.
+Use **Takes → Name and Save Comparison…** to keep both evaluated sources
+and the draft in a `.carmencomparison` file. With only A pinned, cancel
+the close prompt and run a revision to make B. With both takes available,
+you can also choose **Save Comparison…** when closing.
+
+Reopening selects Take B unless only A contains the saved bars or section.
+**Run Score** updates **Draft**. Use **Takes** to edit a checkpoint as a
+draft or replace it with the evaluated draft. Save the comparison again
+after replacing a take.
 
 Matching players in the same order let both takes share the range, mix and analysis part. A shared range set in beats stops at the end of the shorter take. If Studio adjusts an older comparison’s range, save to keep the correction. **Go to Bars…** and named rehearsal sections resolve separately in each take, even across different part layouts.
 
@@ -364,7 +427,11 @@ Studio keeps Audio Unit assignments, MIDI channels and mappings, mixer settings 
 
 Give a part a stable ID such as `@player "Wind 1";` so its Audio Unit, channel, keyswitches, volume and pan follow it across renames, reordering and take changes. Without an ID, Studio matches by part name. Name movements to distinguish recurring players. If there’s no unique match, Studio retains the settings without assigning them by position.
 
-Studio saves a local draft for each window as you edit. It restores those windows after an interruption. The saved file remains separate. If it changed externally, save the recovered draft to a new file. **File → Show Saved Versions** opens the previous versions for the active window.
+After an interruption, Studio tries to recover each window’s draft, pin,
+last valid run and audition settings. Recovery is local, not a saved
+comparison. Closing normally clears it. If the original file changed
+externally, save the recovered draft to a new file. **File → Show Saved
+Versions** opens earlier versions for the active window.
 
 ## Analysis and note source
 
@@ -630,13 +697,36 @@ In **Notation**, open the renderer menu and choose **Carmen (Space Grotesk)** or
 
 Use `@page ("a3", "landscape", 16);` in the score to set its paper, orientation, and staff size. Put `@page ("letter", "portrait", 19.5);` at the start of a player part to give it a different layout. Run the score, choose the **LilyPond** renderer in **Notation** and switch between **All Players** and that player to check both. **PDF · Player Part** and **Deliver Movement…** use the player’s setting when there is one. [Print layout reference](language_manual.md#print-layouts-for-scores-and-parts)
 
-The lower **Export** group uses the displayed audition. **MIDI · Selected Passage…** exports all players from the explicit range. Use **MIDI · Player in Selected Passage…** to replace one lane, choosing the exported player name or `@player` ID. Both choices preserve the shared clock, clipped notes and trailing silence and start at zero. Set an explicit `@channel` to keep the player's routing stable and export the player independently of the full score’s channel budget. The stereo WAV uses the audition range, current mute/solo mix and assigned instruments. Playback and WAV stream the full selected duration. [MusicXML and MIDI support](language_manual.md#exporting-scores)
+The lower **Export** group uses the displayed audition. **MIDI · Selected Passage…** exports all players from the explicit range. Use **MIDI · Player in Selected Passage…** to replace one lane, choosing the exported player name or `@player` ID. Both choices preserve the shared clock, clipped notes and trailing silence and start at zero. Set an explicit `@channel` to keep the player's routing stable and export the player independently of the full score’s channel budget.
 
-Choose **WAV Stems (Per Part)…** or **WAV Stems · Selected Passage…** for one aligned WAV per audible part. Studio uses the take, range and mix selected when export starts. Each batch gets a new subfolder in the chosen folder, such as `Countercurrent - Revised - Stems`. Drafts and excerpts omit the take name. Repeat exports add ` - 2`, ` - 3` and so on, leaving earlier batches intact.
+### Export audio
+
+Choose **WAV · Current Audition…** or **WAV · Selected Passage…**. Check
+the take, range, audible players and instruments in the save panel.
+**Temporary excerpt** means only the preview will be rendered; choose
+**Return to Score** for the piece. WAV uses score tempo and Studio
+instruments, not sound from an external MIDI receiver.
+
+- **Exact length** and unchanged gain are the defaults. For an echo after
+  the last chord, choose **Ring out** (+0.5, 1 or 1.5 seconds). Held notes
+  release at the boundary; later notes do not start.
+- **Safe peak** turns the whole file down only if needed to keep sample
+  peaks at or below −1 dBFS, including the ending. **Export → Last WAV
+  Report…** shows the input peak, overload count, gain and output peak.
+  These are sample peaks, not true peaks.
+- A mix with hosted Audio Units keeps exact length and unchanged gain,
+  without the input meter. Wait for loading to finish and retry. If a
+  plug-in is unavailable, cancel or choose **Use Score Instruments** for
+  this export only. The saved setup stays unchanged.
+
+Choose **WAV Stems (Per Part)…** or **WAV Stems · Selected Passage…** for
+one aligned WAV per audible player. Each batch gets a new folder with
+`Levels.txt`. Stems and movement deliveries keep exact length and unchanged
+gain so the files line up and preserve their balance.
 
 ## Cue sheets and delivery
 
-**Export → Deliver Movement…** packages the active take’s score PDF, individual player PDFs, MusicXML, MIDI, full-movement reference WAV and one aligned stereo WAV per part. Delivery includes every player regardless of mute or solo. The reference and stems use the same Audio Units, SoundFonts, channels and keyswitches as WAV export. The PDFs reuse the movement’s clock and rehearsal marks. Every stem starts at the first beat and has the same length. The manifest lists the stems and duration. Repeating a delivery creates a new folder alongside the previous copy.
+**Export → Deliver Movement…** packages the active take’s score PDF, individual player PDFs, MusicXML, MIDI, full-movement reference WAV and one aligned stereo WAV per part. Delivery includes every player regardless of mute or solo. The reference and stems use the same Audio Units, SoundFonts, channels and keyswitches as WAV export. The PDFs reuse the movement’s clock and rehearsal marks. Every stem starts at the first beat and has the same length. Check `Manifest.txt` for duration, stems, available levels and instrument substitutions. Repeating a delivery creates a new folder alongside the previous copy.
 
 When a movement’s `@cue` names a video, choose **Open Picture Reference** from its timecode menu. Set **File starts at** if the video’s first frame uses a nonzero timecode. **Play Score** follows the score clock, including tempo changes. The cue’s ID and revision name its delivery. MIDI carries the cue offset. The Broadcast WAV reference and stems carry the same placement sample as the manifest, which also gives the timecode for manual placement.
 
@@ -740,6 +830,7 @@ For Bitwig, use **Install Bitwig Controller Script…** for MPE note input and e
 ### Composer Assistant (`⇧⌘A`), Templates (`⇧⌘N`), MPE, and Drop-Frame Sync
 
 - **Composer Assistant** includes an interactive **Function Reference** playground, a **Theory Calculator** (Scale Explorer, Chord Builder, and clickable 12-tone **Forte Set Clock**), and an optional **AI Chat** tab configured under **Settings → AI Assistant**.
+- In **Function Reference**, **Preview Excerpt** leaves the draft and full-score exports intact. Choose **Return to Score** to restore the previous passage and mix. To keep an idea, choose **Copy** and paste it into the intended part or binding.
 - **File → New from Template…** opens an editable score such as **String Quartet** or **Live Coding Controls** in a separate window, leaving the current project untouched.
 - **MIDI Input** groups notes struck within 60 ms into `(c4, e4, g4)` chord notation.
 - **Picture Reference** supports `23.976`, `24`, `25`, `29.97`, `29.97df` (`;` drop-frame timecodes), `30`, `50`, and `60` fps.

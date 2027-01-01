@@ -1,0 +1,5 @@
+#(define (carmen-preview-mark diamond point)
+   (let* ((x (ly:stencil-extent diamond X))
+          (y (ly:stencil-extent diamond Y))
+          (token (string-append "urn:carmen:timbre:1:" (number->string (cadddr point)))))
+     (ly:stencil-add (ly:make-stencil `(url-link ,token ,x ,y) x y) diamond)))

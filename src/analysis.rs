@@ -1,8 +1,10 @@
 //! Exact written-score analysis for passage inspection and revision comparison.
 
 mod attack_map;
+mod expression;
 mod phrases;
 pub use attack_map::attack_map_svg;
+pub use expression::{ExpressionChange, ExpressionImpact, ExpressionKind};
 pub use phrases::{CadenceCandidate, EnsembleBoundary, PhraseSpan};
 
 use crate::common::fraction::Fraction;
@@ -56,6 +58,7 @@ pub struct VoiceAnalysis {
     events: Vec<WrittenEvent>,
     sounding_shift: i32,
     notation: StaffNotation,
+    expression: expression::Context,
 }
 
 #[derive(PartialEq)]
@@ -220,6 +223,8 @@ pub struct BarChange {
     pub bar: usize,
     pub range: Range<Fraction>,
     pub kinds: Vec<ChangeKind>,
+    /// Written expression points and affected performance ranges, clipped to this bar.
+    pub expression: Vec<ExpressionChange>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -272,7 +277,7 @@ pub fn changed_bars_csv(changes: &[BarChange], movement: Option<&str>) -> String
         let staff = address
             .staff
             .map_or_else(String::new, |staff| staff.to_string());
-        for kind in change.kinds.iter().map(|kind| kind.label()) {
+        for kind in change.labels() {
             write!(
                 output,
                 "{movement},{},{},{part},{staff},{},{},{},{kind}\r\n",
@@ -404,6 +409,7 @@ impl ScoreAnalysis {
             pickups: Vec::new(),
             form: Vec::new(),
         };
+        let comparable = score.timelines().nth(1).is_none();
         for (timeline, movement) in score.timelines() {
             let movement_index = analysis.movement_names.len();
             let offset = analysis.length;
@@ -480,6 +486,7 @@ impl ScoreAnalysis {
                         .iter()
                         .map(|change| (change, part.offset)),
                 );
+                let first_voice = analysis.voices.len();
                 let mut add = |staff,
                                voice,
                                events: &[MusicalEvent],
@@ -511,6 +518,7 @@ impl ScoreAnalysis {
                             .instrument_transposition()
                             .map_or(0, |(_, shift)| i32::from(shift)),
                         notation,
+                        expression: expression::Context::default(),
                     });
                     Ok(())
                 };
@@ -537,6 +545,14 @@ impl ScoreAnalysis {
                             StaffNotation::from_context(context)?,
                         )?;
                     }
+                }
+                if comparable {
+                    expression::collect_part(
+                        part,
+                        &mut analysis.voices[first_voice..],
+                        length,
+                        offset,
+                    )?;
                 }
             }
             analysis.length = (offset + length).checked(SPAN)?;
@@ -1002,7 +1018,8 @@ impl ScoreAnalysis {
         result
     }
 
-    /// Compare written events by onset bar in two single-movement scores with matching grids.
+    /// Compare written events and expression in two single-movement scores with matching grids.
+    /// Player-wide controls use the player's first voice; scoped wedges retain their voice.
     ///
     /// # Errors
     /// Reports unrepresentable bar boundaries or an analysis larger than 10,000 bars.
@@ -1044,15 +1061,29 @@ impl ScoreAnalysis {
             return Ok(ScoreChanges::StructureMismatch);
         }
         let mut changes = Vec::new();
+        let mut budget = expression::DETAIL_LIMIT;
         for (a, b) in self.voices.iter().zip(&other.voices) {
-            let before = by_bar(a, &bars);
-            let after = by_bar(b, &bars);
-            let keys: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
             let mut kinds_by_bar = BTreeMap::new();
-            for bar in keys {
-                let first = before.get(&bar).map_or(&[][..], Vec::as_slice);
-                let second = after.get(&bar).map_or(&[][..], Vec::as_slice);
-                kinds_by_bar.insert(bar, change_kinds(first, second));
+            let mut details = expression::compare(a, b, &bars, &mut budget)?;
+            if a.events != b.events {
+                let before = by_bar(a, &bars);
+                let after = by_bar(b, &bars);
+                let keys: BTreeSet<_> = before.keys().chain(after.keys()).copied().collect();
+                for bar in keys {
+                    let first = before.get(&bar).map_or(&[][..], Vec::as_slice);
+                    let second = after.get(&bar).map_or(&[][..], Vec::as_slice);
+                    let mut markings = Vec::new();
+                    let kinds = change_kinds(first, second, &mut markings);
+                    if !markings.is_empty() {
+                        budget = budget.checked_sub(markings.len()).ok_or_else(|| {
+                            invalid("Expression comparison exceeds the work limit")
+                        })?;
+                        details.entry(bar).or_default().extend(markings);
+                    }
+                    if !kinds.is_empty() {
+                        kinds_by_bar.insert(bar, kinds);
+                    }
+                }
             }
             if a.address.voice == 0 {
                 compare_notation(
@@ -1070,13 +1101,21 @@ impl ScoreAnalysis {
                     &mut kinds_by_bar,
                 );
             }
-            changes.extend(kinds_by_bar.into_iter().filter_map(|(bar, kinds)| {
-                (!kinds.is_empty()).then(|| BarChange {
+            for &bar in details.keys() {
+                let kinds = kinds_by_bar.entry(bar).or_default();
+                if !kinds.contains(&ChangeKind::Markings) {
+                    kinds.push(ChangeKind::Markings);
+                }
+            }
+            changes.extend(kinds_by_bar.into_iter().map(|(bar, kinds)| {
+                debug_assert!(!kinds.is_empty() && bar < bars.len());
+                BarChange {
                     voice: a.address.clone(),
                     bar: bar + 1,
                     range: bars[bar].start..bars[bar].end,
                     kinds,
-                })
+                    expression: details.remove(&bar).unwrap_or_default(),
+                }
             }));
         }
         changes.sort_by_key(|change| change.bar);
@@ -1252,7 +1291,11 @@ fn by_bar<'a>(
     events
 }
 
-fn change_kinds(first: &[&WrittenEvent], second: &[&WrittenEvent]) -> Vec<ChangeKind> {
+fn change_kinds(
+    first: &[&WrittenEvent],
+    second: &[&WrittenEvent],
+    details: &mut Vec<ExpressionChange>,
+) -> Vec<ChangeKind> {
     let timed =
         |event: &&WrittenEvent| (event.time.start, event.time.end, event.pitches.is_empty());
     let mut kinds = Vec::new();
@@ -1282,10 +1325,15 @@ fn change_kinds(first: &[&WrittenEvent], second: &[&WrittenEvent]) -> Vec<Change
                 kinds.push(kind);
             }
         }
-        if (a.dynamic != b.dynamic || a.attributes != b.attributes)
-            && !kinds.contains(&ChangeKind::Markings)
-        {
-            kinds.push(ChangeKind::Markings);
+        if a.dynamic != b.dynamic || a.attributes != b.attributes {
+            if !kinds.contains(&ChangeKind::Markings) {
+                kinds.push(ChangeKind::Markings);
+            }
+            details.push(ExpressionChange {
+                kind: ExpressionKind::Note,
+                parameter: None,
+                impact: ExpressionImpact::Written(a.time.start),
+            });
         }
     }
     kinds

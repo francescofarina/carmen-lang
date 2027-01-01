@@ -174,6 +174,220 @@ fn timbre_engraves_two_independent_contours_without_changing_the_midi() {
 }
 
 #[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn timbre_local_segments_engrave_real_points_through_silence_and_system_breaks() {
+    let long = r#"
+        let pulse = 1/4 [d4, f, a, g];
+        let arch = repeat(pulse, 8) |> automate("gain", [(0, 0.2), (4, 1), (8, 0.2)]);
+        score { timeline { @time_signature 4/4;
+            part "Arc" {
+                @synth spectra(harmonics = [1], notation = ("technical", [
+                    ("gain", "Breath", "pedal", [])]));
+                repeat(pulse, 7); arch; repeat(pulse, 7);
+            };
+        }; };
+    "#;
+    for (source, diamonds, labels) in [
+        (
+            include_str!("../../examples/independent-gestures.carmen"),
+            9,
+            ["5500 Hz", "90%"],
+        ),
+        (
+            include_str!("../../examples/tide-lines.carmen"),
+            2,
+            ["450 Hz", "3600 Hz"],
+        ),
+        (
+            include_str!("../../examples/spectra-drive4x.carmen"),
+            7,
+            ["8 ×", "100%"],
+        ),
+        (long, 3, ["20%", "100%"]),
+    ] {
+        let directory = RenderDirectory::new();
+        let input = directory.0.join("piece.carmen");
+        fs::write(&input, source).unwrap();
+        let mut baseline = None;
+        for mode in ["off", "technical"] {
+            let ly = directory.0.join(format!("{mode}.ly"));
+            run(Command::new(env!("CARGO_BIN_EXE_carmen"))
+                .args(["--export", "ly", "--timbre", mode])
+                .arg(&input)
+                .arg(&ly));
+            let out = Command::new("lilypond")
+                .args(["-dbackend=svg", "-dno-point-and-click", "-o"])
+                .arg(directory.0.join(mode))
+                .arg(&ly)
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success()
+                    && !log.contains("error:")
+                    && !log.contains("programming error"),
+                "{log}"
+            );
+            let midi = directory.midi(mode);
+            if mode == "off" {
+                baseline = Some((midi.notes, midi.tempos));
+                continue;
+            }
+            assert_eq!(baseline, Some((midi.notes, midi.tempos)));
+            let mut count = 0;
+            let mut text = String::new();
+            for entry in fs::read_dir(&directory.0).unwrap() {
+                let path = entry.unwrap().path();
+                if !path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with(mode)
+                    || path.extension().is_none_or(|ext| ext != "svg")
+                {
+                    continue;
+                }
+                let svg = fs::read_to_string(&path).unwrap();
+                let document = roxmltree::Document::parse(&svg).unwrap();
+                for node in document.descendants() {
+                    if node.has_tag_name("path")
+                        && node.attribute("d").is_some_and(|d| {
+                            d.starts_with("M0 -") && d.ends_with('z') && d.matches('L').count() == 3
+                        })
+                    {
+                        count += 1;
+                    }
+                    if node.has_tag_name("tspan") {
+                        text.push_str(node.text().unwrap_or_default());
+                    }
+                }
+            }
+            assert_eq!(count, diamonds, "{text}");
+            for label in labels {
+                assert!(text.contains(label), "Missing {label}: {text}");
+            }
+            if source == long {
+                assert_eq!(text.matches("gain").count(), 1, "{text}");
+                assert!(text.matches("PEDAL").count() >= 2, "{text}");
+                assert!(
+                    text.contains("falling") || text.contains("rising"),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires LilyPond 2.24.3 or later; run with --ignored"]
+fn timbre_skip_columns_and_dense_labels_survive_real_line_breaking() {
+    const LATE: &str = r#"
+        let glass = spectra(harmonics = [1, 0.3]);
+        let crest = 1/4 [d4, a, g, f] mp |> automate("cutoff", [(1/4, 1500), (1/2, 14000), (3/4, 1300)]);
+        let plain = 1/4 [e4, f, g, a] p;
+        score "Delayed Arm" { @tempo 96; @time_signature 4/4; timeline {
+            part "Keys" {
+                @synth glass; @offset 1/4;
+                @automation ("gain", [(1/2, 0.1), (1, 0.8), (4, 0.3)]);
+                crest; plain; crest; plain;
+            };
+            part "Cello" { @clef "bass"; 1/1 [d3, f, g, a, d]; };
+        }; };
+    "#;
+    let duet = include_str!("../../examples/independent-gestures.carmen");
+    for (source, selected, mode, diamonds, mark) in [
+        (duet, true, "performance", 6, "bloom"),
+        (duet, true, "technical", 6, "90%"),
+        (duet, false, "performance", 9, "Light"),
+        (LATE, false, "technical", 9, "14000 Hz"),
+        (super::timbre::RIPPLES, false, "technical", 42, "9000 Hz"),
+    ] {
+        let directory = RenderDirectory::new();
+        let input = directory.0.join("piece.carmen");
+        let ly = input.with_extension("ly");
+        fs::write(&input, source).unwrap();
+        let mut export = Command::new(env!("CARGO_BIN_EXE_carmen"));
+        export.args(["--export", "ly", "--timbre", mode]);
+        if selected {
+            export.args(["--part", "2"]);
+        }
+        run(export.arg(&input).arg(&ly));
+        let engraving = fs::read_to_string(&ly).unwrap();
+        if selected {
+            assert!(engraving.contains("(5/4 0.2 ") && engraving.contains("(3/1 0.2 "));
+            assert!(!engraving.contains("Colour"));
+        }
+        if source == LATE {
+            assert!(engraving.contains(r#"(17/4 0.3 "30%")"#));
+        }
+        run(Command::new("lilypond")
+            .args(["-dbackend=svg", "-dno-point-and-click", "-o"])
+            .arg(directory.0.join("piece"))
+            .arg(&ly));
+        let svg = fs::read_to_string(input.with_extension("svg")).unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let count = document
+            .descendants()
+            .filter(|n| {
+                n.has_tag_name("path")
+                    && n.attribute("d").is_some_and(|d| {
+                        d.starts_with("M0 -") && d.ends_with('z') && d.matches('L').count() == 3
+                    })
+            })
+            .count();
+        assert_eq!(count, diamonds, "{mark}");
+        let captions: Vec<_> = document
+            .descendants()
+            .filter(|n| n.has_tag_name("tspan"))
+            .collect();
+        assert!(captions.iter().any(|n| n.text() == Some(mark)), "{mark}");
+        if source == LATE {
+            assert!(captions.iter().any(|n| n.text() == Some("30%")));
+        }
+        if source == super::timbre::RIPPLES {
+            let hz: Vec<_> = captions
+                .iter()
+                .filter(|n| n.text().is_some_and(|s| s.ends_with(" Hz")))
+                .collect();
+            assert!((8..39).contains(&hz.len()));
+            for label in hz {
+                for transform in label.ancestors().filter_map(|n| n.attribute("transform")) {
+                    if let Some(scale) = transform.strip_prefix("scale(") {
+                        let scale = scale.split(',').next().unwrap().parse::<f64>().unwrap();
+                        assert!(scale >= 0.88, "{transform}: {:?}", label.text());
+                    }
+                }
+            }
+        }
+        if source == duet && !selected {
+            let x = |node: roxmltree::Node<'_, '_>| {
+                node.ancestors()
+                    .filter_map(|n| n.attribute("transform"))
+                    .find_map(|s| s.strip_prefix("translate("))
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap()
+            };
+            let connector = document
+                .descendants()
+                .find(|n| {
+                    n.has_tag_name("rect")
+                        && n.attribute("height")
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .is_some_and(|h| h > 10.0)
+                })
+                .unwrap();
+            let light = captions.iter().find(|n| n.text() == Some("Light")).unwrap();
+            assert!(x(*light) > x(connector) + 0.5);
+            assert!(!svg.contains("fill=\"white\""));
+        }
+    }
+}
+
+#[test]
 fn failed_export_preserves_the_existing_file() {
     let directory = RenderDirectory::new();
     let source = directory.0.join("score.carmen");

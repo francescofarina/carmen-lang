@@ -72,14 +72,38 @@ struct RawPedal {
     kind: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WedgeEdge {
+    Start(&'static str),
+    Continue,
+    Stop,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum WedgeLevel {
+    Unmarked,
+    Named(Dynamic),
+    Ambiguous,
+}
+
 struct RawWedge {
     m_idx: usize,
     offset: Time,
     staff: u32,
+    voice: Option<String>,
     number: String,
-    kind: Option<String>,
+    edge: WedgeEdge,
+    level: WedgeLevel,
     location: String,
 }
+
+struct VoiceWedge {
+    end: Time,
+    kind: &'static str,
+    levels: Option<(Dynamic, Dynamic)>,
+}
+
+type VoiceWedges = BTreeMap<String, BTreeMap<Time, VoiceWedge>>;
 
 struct RawChange {
     m_idx: usize,
@@ -655,26 +679,6 @@ fn read_part(node: Xml<'_>, name: &str, warnings: &mut Warnings) -> Result<Part>
                                 at + distance
                             })?;
                         }
-                        for wedge in element
-                            .children()
-                            .filter(|n| n.has_tag_name("direction-type"))
-                            .flat_map(|n| n.children().filter(|n| n.has_tag_name("wedge")))
-                        {
-                            let staff = value(element, "staff")
-                                .unwrap_or("1")
-                                .parse::<u32>()
-                                .ok()
-                                .filter(|&staff| staff > 0)
-                                .ok_or("Invalid hairpin staff")?;
-                            part.raw_wedges.push(RawWedge {
-                                m_idx,
-                                offset: position,
-                                staff,
-                                number: wedge.attribute("number").unwrap_or("1").to_owned(),
-                                kind: wedge.attribute("type").map(str::to_owned),
-                                location: location.clone(),
-                            });
-                        }
                         read_direction(
                             element,
                             m_idx,
@@ -1113,6 +1117,107 @@ fn tempo_ramp_edge<'a>(
     }
 }
 
+fn wedge_level(node: Xml<'_>) -> WedgeLevel {
+    let mut dynamics = node
+        .children()
+        .filter(|n| n.has_tag_name("direction-type"))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name("dynamics")));
+    let Some(dynamic) = dynamics.next() else {
+        return WedgeLevel::Unmarked;
+    };
+    let mut children = dynamic.children().filter(Node::is_element);
+    let level = children
+        .next()
+        .and_then(|n| n.tag_name().name().parse::<Dynamic>().ok());
+    match level {
+        Some(
+            d @ (Dynamic::Pppp
+            | Dynamic::Ppp
+            | Dynamic::Pp
+            | Dynamic::P
+            | Dynamic::Mp
+            | Dynamic::Mf
+            | Dynamic::F
+            | Dynamic::Ff
+            | Dynamic::Fff
+            | Dynamic::Ffff),
+        ) if dynamics.next().is_none() && children.next().is_none() => WedgeLevel::Named(d),
+        _ => WedgeLevel::Ambiguous,
+    }
+}
+
+fn read_wedges(
+    node: Xml<'_>,
+    m_idx: usize,
+    at: Time,
+    part: &mut Part,
+    warnings: &mut Warnings,
+    location: &str,
+) -> Result<bool> {
+    let mut wedges = node
+        .children()
+        .filter(|n| n.has_tag_name("direction-type"))
+        .flat_map(|n| n.children().filter(|n| n.has_tag_name("wedge")))
+        .peekable();
+    if wedges.peek().is_none() {
+        return Ok(false);
+    }
+    let mut voices = node.children().filter(|n| n.has_tag_name("voice"));
+    let voice = voices.next().map(|n| n.text().unwrap_or("").trim());
+    if voices.next().is_some() || voice == Some("") {
+        return Err("Expected one nonempty hairpin voice or no voice".into());
+    }
+    let staff = value(node, "staff")
+        .unwrap_or("1")
+        .parse::<u32>()
+        .ok()
+        .filter(|&staff| staff > 0)
+        .ok_or("Invalid hairpin staff")?;
+    let level = wedge_level(node);
+    if level != WedgeLevel::Unmarked {
+        let mut group = wedges.clone();
+        let first = group.next().expect("at least one wedge");
+        if let Some(second) = group.next() {
+            let turn = first.attribute("type") == Some("stop")
+                && matches!(second.attribute("type"), Some("crescendo" | "diminuendo"))
+                && first.attribute("number").unwrap_or("1")
+                    == second.attribute("number").unwrap_or("1")
+                && group.next().is_none();
+            if !turn {
+                warn(
+                    warnings,
+                    "Ambiguous dynamics shared by multiple wedges omitted",
+                    location,
+                );
+                return Ok(true);
+            }
+        }
+    }
+    for wedge in wedges {
+        let edge = match wedge.attribute("type") {
+            Some("crescendo") => WedgeEdge::Start("crescendo"),
+            Some("diminuendo") => WedgeEdge::Start("diminuendo"),
+            Some("continue") => WedgeEdge::Continue,
+            Some("stop") => WedgeEdge::Stop,
+            _ => {
+                warn(warnings, "Unsupported hairpin direction omitted", location);
+                continue;
+            }
+        };
+        part.raw_wedges.push(RawWedge {
+            m_idx,
+            offset: at,
+            staff,
+            voice: voice.map(str::to_owned),
+            number: wedge.attribute("number").unwrap_or("1").to_owned(),
+            edge,
+            level,
+            location: location.to_owned(),
+        });
+    }
+    Ok(true)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn read_direction<'a>(
     node: Xml<'a>,
@@ -1124,6 +1229,7 @@ fn read_direction<'a>(
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
+    let grouped_wedge = read_wedges(node, m_idx, at, part, warnings, location)?;
     let raw_global = &mut part.raw_global;
     let dynamics = &mut part.raw_dynamics;
     let pedals = &mut part.raw_pedals;
@@ -1261,7 +1367,7 @@ fn read_direction<'a>(
                     }
                 }) => {}
             "wedge" => {}
-
+            "dynamics" if grouped_wedge => {}
             "dynamics" => {
                 let mut marks = direction.children().filter(Node::is_element);
                 let name = marks.next().map(|mark| {
@@ -1315,6 +1421,10 @@ fn source_offset(time: Time) -> String {
 
 fn event_line(events: &mut Vec<String>, mut duration: Time, body: &str) -> Result<()> {
     if body == "~" {
+        if duration.denominator > 128 {
+            events.push(format!("rest_for({})", source_offset(duration)));
+            return Ok(());
+        }
         while duration > Time::new(4, 1) {
             events.push("4/1 ~".into());
             duration = limited(duration - Time::new(4, 1))?;
@@ -1334,31 +1444,301 @@ fn event_line(events: &mut Vec<String>, mut duration: Time, body: &str) -> Resul
     Ok(())
 }
 
+fn pair_wedges(
+    part: &mut Part,
+    bar_sequence: &[usize],
+    slot_starts: &[Time],
+    end: Time,
+    warnings: &mut Warnings,
+) -> Result<BTreeMap<u32, VoiceWedges>> {
+    debug_assert_eq!(slot_starts.len(), bar_sequence.len() + 1);
+    let mut marks = Vec::new();
+    for (slot, &measure) in bar_sequence.iter().enumerate() {
+        let first = part.raw_wedges.partition_point(|w| w.m_idx < measure);
+        for w in part.raw_wedges[first..]
+            .iter()
+            .take_while(|w| w.m_idx == measure)
+        {
+            if marks.len() >= 1_000_000 {
+                return Err(format!(
+                    "{}: too many unfolded hairpin directions",
+                    part.name
+                ));
+            }
+            marks.push((limited(slot_starts[slot] + w.offset)?, w));
+        }
+    }
+    marks.sort_by_key(|(at, w)| (*at, w.edge != WedgeEdge::Stop));
+    let mut open = BTreeMap::new();
+    let mut ends = BTreeMap::new();
+    let mut scoped = BTreeMap::<u32, VoiceWedges>::new();
+    for (at, w) in marks {
+        let key = (w.staff, w.number.as_str());
+        let voice = w.voice.as_deref();
+        if let WedgeEdge::Start(kind) = w.edge {
+            if open.remove(&key).is_some() {
+                warn(
+                    warnings,
+                    "Ambiguous hairpins with the same number omitted",
+                    &w.location,
+                );
+                continue;
+            }
+            open.insert(key, (at, kind, voice, w.location.as_str(), w.level));
+            continue;
+        }
+        let Some((start, kind, target, location, opening)) = open.remove(&key) else {
+            warn(
+                warnings,
+                "Hairpin stop or continuation without a matching start omitted",
+                &w.location,
+            );
+            continue;
+        };
+        if let (Some(from), Some(to)) = (target, voice) {
+            if from != to {
+                warn(
+                    warnings,
+                    "Hairpin with conflicting voice targets omitted",
+                    &format!("{}, staff {}, voices {from} and {to}", w.location, w.staff),
+                );
+                continue;
+            }
+        }
+        let target = target.or(voice);
+        if w.edge == WedgeEdge::Continue {
+            let opening = if w.level == WedgeLevel::Unmarked {
+                opening
+            } else {
+                WedgeLevel::Ambiguous
+            };
+            open.insert(key, (start, kind, target, location, opening));
+            continue;
+        }
+        let Some(voices) = part.staves.get(&w.staff) else {
+            warn(
+                warnings,
+                "Hairpin targeting a missing staff omitted",
+                location,
+            );
+            continue;
+        };
+        if start >= at || at > end || ends.get(&w.staff).is_some_and(|&until| until > start) {
+            warn(
+                warnings,
+                "Overlapping or out-of-range hairpin omitted",
+                &format!("{location}, staff {}, {start} to {at} whole notes", w.staff),
+            );
+            continue;
+        }
+        let levels = match (opening, w.level) {
+            (WedgeLevel::Unmarked, WedgeLevel::Unmarked) => None,
+            (WedgeLevel::Named(from), WedgeLevel::Named(to))
+                if from != to
+                    && (from.to_velocity() < to.to_velocity()) == (kind == "crescendo") =>
+            {
+                Some((from, to))
+            }
+            _ => {
+                let reason = match (opening, w.level) {
+                    (WedgeLevel::Ambiguous, _) | (_, WedgeLevel::Ambiguous) => {
+                        "Hairpin with ambiguous or transient boundary dynamics omitted"
+                    }
+                    (WedgeLevel::Unmarked, _) | (_, WedgeLevel::Unmarked) => {
+                        "Hairpin with incomplete grouped dynamics omitted"
+                    }
+                    _ => "Hairpin with contradictory endpoint levels omitted",
+                };
+                warn(
+                    warnings,
+                    reason,
+                    &format!("{location}, staff {}, {start} to {at} whole notes", w.staff),
+                );
+                continue;
+            }
+        };
+        let target = match (target, levels) {
+            (None, Some(_)) if voices.len() == 1 => voices.keys().next().map(String::as_str),
+            (None, Some(_)) => {
+                warn(
+                    warnings,
+                    "Named hairpin without a unique written voice omitted",
+                    location,
+                );
+                continue;
+            }
+            _ => target,
+        };
+        if let Some(voice) = target {
+            if !voices.contains_key(voice) {
+                warn(
+                    warnings,
+                    "Hairpin targeting a missing voice omitted",
+                    &format!("{location}, staff {}, voice '{voice}'", w.staff),
+                );
+                continue;
+            }
+            if voices.len() > 1 || levels.is_some() {
+                scoped
+                    .entry(w.staff)
+                    .or_default()
+                    .entry(voice.to_owned())
+                    .or_default()
+                    .insert(
+                        start,
+                        VoiceWedge {
+                            end: at,
+                            kind,
+                            levels,
+                        },
+                    );
+                ends.insert(w.staff, at);
+                continue;
+            }
+            warn(
+                warnings,
+                "Voice hairpin on a single-voice staff imported as a staff hairpin",
+                location,
+            );
+        }
+        ends.insert(w.staff, at);
+        let pin = format!(
+            "hairpin ({}, {}, \"{kind}\")",
+            source_time(start),
+            source_time(at)
+        );
+        part.changes
+            .entry(w.staff)
+            .or_default()
+            .insert((ZERO, pin), String::new());
+    }
+    for (_, _, _, location, _) in open.into_values() {
+        warn(
+            warnings,
+            "Hairpin start without a matching stop omitted",
+            location,
+        );
+    }
+    Ok(scoped)
+}
+
+fn voice_boundary(events: &[Event], at: Time, preserve_ties: bool) -> bool {
+    let index = events.partition_point(|event| event.start < at);
+    let crosses_event = index > 0
+        && at < events[index - 1].end
+        && (!events[index - 1].pitches.is_empty() || !events[index - 1].markings.is_empty());
+    let interrupts_tie = preserve_ties
+        && events
+            .get(index)
+            .is_some_and(|event| event.start == at && event.ties.iter().any(|tie| tie.stop));
+    !crosses_event && !interrupts_tie
+}
+
 fn change_fits(voices: &Staff, at: Time, preserve_ties: bool) -> bool {
-    voices.values().all(|events| {
-        let index = events.partition_point(|event| event.start < at);
-        let crosses_event = index > 0
-            && at < events[index - 1].end
-            && (!events[index - 1].pitches.is_empty() || !events[index - 1].markings.is_empty());
-        let interrupts_tie = preserve_ties
-            && events
-                .get(index)
-                .is_some_and(|event| event.start == at && event.ties.iter().any(|tie| tie.stop));
-        !crosses_event && !interrupts_tie
-    })
+    voices
+        .values()
+        .all(|events| voice_boundary(events, at, preserve_ties))
+}
+
+fn target_conflict(events: &[Event], from: Time, pin: &VoiceWedge) -> Option<&'static str> {
+    let (opening, _) = pin.levels?;
+    let first = events.partition_point(|event| event.start < from);
+    let last = events.partition_point(|event| event.start < pin.end);
+    debug_assert!(first <= last && last <= events.len());
+    let tied = |event: &Event| event.markings.iter().any(|m| m == "tie");
+    if first > 0 && events[first - 1].end == from && tied(&events[first - 1])
+        || last > first && events[last - 1].end == pin.end && tied(&events[last - 1])
+    {
+        return Some("Named hairpin cutting through a tie omitted");
+    }
+    let phrase = &events[first..last];
+    if !phrase.iter().any(|event| !event.pitches.is_empty()) {
+        return Some("Named hairpin without a sounding note omitted");
+    }
+    for event in phrase {
+        for mark in &event.markings {
+            if Dynamic::from_str(mark).is_ok_and(|d| event.start != from || d != opening) {
+                return Some("Named hairpin conflicting with an internal dynamic omitted");
+            }
+            if matches!(
+                Attribute::from_str(mark),
+                Ok(Attribute::Accent
+                    | Attribute::Marcato
+                    | Attribute::Harmonic
+                    | Attribute::ConSord
+                    | Attribute::Muted)
+            ) {
+                return Some("Named hairpin conflicting with a velocity articulation omitted");
+            }
+        }
+    }
+    None
+}
+
+fn write_lane(
+    lane: &mut Vec<String>,
+    events: &[Event],
+    index: &mut usize,
+    span: std::ops::Range<Time>,
+    location: &str,
+) -> Result<()> {
+    debug_assert!(span.start <= span.end && *index <= events.len());
+    let mut cursor = span.start;
+    while let Some(event) = events.get(*index).filter(|event| event.start < span.end) {
+        *index += 1;
+        if event.pitches.is_empty() && event.markings.is_empty() {
+            continue;
+        }
+        if event.start < cursor {
+            return Err(format!(
+                "{location}: overlapping events in one voice at {}",
+                event.start
+            ));
+        }
+        event_line(lane, limited(event.start - cursor)?, "~")?;
+        let mut body = match event.pitches.as_slice() {
+            [] => "~".into(),
+            [pitch] => pitch.clone(),
+            chord => format!("({})", chord.join(", ")),
+        };
+        for marking in &event.markings {
+            write!(body, " {marking}").unwrap();
+        }
+        event_line(lane, limited(event.end - event.start)?, &body)?;
+        if let Some(line) = lane.last_mut() {
+            for (length, pitch, slashed) in &event.graces {
+                *line = format!("with_grace({line}, {length} {pitch}, slashed = {slashed})");
+            }
+        }
+        cursor = event.end;
+    }
+    if cursor > span.end {
+        return Err(format!(
+            "{location}: a marked rest crosses a context change"
+        ));
+    }
+    debug_assert!(*index <= events.len() && cursor <= span.end);
+    event_line(lane, limited(span.end - cursor)?, "~")
 }
 
 fn write_staff(
     out: &mut String,
     voices: &mut Staff,
     changes: Changes,
+    wedges: VoiceWedges,
     end: Time,
     warnings: &mut Warnings,
     location: &str,
 ) -> Result<()> {
     let change_times: BTreeSet<_> = changes.keys().map(|(at, _)| *at).collect();
-    for events in voices.values_mut() {
-        join_tied_notes(events, &change_times, warnings, location);
+    for (voice, events) in voices.iter_mut() {
+        if let Some(pins) = wedges.get(voice) {
+            let mut edges = change_times.clone();
+            edges.extend(pins.iter().flat_map(|(&start, pin)| [start, pin.end]));
+            join_tied_notes(events, &edges, warnings, location);
+        } else {
+            join_tied_notes(events, &change_times, warnings, location);
+        }
     }
     let mut boundaries = BTreeMap::<Time, Vec<String>>::new();
     boundaries.entry(ZERO).or_default();
@@ -1385,6 +1765,8 @@ fn write_staff(
     }
     let mut boundaries = boundaries.into_iter().chain([(end, Vec::new())]).peekable();
     let mut cursors = vec![0; voices.len()];
+    let mut ordered: Vec<_> = voices.iter().collect();
+    ordered.sort_by_key(|(id, _)| id.parse::<u32>().unwrap_or(u32::MAX));
     while let Some((start, commands)) = boundaries.next() {
         let Some((finish, _)) = boundaries.peek() else {
             break;
@@ -1393,46 +1775,47 @@ fn write_staff(
             writeln!(out, "      {command}").unwrap();
         }
         let mut lines = Vec::new();
-        for ((_, events), index) in voices.iter().zip(&mut cursors) {
+        for (&(voice, events), index) in ordered.iter().zip(&mut cursors) {
             let mut lane = Vec::new();
             let mut cursor = start;
-            while let Some(event) = events.get(*index).filter(|event| event.start < *finish) {
-                if event.pitches.is_empty() && event.markings.is_empty() {
-                    *index += 1;
-                    continue;
-                }
-                if event.start < cursor {
-                    return Err(format!(
-                        "{location}: overlapping events in one voice at {}",
-                        event.start
-                    ));
-                }
-                event_line(&mut lane, limited(event.start - cursor)?, "~")?;
-                let mut body = match event.pitches.as_slice() {
-                    [] => "~".into(),
-                    [pitch] => pitch.clone(),
-                    chord => format!("({})", chord.join(", ")),
-                };
-                for marking in &event.markings {
-                    write!(body, " {marking}").unwrap();
-                }
-                event_line(&mut lane, limited(event.end - event.start)?, &body)?;
-                if let Some(line) = lane.last_mut() {
-                    for (length, pitch, slashed) in &event.graces {
-                        *line =
-                            format!("with_grace({line}, {length} {pitch}, slashed = {slashed})");
+            if let Some(pins) = wedges.get(voice) {
+                for (&from, pin) in pins.range(start..*finish) {
+                    let reason = if pin.end > *finish {
+                        Some("Voice hairpin crossing a staff context change omitted")
+                    } else if !voice_boundary(events, from, false)
+                        || !voice_boundary(events, pin.end, false)
+                    {
+                        Some("Voice hairpin with an edge inside a held note or marked rest omitted")
+                    } else {
+                        target_conflict(events, from, pin)
+                    };
+                    if let Some(reason) = reason {
+                        warn(
+                            warnings,
+                            reason,
+                            &format!(
+                                "{location}, voice {voice}, {from} to {} whole notes",
+                                pin.end
+                            ),
+                        );
+                        continue;
                     }
+                    write_lane(&mut lane, events, index, cursor..from, location)?;
+                    let mut phrase = Vec::new();
+                    write_lane(&mut phrase, events, index, from..pin.end, location)?;
+                    debug_assert!(!phrase.is_empty());
+                    let phrase = phrase.join(", ");
+                    lane.push(if let Some((opening, closing)) = pin.levels {
+                        let opening = format!("{opening:?}").to_ascii_lowercase();
+                        let closing = format!("{closing:?}").to_ascii_lowercase();
+                        format!("{}([{phrase}], \"{opening}\", \"{closing}\")", pin.kind)
+                    } else {
+                        format!("hairpin([{phrase}], \"{}\")", pin.kind)
+                    });
+                    cursor = pin.end;
                 }
-
-                cursor = event.end;
-                *index += 1;
             }
-            if cursor > *finish {
-                return Err(format!(
-                    "{location}: a marked rest crosses a context change"
-                ));
-            }
-            event_line(&mut lane, limited(*finish - cursor)?, "~")?;
+            write_lane(&mut lane, events, index, cursor..*finish, location)?;
             lines.push(lane);
         }
         if lines.len() == 1 {
@@ -2320,84 +2703,6 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             }
         }
 
-        // Materialize and pair hairpins along the unfolded timeline.
-        let mut wedge_marks = Vec::new();
-        for (slot_idx, &m_idx) in bar_sequence.iter().enumerate() {
-            let slot_start = slot_starts[slot_idx];
-            for w in &part.raw_wedges {
-                if w.m_idx == m_idx {
-                    wedge_marks.push((
-                        limited(slot_start + w.offset)?,
-                        w.staff,
-                        w.number.as_str(),
-                        w.kind.as_deref(),
-                        w.location.clone(),
-                    ));
-                }
-            }
-        }
-        wedge_marks.sort_by_key(|(at, _, _, kind, _)| (*at, *kind != Some("stop")));
-        let mut open = BTreeMap::new();
-        let mut ends = BTreeMap::new();
-        for (at, staff, number, kind, location) in wedge_marks {
-            match kind {
-                Some("crescendo" | "diminuendo") => {
-                    if open.insert((staff, number), (at, kind.unwrap())).is_some() {
-                        warn(&mut warnings, "Unmatched hairpin start omitted", &location);
-                    }
-                }
-                Some("stop") => {
-                    if let Some((start, kind)) = open
-                        .remove(&(staff, number))
-                        .filter(|(start, _)| *start < at)
-                    {
-                        if part.staves.contains_key(&staff)
-                            && at <= end
-                            && ends.get(&staff).is_none_or(|&prev_end| prev_end <= start)
-                        {
-                            ends.insert(staff, at);
-                            part.changes.entry(staff).or_default().insert(
-                                (
-                                    ZERO,
-                                    format!(
-                                        "hairpin ({}, {}, \"{kind}\")",
-                                        source_time(start),
-                                        source_time(at)
-                                    ),
-                                ),
-                                String::new(),
-                            );
-                        } else {
-                            warn(
-                                &mut warnings,
-                                "Overlapping or out-of-range hairpin omitted",
-                                &location,
-                            );
-                        }
-                    } else {
-                        warn(
-                            &mut warnings,
-                            "Hairpin stop without a matching start omitted",
-                            &location,
-                        );
-                    }
-                }
-                Some("continue") => {}
-                _ => warn(
-                    &mut warnings,
-                    "Unsupported hairpin direction omitted",
-                    &location,
-                ),
-            }
-        }
-        if !open.is_empty() {
-            warn(
-                &mut warnings,
-                "Hairpin start without a matching stop omitted",
-                &part.name,
-            );
-        }
-
         // Materialize and attach pedals along the unfolded timeline.
         for (slot_idx, &m_idx) in bar_sequence.iter().enumerate() {
             let slot_start = slot_starts[slot_idx];
@@ -2634,12 +2939,21 @@ pub fn import_musicxml(xml: &str) -> Result<MusicXmlImport> {
             )
             .unwrap();
         }
+        let mut wedges = pair_wedges(part, &bar_sequence, &slot_starts, end, &mut warnings)?;
         let shared = part.changes.remove(&0).unwrap_or_default();
         for (staff, voices) in &mut part.staves {
             writeln!(source, "      staff {staff} {{").unwrap();
             let mut changes = shared.clone();
             changes.extend(part.changes.remove(staff).unwrap_or_default());
-            write_staff(&mut source, voices, changes, end, &mut warnings, &part.name)?;
+            write_staff(
+                &mut source,
+                voices,
+                changes,
+                wedges.remove(staff).unwrap_or_default(),
+                end,
+                &mut warnings,
+                &format!("{}, staff {staff}", part.name),
+            )?;
             source.push_str("      };\n");
         }
         source.push_str("    };\n");

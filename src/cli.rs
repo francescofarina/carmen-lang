@@ -7,13 +7,15 @@
 //! - AST inspection
 //! - Exporting scores to various formats (text, LilyPond)
 
+mod wav;
+
 use crate::analysis::{
     changed_bars_csv, compare_movement_bars, RhythmScope, ScoreAnalysis, ScoreChanges,
 };
 use crate::common::fraction::Fraction;
 use crate::core::Score;
 use crate::cue_sheet::{compare_cue_timing, cue_points, cue_sheet_csv, cue_timing_csv};
-use crate::exporter::{midi::MidiExporter, write_export_file};
+use crate::exporter::{midi::MidiExporter, write_export_file, DeliveryReport};
 use crate::performance::Performance;
 use crate::project::ProjectSource;
 use crate::spectra::notation::Mode as TimbreMode;
@@ -548,6 +550,10 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
     writeln!(out, "  --export <format> <file> <output>  Export to file")?;
     writeln!(
         out,
+        "  Export and MIDI clip warnings about omitted expression go to stderr."
+    )?;
+    writeln!(
+        out,
         "  --export <format> --movement <number> <file> [output]  Export one movement"
     )?;
     writeln!(
@@ -555,6 +561,14 @@ fn write_usage(out: &mut impl Write, program_name: &str) -> io::Result<()> {
         "  --export <format> [--movement <number>] --part <number> <file> [output]  Export one player part"
     )?;
     writeln!(out, "  --export ly|xml --timbre off|performance|technical <file> [output]  Override Spectra notation")?;
+    writeln!(
+        out,
+        "  --export wav [--ring-out-ms 1..1500] [--meter] [--safe-peak | --gain-db -96..0] <file> [output]"
+    )?;
+    writeln!(
+        out,
+        "      --meter reports sample peaks on stderr; --safe-peak attenuates to at most -1 dBFS"
+    )?;
     writeln!(out)?;
     writeln!(out, "Export formats:")?;
     writeln!(out, "  text                        Plain text format")?;
@@ -774,6 +788,14 @@ fn inspect_file(filename: &str, output_file: Option<&str>) -> Result<(), ErrorSo
     }
 }
 
+#[derive(Default)]
+struct ExportOptions {
+    movement: Option<usize>,
+    part: Option<usize>,
+    timbre: Option<TimbreMode>,
+    wav: Option<wav::Delivery>,
+}
+
 /// Parse a full score, movement or player-part export command.
 fn export_args(
     format: &str,
@@ -782,23 +804,31 @@ fn export_args(
 ) -> Result<(), ErrorSource> {
     const USAGE: &str =
         "Usage: --export <format> [--movement <number>] [--part <number>] [--timbre <mode>] <file> [output]";
-    let mut movement = None;
-    let mut part = None;
-    let mut timbre = None;
+    let mut options = ExportOptions::default();
     while let [flag, tail @ ..] = args {
         let (setting, label) = match flag.as_str() {
-            "--movement" => (&mut movement, "Movement"),
-            "--part" => (&mut part, "Part"),
+            "--movement" => (&mut options.movement, "Movement"),
+            "--part" => (&mut options.part, "Part"),
+            "--meter" | "--ring-out-ms" | "--safe-peak" | "--gain-db" => {
+                if !format.eq_ignore_ascii_case("wav") {
+                    return Err(ErrorSource::Cli(format!("Use {flag} with --export wav")));
+                }
+                args = options.wav.get_or_insert_default().parse(flag, tail)?;
+                continue;
+            }
             "--timbre" => {
                 let [mode, remaining @ ..] = tail else {
                     return Err(ErrorSource::Cli(USAGE.into()));
                 };
-                if timbre.is_some() {
+                if options.timbre.is_some() {
                     return Err(ErrorSource::Cli("Use --timbre once per export".into()));
                 }
-                timbre = Some(TimbreMode::parse(mode).map_err(ErrorSource::Cli)?);
+                options.timbre = Some(TimbreMode::parse(mode).map_err(ErrorSource::Cli)?);
                 args = remaining;
                 continue;
+            }
+            _ if flag.starts_with("--") => {
+                return Err(ErrorSource::Cli(format!("Unknown export option: {flag}")))
             }
             _ => break,
         };
@@ -825,13 +855,16 @@ fn export_args(
             "Use at most one export output path.\n{USAGE}"
         )));
     }
+    if let Some(flag) = output.first().filter(|arg| arg.starts_with("--")) {
+        return Err(ErrorSource::Cli(format!(
+            "Put export options such as {flag} before the input file"
+        )));
+    }
     export_file(
         format,
         input,
         output.first().map(String::as_str),
-        movement,
-        part,
-        timbre,
+        options,
         controls,
     )
 }
@@ -840,11 +873,15 @@ fn export_file(
     format_str: &str,
     input_file: &str,
     output_file: Option<&str>,
-    movement: Option<usize>,
-    part: Option<usize>,
-    timbre: Option<TimbreMode>,
+    options: ExportOptions,
     controls: &BTreeMap<String, i32>,
 ) -> Result<(), ErrorSource> {
+    let ExportOptions {
+        movement,
+        part,
+        timbre,
+        wav,
+    } = options;
     // Parse and validate the export format
     let format_name = format_str.to_lowercase();
     let format = match format_name.as_str() {
@@ -955,19 +992,22 @@ fn export_file(
         mode.apply(&mut score);
     }
 
-    // Configure the export operation
-    let output = match output_file {
-        Some(path) => ExportOutput::File(path.to_string()),
-        None => ExportOutput::Stdout,
-    };
-
-    let config = ExportConfig { format, output };
-
-    // Perform the export using the configured manager
-    let manager = ExportManager::new();
     let entry = std::fs::canonicalize(input_file).ok();
     let project = entry.as_deref().and_then(std::path::Path::parent);
-    if let Err(error) = manager.export_score_in_project(&score, &config, project) {
+    let result = match wav {
+        Some(delivery) => delivery.write(&score, project, output_file),
+        None => {
+            let output = match output_file {
+                Some(path) => ExportOutput::File(path.to_string()),
+                None => ExportOutput::Stdout,
+            };
+            let config = ExportConfig { format, output };
+            ExportManager::new()
+                .export_score_in_project(&score, &config, project)
+                .map(|report| warn_omissions(&report, &config.format))
+        }
+    };
+    if let Err(error) = result {
         return Err(ErrorSource::Cli(format!(
             "Error during export: {}",
             error.source
@@ -980,6 +1020,12 @@ fn export_file(
     }
 
     Ok(())
+}
+
+fn warn_omissions(report: &DeliveryReport, format: &ExportFormat) {
+    for warning in report.omissions(format) {
+        eprintln!("Export warning: {warning}");
+    }
 }
 
 fn read_score(
@@ -1076,11 +1122,9 @@ fn export_clip(
         ));
     }
     let score = read_score(file, controls, output)?;
-    let bytes = if let Some(player) = player {
-        MidiExporter::clip_player(&score, start, end, player)
-    } else {
-        MidiExporter::clip_score(&score, start, end)
-    }
-    .map_err(|error| error.source)?;
-    write_output(&bytes, output)
+    let (bytes, report) =
+        MidiExporter::clip_with_report(&score, start, end, player).map_err(|error| error.source)?;
+    write_output(&bytes, output)?;
+    warn_omissions(&report, &ExportFormat::Midi);
+    Ok(())
 }

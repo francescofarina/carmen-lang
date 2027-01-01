@@ -2,7 +2,7 @@ use super::{
     grid, mark_transformed, sequence::integer, BuiltinFunction, BuiltinRegistry, Implementation,
 };
 use crate::common::fraction::Fraction;
-use crate::core::{EventContent, MusicalEvent, Part, Pitch, Score};
+use crate::core::{EventContent, MetadataValue, MusicalEvent, Part, Pitch, Score};
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Result, Span};
 use crate::interpreter::{Interpreter, Value};
 use crate::performance::{Performance, PerformanceMovement};
@@ -842,7 +842,42 @@ pub(super) fn revise_passage(
             _ => None,
         })
         .or_else(|| inherited.1.clone());
-    let transformed = transform(phrase, (end - start).checked(span)?)?;
+    let mut transformed = transform(phrase, (end - start).checked(span)?)?;
+    let mut gestures = Vec::new();
+    while let Value::Scoped { changes, value } = transformed {
+        for mut change in changes {
+            match &mut change.value {
+                MetadataValue::TargetHairpin(target) => {
+                    if let Some((staff, voice)) = lane.staff_voice {
+                        if part.staves[staff].voices.len() > 1 {
+                            target.voice = Some(voice);
+                        }
+                    }
+                    target.occurrence = Some(span);
+                }
+                MetadataValue::Automation(gesture) => {
+                    if lane.staff_voice.is_some_and(|(staff, _)| part.staves[staff].voices.len() > 1) {
+                        return Err(invalid(
+                            "A timbre gesture would affect another voice. Select a separate part.",
+                            gesture.source,
+                        ));
+                    }
+                    gesture.occurrence = Some(span);
+                }
+                _ => {
+                    return Err(invalid(
+                        "The transformation must return timed notes, chords or rests. Use crescendo or diminuendo for a target hairpin.",
+                        span,
+                    ))
+                }
+            }
+            gestures.push(super::super::shift_context_change(change, start, span)?);
+        }
+        transformed = *value;
+    }
+    let carries = gestures
+        .iter()
+        .any(|change| matches!(change.value, MetadataValue::TargetHairpin(_)));
     let mut replacement = Vec::new();
     let mut cursor = start;
     append_transformed(transformed, &mut cursor, &mut replacement, span)?;
@@ -855,7 +890,7 @@ pub(super) fn revise_passage(
     if let Some(next) = suffix.first_mut() {
         use crate::core::{Attribute, Dynamic};
         let after = style(&replacement);
-        if next.dynamic.is_none() && after.0.or(inherited.0) != outgoing_dynamic {
+        if !carries && next.dynamic.is_none() && after.0.or(inherited.0) != outgoing_dynamic {
             next.dynamic = Some(outgoing_dynamic.unwrap_or(Dynamic::Mp));
         }
         if !next
@@ -871,11 +906,17 @@ pub(super) fn revise_passage(
     prefix.extend(replacement);
     prefix.extend(suffix);
     let mut result = score.clone();
-    *lane.events_mut(&mut movement_parts(&mut result, movement)[lane.part]) = prefix;
+    let part = &mut movement_parts(&mut result, movement)[lane.part];
+    *lane.events_mut(part) = prefix;
+    match lane.staff_voice {
+        Some((staff, _)) => part.staves[staff].context_changes.extend(gestures),
+        None => part.context_changes.extend(gestures),
+    }
+    super::super::prepare_part(part, span)?;
     Ok(result)
 }
 
-fn flatten_phrase(
+pub(super) fn flatten_phrase(
     events: &[MusicalEvent],
     base: Fraction,
     result: &mut Vec<MusicalEvent>,

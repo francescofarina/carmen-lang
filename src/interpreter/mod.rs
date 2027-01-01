@@ -436,7 +436,16 @@ impl Value {
                 .flat_map(|(timeline, _)| &timeline.parts)
                 .map(Part::total_event_count)
                 .sum(),
-            Self::Scoped { changes, value } => changes.len() + value.clone_work(),
+            Self::Scoped { changes, value } => {
+                let points: usize = changes
+                    .iter()
+                    .map(|change| match &change.value {
+                        MetadataValue::Automation(gesture) => gesture.points.len(),
+                        _ => 0,
+                    })
+                    .sum();
+                changes.len() + points + value.clone_work()
+            }
             _ => 0,
         };
         1 + children
@@ -620,6 +629,7 @@ impl TryFrom<Value> for MetadataKey {
                 "transpose_instrument" => Ok(MetadataKey::TransposeInstrument),
                 "midi_program" => Ok(MetadataKey::MidiProgram),
                 "midi_event" => Ok(MetadataKey::MidiEvent),
+                "automation" => Ok(MetadataKey::Automation),
                 "hairpin" => Ok(MetadataKey::Hairpin),
                 "ottava" => Ok(MetadataKey::Ottava),
                 "tempo_ramp" => Ok(MetadataKey::TempoRamp),
@@ -939,10 +949,18 @@ impl Interpreter {
             .map(|(key, value)| crate::soundfont::assignment(key, value))
             .collect::<Result<Vec<_>>>()?;
         let mut value = Value::Nil;
+        let mut result_statement = None;
         for statement in &program.statements {
             if instrument_override(statement).is_some() {
                 continue;
             }
+            if matches!(&statement.node, Statement::Metadata { key, .. } if key == "automation") {
+                return Err(ErrorSource::Music(
+                    "Set @automation at the start of a player part.".into(),
+                )
+                .with_span(statement.span));
+            }
+            result_statement = Some(&statement.node);
             match self.execute_statement(statement) {
                 Ok(result) => value = result,
                 Err(EvalExit::Return(result)) => {
@@ -954,6 +972,12 @@ impl Interpreter {
         }
         if let Value::Score(score) = &mut value {
             crate::soundfont::assign(score, choices)?;
+            crate::spectra::automation::prepare_score(score)?;
+        } else if matches!(
+            result_statement,
+            Some(Statement::Expression(_) | Statement::Return { .. })
+        ) {
+            crate::spectra::automation::check_standalone(&value)?;
         }
         Ok(value)
     }
@@ -1311,6 +1335,27 @@ impl Interpreter {
             .with_span(*span)),
             MetadataKey::Synth => crate::spectra::synth(&value)
                 .map_err(|message| ErrorSource::Music(message).with_span(*span)),
+            MetadataKey::Automation => {
+                let invalid = || {
+                    ErrorSource::Music(
+                        "Use @automation (\"cutoff\", [(0, 500), (1, 3000)]); at the start of a part.".into(),
+                    )
+                    .with_span(*span)
+                };
+                let Value::Tuple(fields) = value else {
+                    return Err(invalid());
+                };
+                let [Value::String(parameter), Value::List(points)] = fields.as_slice() else {
+                    return Err(invalid());
+                };
+                let lane = crate::spectra::Automation::new(
+                    parameter,
+                    points,
+                    crate::spectra::AutomationScope::Part,
+                    *span,
+                )?;
+                Ok(MetadataValue::Automation(Box::new(lane)))
+            }
             MetadataKey::Harmonics => crate::spectra::harmonics(&value)
                 .map_err(|message| ErrorSource::Music(message).with_span(*span)),
             MetadataKey::HeadingFont => {
@@ -1409,6 +1454,13 @@ impl Interpreter {
             },
             MetadataKey::Tempo | MetadataKey::Offset => match value {
                 Value::Number(n) => Ok(MetadataValue::Number(n)),
+                Value::Duration(duration) if matches!(key, MetadataKey::Offset) => {
+                    Ok(MetadataValue::Offset(duration.fraction.checked(*span)?))
+                }
+                _ if matches!(key, MetadataKey::Offset) => Err(ErrorSource::Music(
+                    "Use a whole-note offset such as @offset 1/4; or @offset 0.25;".into(),
+                )
+                .with_span(*span)),
                 _ => Err(
                     ErrorSource::Type(format!("Expected number for metadata key '{key}'"))
                         .with_span(*span),
@@ -1529,7 +1581,22 @@ impl Interpreter {
                 name, params, body, ..
             } => self.define_function_statement(name, params, body),
             Statement::Return { value, .. } => self.execute_return_statement(value.as_ref()),
-            Statement::Metadata { key, value, .. } => self.execute_metadata_statement(key, value),
+            Statement::Metadata { key, value, .. } => {
+                let mut result = self.execute_metadata_statement(key, value)?;
+                if let Value::ContextChange(change) = &mut result {
+                    match &mut change.value {
+                        MetadataValue::Automation(gesture) => gesture.source = statement.span,
+                        MetadataValue::String(label) if change.key == MetadataKey::Rehearsal => {
+                            change.value = MetadataValue::Rehearsal(Box::new(Rehearsal {
+                                label: std::mem::take(label),
+                                source: statement.span,
+                            }));
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(result)
+            }
         }
     }
 
@@ -1596,46 +1663,6 @@ impl Interpreter {
         Ok(Value::ContextChange(change))
     }
 
-    /// Builds a musical staff from tuple elements representing voices.
-    ///
-    /// Each element in the tuple becomes a separate voice on the staff.
-    fn build_staff_from_tuple(
-        elements: Vec<Value>,
-        num_staves: usize,
-        span: &crate::errors::Span,
-    ) -> Result<Staff> {
-        let mut staff = Staff::new((num_staves + 1) as u32);
-        let (voices, changes) = Self::build_tuple_voices_with_context(elements, span, "part")?;
-        staff.voices = voices;
-        staff.context_changes.extend(changes);
-        Ok(staff)
-    }
-
-    fn build_tuple_voices_with_context(
-        elements: Vec<Value>,
-        span: &crate::errors::Span,
-        container: &str,
-    ) -> Result<(Vec<Voice>, Vec<ContextChange>)> {
-        let mut voices = Vec::with_capacity(elements.len());
-        let mut changes = Vec::new();
-        for voice_val in elements {
-            if !matches!(
-                voice_val,
-                Value::List(_) | Value::MusicalEvent(_) | Value::Scoped { .. }
-            ) {
-                return Err(ErrorSource::Runtime(format!(
-                    "Tuples in a {container} must contain lists or musical events."
-                ))
-                .with_span(*span));
-            }
-            let (voice, voice_changes) =
-                collect_voice_with_context(voice_val, Fraction::new(0, 1), *span)?;
-            voices.push(voice);
-            changes.extend(voice_changes);
-        }
-        Ok((voices, changes))
-    }
-
     fn append_part_event(
         &mut self,
         part: &mut Part,
@@ -1654,14 +1681,9 @@ impl Interpreter {
         value: Value,
         span: &crate::errors::Span,
     ) -> Result<()> {
-        let (voices, changes) = match value {
-            events @ (Value::MusicalEvent(_) | Value::List(_) | Value::Scoped { .. }) => {
-                let (voice, changes) =
-                    collect_voice_with_context(events, Fraction::new(0, 1), *span)?;
-                (vec![voice], changes)
-            }
-            Value::Tuple(elements) => {
-                Self::build_tuple_voices_with_context(elements, span, "staff")?
+        let (passage, changes) = match value {
+            Value::MusicalEvent(_) | Value::List(_) | Value::Tuple(_) | Value::Scoped { .. } => {
+                collect_passage(value, *span)?
             }
             Value::ContextChange(change) => {
                 if !matches!(change.key, MetadataKey::Hairpin | MetadataKey::Ottava) {
@@ -1677,7 +1699,7 @@ impl Interpreter {
 
                 return Ok(());
             }
-            _ => return Ok(()),
+            _ => return check_unused_music(&value, *span),
         };
 
         let start = self.current_time_offset;
@@ -1685,6 +1707,10 @@ impl Interpreter {
             staff.add_context_change(shift_context_change(change, start, *span)?);
         }
         // All voices in a statement start together. The longest voice sets the next onset.
+        let voices = match passage {
+            Passage::Single(voice) => vec![voice],
+            Passage::Parallel(voices) => voices,
+        };
         staff
             .voices
             .resize_with(staff.voices.len().max(voices.len()), Voice::new);
@@ -2153,6 +2179,7 @@ impl Interpreter {
                 };
 
                 let mut part = Part::new(part_name);
+                let mut direct_gesture = None;
                 if self.trace_source && self.call_depth == 0 {
                     part.source = Some(Box::new(expression.span));
                 }
@@ -2163,6 +2190,13 @@ impl Interpreter {
                         }
                         Value::Staff(staff) => part.add_staff(staff),
                         Value::ContextChange(change) => {
+                            if change.key == MetadataKey::Automation && !part.staves.is_empty() {
+                                return Err(ErrorSource::Music(
+                                    "Set @automation at the start of a part before any staff."
+                                        .into(),
+                                )
+                                .with_span(span));
+                            }
                             match (&change.key, &change.value) {
                                 (MetadataKey::Repeat | MetadataKey::Volta, _) => {
                                     return Err(ErrorSource::Music(
@@ -2179,10 +2213,14 @@ impl Interpreter {
                                 (MetadataKey::Offset, MetadataValue::Number(offset)) => {
                                     part.set_offset(Fraction::from_decimal(*offset, span)?);
                                 }
+                                (MetadataKey::Offset, MetadataValue::Offset(offset)) => {
+                                    part.set_offset(*offset);
+                                }
                                 (
                                     MetadataKey::TransposeInstrument
                                     | MetadataKey::MidiProgram
                                     | MetadataKey::MidiEvent
+                                    | MetadataKey::Automation
                                     | MetadataKey::Harmonics
                                     | MetadataKey::Synth
                                     | MetadataKey::Page
@@ -2199,30 +2237,44 @@ impl Interpreter {
                             }
                             part.add_context_change(change);
                         }
-                        events @ (Value::List(_) | Value::Scoped { .. }) => {
-                            let start = this.current_time_offset;
-                            let (voice, changes) =
-                                collect_voice_with_context(events, Fraction::new(0, 1), span)?;
-                            for change in changes {
-                                part.add_context_change(shift_context_change(change, start, span)?);
-                            }
-                            for event in voice.events {
-                                this.append_part_event(&mut part, event, span)?;
+                        Value::List(_) | Value::Tuple(_) | Value::Scoped { .. } => {
+                            let (passage, changes) = collect_passage(value, span)?;
+                            match passage {
+                                Passage::Single(voice) => {
+                                    let start = this.current_time_offset;
+                                    for change in changes {
+                                        if change.key != MetadataKey::Automation {
+                                            direct_gesture.get_or_insert(span);
+                                        }
+                                        let local = shift_context_change(change, start, span)?;
+                                        part.add_context_change(local);
+                                    }
+                                    for event in voice.events {
+                                        this.append_part_event(&mut part, event, span)?;
+                                    }
+                                }
+                                Passage::Parallel(voices) => {
+                                    part.add_staff(Staff {
+                                        number: (part.staves.len() + 1) as u32,
+                                        voices,
+                                        context_changes: changes,
+                                    });
+                                }
                             }
                         }
-                        Value::Tuple(elements) => {
-                            part.add_staff(Self::build_staff_from_tuple(
-                                elements,
-                                part.staves.len(),
-                                &span,
-                            )?);
-                        }
-                        _ => {}
+                        _ => check_unused_music(&value, span)?,
                     }
                     Ok(())
                 })?;
-                check_spectra(&part, expression.span)?;
+                if let Some(span) = direct_gesture.filter(|_| !part.staves.is_empty()) {
+                    return Err(ErrorSource::Music(
+                        "Put the scoped phrase in its own staff, or use @hairpin or @ottava on the part to affect every staff.".into(),
+                    )
+                    .with_span(span)
+                    .into());
+                }
                 part.total_duration().checked(expression.span)?;
+                prepare_part(&mut part, expression.span)?;
                 Ok(Value::Part(part))
             }
             Expression::Staff { number, body, .. } => {
@@ -2267,6 +2319,8 @@ impl Interpreter {
                             for value in parts {
                                 if let Value::Part(part) = value {
                                     timeline.add_part(part);
+                                } else {
+                                    check_unused_music(&value, span)?;
                                 }
                             }
                         }
@@ -2274,7 +2328,7 @@ impl Interpreter {
                             check_print_scope(&change, span)?;
                             timeline.add_context_change(change);
                         }
-                        _ => {}
+                        _ => check_unused_music(&value, span)?,
                     }
                     Ok(())
                 })?;
@@ -2293,15 +2347,19 @@ impl Interpreter {
                 };
 
                 let mut movement = Movement::new(movement_name);
+                let mut first_timeline = None;
                 let block = matches!(body.node, Expression::Block { .. });
                 self.musical_body(body, |_, value, span| {
                     match value {
-                        Value::Timeline(timeline) => movement.set_timeline(timeline),
+                        Value::Timeline(timeline) => {
+                            claim_timeline(&mut first_timeline, span)?;
+                            movement.set_timeline(timeline);
+                        }
                         Value::ContextChange(change) => {
                             check_print_scope(&change, span)?;
                             movement.add_context_change(change);
                         }
-                        _ if block => {}
+                        _ if block => check_unused_music(&value, span)?,
                         _ => {
                             return Err(ErrorSource::Runtime(
                                 "Movement body must contain a timeline or context changes".into(),
@@ -2328,6 +2386,7 @@ impl Interpreter {
                     name: score_name,
                     ..Score::default()
                 };
+                let mut first_timeline = None;
                 self.musical_body(body, |_, value, span| {
                     let values = match value {
                         Value::List(values) => values,
@@ -2335,18 +2394,22 @@ impl Interpreter {
                     };
                     for value in values {
                         match value {
-                            Value::Timeline(timeline) => score.set_timeline(timeline),
+                            Value::Timeline(timeline) => {
+                                claim_timeline(&mut first_timeline, span)?;
+                                score.set_timeline(timeline);
+                            }
                             Value::Movement(movement) => score.add_movement(movement),
                             Value::ContextChange(change) => {
                                 check_part_scope(&change, span)?;
                                 score.add_context_change(change)
                             }
-                            _ => {}
+                            _ => check_unused_music(&value, span)?,
                         }
                     }
                     Ok(())
                 })?;
                 score.total_duration().checked(expression.span)?;
+                context::check_rehearsals(&score)?;
                 Ok(Value::Score(score))
             }
             _ => unreachable!("Only musical expressions are dispatched here"),
@@ -2556,9 +2619,9 @@ impl Interpreter {
             // Part concatenation
             (Value::Part(a), BinaryOp::Add, Value::Part(b)) => {
                 self.charge(a.total_event_count() + b.total_event_count(), *span)?;
-                let part = a.merge(b);
-                check_spectra(&part, *span)?;
+                let mut part = a.merge(b);
                 part.total_duration().checked(*span)?;
+                prepare_part(&mut part, *span)?;
                 Ok(Value::Part(part))
             }
 
@@ -2813,7 +2876,8 @@ fn semitone_count(number: f64, span: Span) -> Result<i32> {
     Ok(number as i32)
 }
 
-fn check_spectra(part: &Part, span: Span) -> Result<()> {
+pub(crate) fn prepare_part(part: &mut Part, span: Span) -> Result<()> {
+    crate::core::dynamics::prepare(part)?;
     if crate::spectra::Patch::for_part(part).is_some() {
         let mut sounds = part
             .context_changes
@@ -2831,7 +2895,7 @@ fn check_spectra(part: &Part, span: Span) -> Result<()> {
             .with_span(span));
         }
     }
-    Ok(())
+    crate::spectra::automation::prepare_part(part, Fraction::new(0, 1))
 }
 
 fn check_print_scope(change: &ContextChange, span: Span) -> Result<()> {
@@ -2853,7 +2917,10 @@ fn check_part_scope(change: &ContextChange, span: Span) -> Result<()> {
     if change.key == MetadataKey::Ottava {
         return Err(ErrorSource::Music("Set @ottava in a part or staff.".into()).with_span(span));
     }
-    if matches!(change.key, MetadataKey::MidiEvent | MetadataKey::Synth) {
+    if matches!(
+        change.key,
+        MetadataKey::MidiEvent | MetadataKey::Synth | MetadataKey::Automation
+    ) {
         return Err(ErrorSource::Music(format!(
             "Set @{} at the start of a player part",
             change.key
@@ -2893,7 +2960,9 @@ fn shift_context_change(
     span: Span,
 ) -> Result<ContextChange> {
     match &mut change.value {
-        MetadataValue::Hairpin(start, end, _) | MetadataValue::Ottava(start, end, _) => {
+        MetadataValue::Hairpin(start, end, _)
+        | MetadataValue::VoiceHairpin { start, end, .. }
+        | MetadataValue::Ottava(start, end, _) => {
             *start = (*start + offset).checked(span)?;
             *end = (*end + offset).checked(span)?;
         }
@@ -2904,11 +2973,136 @@ fn shift_context_change(
     Ok(change)
 }
 
+fn claim_timeline(first: &mut Option<Span>, span: Span) -> Result<()> {
+    if let Some(previous) = first {
+        return Err(ErrorSource::Music(format!(
+            "A second timeline would replace the one at {}. Put simultaneous parts in one timeline or use separate movements.",
+            previous.start
+        ))
+        .with_span(span));
+    }
+    *first = Some(span);
+    Ok(())
+}
+
+fn check_unused_music(value: &Value, span: Span) -> Result<()> {
+    match value {
+        Value::Pitch(_) | Value::PitchClass(_) | Value::Chord(_) | Value::Rest => Err(
+            ErrorSource::Music(
+                "Missing duration. Write 1/4 d4 or group notes as 1/4 [d4, f, a, g].".into(),
+            )
+            .with_span(span),
+        ),
+        Value::List(items) | Value::Tuple(items) => items
+            .iter()
+            .try_for_each(|item| check_unused_music(item, span)),
+        Value::MusicalEvent(_)
+        | Value::Scoped { .. }
+        | Value::Staff(_)
+        | Value::Part(_)
+        | Value::Timeline(_)
+        | Value::Movement(_)
+        | Value::Score(_) => Err(ErrorSource::Music(format!(
+            "Cannot place {} here. Write music in a part or staff, parts in a timeline, and movements in a score.",
+            value.type_name()
+        ))
+        .with_span(span)),
+        _ => Ok(()),
+    }
+}
+
+enum Passage {
+    Single(Voice),
+    Parallel(Vec<Voice>),
+}
+
+pub(crate) fn target_selection(value: &Value, span: Span) -> Option<Part> {
+    let (Passage::Single(voice), changes) = collect_passage(value.clone(), span).ok()? else {
+        return None;
+    };
+    if !changes
+        .iter()
+        .any(|c| matches!(c.value, MetadataValue::TargetHairpin(_)))
+    {
+        return None;
+    }
+    let mut part = Part::new(Some("Selection".into()));
+    part.events = voice.events;
+    part.context_changes = changes;
+    prepare_part(&mut part, span).ok()?;
+    Some(part)
+}
+
+fn collect_passage(mut value: Value, span: Span) -> Result<(Passage, Vec<ContextChange>)> {
+    let mut changes = Vec::new();
+    while let Value::Scoped {
+        changes: outer,
+        value: inner,
+    } = value
+    {
+        changes.extend(outer);
+        value = *inner;
+    }
+    let Value::Tuple(elements) = value else {
+        let voice = collect_voice_with_context(value, &mut changes, span)?;
+        check_scoped_changes(std::slice::from_ref(&voice), &changes, span)?;
+        return Ok((Passage::Single(voice), changes));
+    };
+    let count = elements.len();
+    let mut voices = Vec::with_capacity(count);
+    for (index, element) in elements.into_iter().enumerate() {
+        let first_change = changes.len();
+        let voice = collect_voice_with_context(element, &mut changes, span)?;
+        if count > 1 {
+            for change in &mut changes[first_change..] {
+                if let MetadataValue::TargetHairpin(target) = &mut change.value {
+                    target.voice = Some(index);
+                    continue;
+                }
+                let MetadataValue::Hairpin(start, end, crescendo) = change.value else {
+                    return Err(ErrorSource::Music(format!(
+                        "Applying {} to voice {} would affect the whole staff. Apply it to the complete tuple or place this voice on a separate staff.",
+                        change.key,
+                        index + 1
+                    ))
+                    .with_span(span));
+                };
+                change.value = MetadataValue::VoiceHairpin {
+                    voice: index,
+                    start,
+                    end,
+                    crescendo,
+                };
+            }
+        }
+        voices.push(voice);
+    }
+    debug_assert_eq!(voices.len(), count);
+    check_scoped_changes(&voices, &changes, span)?;
+    Ok((Passage::Parallel(voices), changes))
+}
+
+fn check_scoped_changes(voices: &[Voice], changes: &[ContextChange], span: Span) -> Result<()> {
+    if changes.len() > 1 {
+        let zero = Fraction::new(0, 1);
+        let length = voices
+            .iter()
+            .map(Voice::total_duration)
+            .max()
+            .unwrap_or(zero);
+        let local = changes.iter().map(|change| (change, zero));
+        context::resolved_hairpins(local.clone(), length)
+            .map_err(|error| error.source.with_span(span))?;
+        context::ottavas(local, length).map_err(|error| error.source.with_span(span))?;
+    }
+    Ok(())
+}
+
 fn collect_voice_with_context(
     value: Value,
-    base: Fraction,
+    changes: &mut Vec<ContextChange>,
     span: Span,
-) -> Result<(Voice, Vec<ContextChange>)> {
+) -> Result<Voice> {
     fn walk(
         value: Value,
         cursor: &mut Fraction,
@@ -2937,25 +3131,45 @@ fn collect_voice_with_context(
                 }
                 walk(*value, cursor, voice, changes, span)?;
             }
-            _ => {}
+            Value::Tuple(_) => {
+                return Err(ErrorSource::Music(
+                    "Write a simultaneous tuple as its own staff statement, not inside a single voice or list.".into(),
+                )
+                .with_span(span));
+            }
+            Value::Nil => {}
+            other => {
+                check_unused_music(&other, span)?;
+                return Err(ErrorSource::Music(format!(
+                    "Expected a timed note, chord or rest in this phrase, got {}.",
+                    other.type_name()
+                ))
+                .with_span(span));
+            }
         }
         Ok(())
     }
     let mut voice = Voice::new();
-    let mut changes = Vec::new();
-    let mut cursor = base;
-    walk(value, &mut cursor, &mut voice, &mut changes, span)?;
-    Ok((voice, changes))
+    let mut cursor = Fraction::new(0, 1);
+    walk(value, &mut cursor, &mut voice, changes, span)?;
+    debug_assert_eq!(voice.total_duration(), cursor);
+    Ok(voice)
 }
 
 fn mark_note_occurrence(value: &mut Value, expression: &SpannedExpression) {
-    if !matches!(
-        expression.node,
-        Expression::Identifier(_) | Expression::Call { .. } | Expression::Pipe { .. }
-    ) {
-        return;
+    match (&expression.node, value) {
+        (Expression::List { elements }, Value::List(items))
+        | (Expression::Tuple { elements }, Value::Tuple(items)) => {
+            debug_assert_eq!(elements.len(), items.len());
+            for (item, element) in items.iter_mut().zip(elements) {
+                mark_note_occurrence(item, element);
+            }
+        }
+        (Expression::Identifier(_) | Expression::Call { .. } | Expression::Pipe { .. }, value) => {
+            visit_note_occurrences(value, expression.span)
+        }
+        _ => {}
     }
-    visit_note_occurrences(value, expression.span);
 }
 
 fn visit_note_occurrences(value: &mut Value, span: Span) {
@@ -2970,7 +3184,16 @@ fn visit_note_occurrences(value: &mut Value, span: Span) {
                 visit_note_occurrences(item, span);
             }
         }
-        Value::Scoped { value, .. } => visit_note_occurrences(value, span),
+        Value::Scoped { changes, value } => {
+            for change in changes {
+                match &mut change.value {
+                    MetadataValue::Automation(gesture) => gesture.occurrence = Some(span),
+                    MetadataValue::TargetHairpin(target) => target.occurrence = Some(span),
+                    _ => {}
+                }
+            }
+            visit_note_occurrences(value, span);
+        }
         _ => {}
     }
 }

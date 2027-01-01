@@ -9,11 +9,13 @@
 //! - Transposition and inversion operations
 
 pub(crate) mod context;
+pub(crate) mod dynamics;
 mod pitch;
 pub mod traits;
 
 use crate::common::fraction::{Fraction, TupletInfo};
 use crate::errors::{ErrorSource, Span};
+pub use dynamics::DynamicGesture;
 pub use pitch::{Pitch, PitchClass};
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -869,6 +871,7 @@ pub enum MetadataKey {
     TransposeInstrument,
     MidiProgram,
     MidiEvent,
+    Automation,
     Hairpin,
     Ottava,
     TempoRamp,
@@ -903,6 +906,7 @@ impl std::fmt::Display for MetadataKey {
             MetadataKey::TransposeInstrument => write!(f, "transpose_instrument"),
             MetadataKey::MidiProgram => write!(f, "midi_program"),
             MetadataKey::MidiEvent => write!(f, "midi_event"),
+            MetadataKey::Automation => write!(f, "automation"),
             MetadataKey::Hairpin => write!(f, "hairpin"),
             MetadataKey::Ottava => write!(f, "ottava"),
             MetadataKey::TempoRamp => write!(f, "tempo_ramp"),
@@ -920,10 +924,24 @@ impl std::fmt::Display for MetadataKey {
     }
 }
 
+/// The declaration location is diagnostic provenance, not a musical property.
+#[derive(Debug, Clone)]
+pub struct Rehearsal {
+    pub label: String,
+    pub source: Span,
+}
+
+impl PartialEq for Rehearsal {
+    fn eq(&self, other: &Self) -> bool {
+        self.label == other.label
+    }
+}
+
 /// Values for musical metadata, supporting various data types.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MetadataValue {
     Cue(Cue),
+    Rehearsal(Box<Rehearsal>),
     PitchOverride(PitchOverride),
     InstrumentTransposition(i8, i8),
     String(String),
@@ -933,7 +951,16 @@ pub enum MetadataValue {
     Spectra(Box<crate::spectra::Patch>),
     SoundFont(Box<crate::soundfont::SoundFontChoice>),
     MidiEvent(Fraction, MidiEvent),
+    Automation(Box<crate::spectra::Automation>),
     Hairpin(Fraction, Fraction, bool),
+    TargetHairpin(Box<DynamicGesture>),
+    /// A phrase wedge in one zero-based voice of a simultaneous staff.
+    VoiceHairpin {
+        voice: usize,
+        start: Fraction,
+        end: Fraction,
+        crescendo: bool,
+    },
     Ottava(Fraction, Fraction, i8),
     TempoRamp(Fraction, Fraction, f64, Option<String>),
     Repeat(Fraction, Fraction, u8),
@@ -943,6 +970,7 @@ pub enum MetadataValue {
     TimeSignature(u32, u32),
     FreeMeter,
     Barline(String),
+    Offset(Fraction),
     Pickup(Fraction),
     KeySignature(KeySignature),
     Clef(Clef),
@@ -995,9 +1023,25 @@ impl std::fmt::Display for MetadataValue {
                 write!(f, "({diatonic}, {chromatic})")
             }
             MetadataValue::String(s) => write!(f, "\"{s}\""),
+            MetadataValue::Rehearsal(mark) => write!(f, "\"{}\"", mark.label),
             MetadataValue::Number(n) => write!(f, "{n}"),
             MetadataValue::MidiEvent(time, event) => write!(f, "({time}, {event})"),
-            MetadataValue::Hairpin(start, end, crescendo) => {
+            MetadataValue::Automation(gesture) => write!(f, "{gesture}"),
+            MetadataValue::TargetHairpin(gesture) => {
+                let from = format!("{:?}", gesture.from).to_ascii_lowercase();
+                let to = format!("{:?}", gesture.to).to_ascii_lowercase();
+                write!(f, "({from} to {to}, {})", gesture.duration)
+            }
+            MetadataValue::Hairpin(start, end, crescendo)
+            | MetadataValue::VoiceHairpin {
+                start,
+                end,
+                crescendo,
+                ..
+            } => {
+                if let MetadataValue::VoiceHairpin { voice, .. } = self {
+                    write!(f, "voice {}: ", voice + 1)?;
+                }
                 let kind = if *crescendo {
                     "crescendo"
                 } else {
@@ -1046,7 +1090,7 @@ impl std::fmt::Display for MetadataValue {
             MetadataValue::TimeSignature(num, den) => write!(f, "{num}/{den}"),
             MetadataValue::FreeMeter => write!(f, "\"free\""),
             MetadataValue::Barline(kind) => write!(f, "\"{kind}\""),
-            MetadataValue::Pickup(length) => write!(f, "{length}"),
+            MetadataValue::Offset(length) | MetadataValue::Pickup(length) => write!(f, "{length}"),
             MetadataValue::KeySignature(ks) => write!(f, "{ks}"),
             MetadataValue::Clef(c) => write!(f, "{c}"),
         }
@@ -1751,10 +1795,12 @@ impl Score {
             .or_else(|| result.movements.first_mut().map(|m| &mut m.timeline))?;
         let players = selected.parts.len();
         for (player, part) in selected.parts.iter_mut().enumerate() {
+            let authored_duration = part.total_duration() - part.offset;
             for change in &mut part.context_changes {
                 if let MetadataValue::Spectra(patch) = &mut change.value {
                     patch.placement.get_or_insert(crate::spectra::Placement {
                         written_offset,
+                        authored_duration,
                         track: first_track + player,
                         player,
                         players,

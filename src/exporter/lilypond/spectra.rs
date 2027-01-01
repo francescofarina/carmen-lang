@@ -29,6 +29,45 @@ pub(super) struct Engravers {
     pub below: String,
 }
 
+#[derive(Default)]
+pub(super) struct Preview {
+    parts: usize,
+    pub points: Vec<serde_json::Value>,
+}
+
+impl Preview {
+    fn point(
+        &mut self,
+        lane: &crate::spectra::notation::Row<'_>,
+        offset: Fraction,
+    ) -> Result<usize> {
+        use crate::errors::{AddSpan, ErrorSource, Position, Span};
+        use serde_json::json;
+
+        const LIMIT: usize = 65_536;
+        let index = self.points.len();
+        if index >= LIMIT {
+            return Err(
+                ErrorSource::Music("Too many interactive notation points".into())
+                    .with_span(Span::single(Position::start())),
+            );
+        }
+        debug_assert!(self.parts > 0 && index < LIMIT);
+        let mut point = json!({
+            "partIndex": self.parts - 1, "parameter": lane.parameter,
+            "scope": lane.scope, "offset": offset.to_string(),
+        });
+        if let Some(ordinal) = lane.gesture {
+            point["gesture"] = json!(ordinal);
+            point["origin"] = json!(lane.origin.to_string());
+            point["duration"] = json!((lane.end - lane.start).to_string());
+        }
+        self.points.push(point);
+        debug_assert_eq!(self.points.len(), index + 1);
+        Ok(index)
+    }
+}
+
 fn quoted(text: &str) -> String {
     format!("\"{}\"", quoted_text(text))
 }
@@ -60,6 +99,7 @@ pub(super) fn restarts(
             .barlines
             .keys()
             .chain(meters.repeat_bars.keys())
+            .chain(meters.voltas.keys())
             .map(|&t| (t, true)),
     );
     times
@@ -69,7 +109,11 @@ pub(super) fn engravers(
     notation: Option<&Notation<'_>>,
     meters: &NotationMeter,
     restarts: &BTreeMap<Fraction, bool>,
+    mut preview: Option<&mut Preview>,
 ) -> Result<Engravers> {
+    if let Some(map) = preview.as_deref_mut() {
+        map.parts += 1;
+    }
     let Some(notation) = notation.filter(|_| meters.length.numerator > 0) else {
         return Ok(Engravers::default());
     };
@@ -85,8 +129,15 @@ pub(super) fn engravers(
             write!(cues, "({at} {always} {})", quoted(text)).unwrap();
         }
     };
+    let boundary = |start| -> Result<Fraction> {
+        let end = measure_boundary(meters, start)?.min(meters.length);
+        if meters.free_spans.iter().any(|span| span.contains(&start)) {
+            return Ok(end.min(start + 4));
+        }
+        Ok(end)
+    };
     let mut start = Fraction::new(0, 1);
-    let mut end = measure_boundary(meters, start)?.min(meters.length);
+    let mut end = boundary(start)?;
     let mut bar = notation.bar(start, end);
     let technical = if bar.technical { "#t" } else { "#f" };
     let registration = bar
@@ -95,15 +146,8 @@ pub(super) fn engravers(
         .map(|s| quoted(s))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut rows = Vec::new();
-    let mut keys = String::new();
-    for lane in &bar.lanes {
-        let label = quoted(&lane.label);
-        rows.push(format!("({label} {}", quoted(&lane.role)));
-        if !lane.key.is_empty() {
-            write!(keys, "({label} {})", quoted(&lane.key)).unwrap();
-        }
-    }
+    let mut rows = BTreeMap::new();
+    let mut keys = BTreeMap::new();
     for index in 0.. {
         let unit = if meters.free_spans.iter().any(|span| span.contains(&start)) {
             0
@@ -121,10 +165,22 @@ pub(super) fn engravers(
         for (&at, _) in restarts.range((Excluded(start), Excluded(end))) {
             push_cue(at, &notation.courtesy(at));
         }
-        for (row, lane) in rows.iter_mut().zip(bar.lanes) {
-            for point in lane.points {
-                // The next bar owns a shared point, including at a system break.
-                if point.at == end && end != meters.length {
+        for lane in bar.lanes {
+            let row = rows.entry(lane.index).or_insert_with(|| {
+                let label = quoted(lane.label);
+                if !lane.key.is_empty() {
+                    keys.insert(
+                        lane.index,
+                        format!("({label} {} {})", quoted(lane.key), lane.start),
+                    );
+                }
+                format!("({label} {}", quoted(lane.role))
+            });
+            if start <= lane.start {
+                row.push_str(" (");
+            }
+            for point in &lane.points {
+                if point.at == end && end < lane.end {
                     continue;
                 }
                 let label = if point.actual {
@@ -132,7 +188,14 @@ pub(super) fn engravers(
                 } else {
                     "#f".into()
                 };
-                write!(row, " ({} {} {label})", point.at, point.level).unwrap();
+                write!(row, " ({} {} {label}", point.at, point.level).unwrap();
+                if let (true, Some(map)) = (point.actual, preview.as_deref_mut()) {
+                    write!(row, " {}", map.point(&lane, point.offset)?).unwrap();
+                }
+                row.push(')');
+            }
+            if lane.end <= end {
+                row.push(')');
             }
         }
         if end == meters.length {
@@ -144,13 +207,19 @@ pub(super) fn engravers(
         end = if index >= 9_999 {
             meters.length
         } else {
-            measure_boundary(meters, start)?.min(meters.length)
+            boundary(start)?
         };
         bar = notation.bar(start, end);
     }
-    let rows = rows.join(")\n          ");
+    let rows = rows.into_values().collect::<Vec<_>>().join(")\n          ");
+    let keys = keys.into_values().collect::<String>();
+    let marker = if preview.is_some() {
+        " carmen-preview-mark"
+    } else {
+        ""
+    };
     let above = format!(
-        "\\consists #(carmen-contours {technical} '({registration})\n        '({bars})\n        '({cues})\n        '({rows}))) "
+        "\\consists #(carmen-contours {technical} '({registration})\n        '({bars})\n        '({cues})\n        '({rows})){marker}) "
     );
     let below = if keys.is_empty() {
         String::new()
@@ -174,6 +243,66 @@ mod tests {
 
     fn export(score: &Score) -> String {
         LilyPondExporter {}.format_score(score, None).unwrap()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn preview_maps_only_authored_diamonds_and_never_modifies_delivery() {
+        use serde_json::{json, Value};
+
+        let full = score(
+            r#"
+            let glass = spectra(harmonics=[1], notation="technical");
+            let cell = 1/2 d4;
+            let arc = cell |> automate("gain", [(0, 0.3), ("1/7", 0.6), (1/2, 0.3)]);
+            score {
+                movement "Prelude" { timeline { part "Echo" { 3/4 a4; }; }; };
+                movement "After" { timeline { @time_signature 2/4;
+                    part "Echo" { @synth glass; 2/1 d4; };
+                    part "Echo" { @synth glass; @offset 1/4; arc; arc; };
+                }; };
+            };"#,
+        );
+        let preview = |score: &Score| -> Value {
+            serde_json::from_str(&LilyPondExporter {}.preview_json(score, None).unwrap()).unwrap()
+        };
+        let plain = export(&full);
+        let data = preview(&full);
+        let points = data["points"].as_array().unwrap();
+        assert_eq!(points.len(), 6);
+        assert_eq!(
+            points[4],
+            json!({"partIndex":2,"scope":"phrase","parameter":"gain","gesture":1,
+                   "origin":"3/2","duration":"1/2","offset":"1/7"})
+        );
+        assert_eq!(points[2]["offset"], "1/2");
+        assert_eq!(points[3]["offset"], "0/1");
+        assert_eq!(points[2]["gesture"], 0);
+        assert_eq!(points[3]["gesture"], 1);
+        let part = preview(&full.player_part(2, 2).unwrap());
+        let mut mapped = points.clone();
+        for point in &mut mapped {
+            point["partIndex"] = json!(0);
+        }
+        assert_eq!(part["points"], Value::Array(mapped));
+        assert_eq!(
+            preview(&full.movement_score(2).unwrap())["points"][4]["partIndex"],
+            1
+        );
+        assert!(data["source"]
+            .as_str()
+            .unwrap()
+            .contains("urn:carmen:timbre:1:"));
+        assert!(!plain.contains("urn:carmen") && !plain.contains("url-link"));
+        assert!(!plain.contains("carmen-preview") && plain == export(&full));
+        let lanterns = score(include_str!("../../../examples/spectra-lanterns.carmen"));
+        let old = preview(&lanterns);
+        assert_eq!(old["points"].as_array().unwrap().len(), 8);
+        assert!(old["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|point| { point["scope"] == "patch" && point.get("gesture").is_none() }));
     }
 
     #[test]

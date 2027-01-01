@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Shape one player or phrase with `@automation` and `automate` while sharing a Spectra patch. Try [Independent Gestures](examples/independent-gestures.carmen) and compare the written changes with the bars affected in playback.
+- Give a crescendo or diminuendo a named arrival dynamic in [Tide Lines](examples/tide-lines.carmen). Use matching rehearsal marks to catch an early or late entrance.
+- Compare acoustic and electronic parts in [After Rain](examples/after-rain/after-rain.carmen), or try the optional oversampled `drive4x` distortion in [Ember](examples/spectra-drive4x.carmen).
+- Audition a stereo passage with `audition::render_source_window`. Export WAV with optional [ring-out, metering and peak protection](docs/language_manual.md#wav-export-tails-and-headroom). Other formats report omitted expression on stderr.
+
+### Changed
+
+- **Breaking Rust API:** update exhaustive matches on `core::MetadataKey` and `core::MetadataValue` for the new automation, rehearsal, offset and hairpin representations. Include `expression` when constructing `analysis::BarChange`, or use `..` when reading only the existing fields.
+
+### Fixed
+
+- Preserve held notes, sustain, controller state and effect tails when seeking within the supported render history. Keep exact-length, unity-gain WAV output as the default.
+
 ## [0.19.3](https://github.com/francescofarina/carmen-lang/compare/v0.19.2...v0.19.3) - 2026-12-31
 
 ### Fixed
