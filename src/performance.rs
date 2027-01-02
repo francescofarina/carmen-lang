@@ -3,9 +3,11 @@
 use crate::common::fraction::Fraction;
 use crate::core::traits::Transpose;
 use crate::core::{
-    context::{measures, rehearsal_marks, timeline_settings, Measure, MeterMap},
-    Attribute, Chord, ContextChange, Cue, Duration, Dynamic, EventContent, MetadataKey,
-    MetadataValue, MidiEvent, MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
+    context::{
+        measures, rehearsal_marks, resolved_hairpins, timeline_settings, Hairpin, Measure, MeterMap,
+    },
+    Attribute, Chord, ContextChange, Cue, Duration, Dynamic, DynamicGesture, EventContent,
+    MetadataKey, MetadataValue, MidiEvent, MusicalEvent, NoteSource, Part, Pitch, Score, Timeline,
 };
 use crate::errors::{AddSpan, CarmenError, ErrorSource, Position, Result, Span};
 use crate::interpreter::Value;
@@ -318,15 +320,14 @@ impl Performance {
                         }
                         let mut note = note.clone();
                         note.written_start = note.start.max(segment.start);
-                        note.start = (at + (note.start.max(segment.start) - segment.start))
-                            .checked(span())?;
+                        let sounding = note.written_start..note.sounding_end.min(segment.end);
+                        note.start = (at + (sounding.start - segment.start)).checked(span())?;
                         note.end =
                             (at + (note.end.min(segment.end) - segment.start)).checked(span())?;
-                        note.sounding_end = (at
-                            + (note.sounding_end.min(segment.end) - segment.start))
-                            .checked(span())?;
+                        note.sounding_end = (at + (sounding.end - segment.start)).checked(span())?;
                         if !note.expression.is_empty() {
-                            note.expression = expression_slice(&note.expression, &segment, at)?;
+                            note.expression =
+                                expression_slice(&note.expression, &sounding, note.start)?;
                         }
                         target.notes.push(note);
                     }
@@ -335,8 +336,19 @@ impl Performance {
                         .partition_point(|(time, _)| *time < segment.start);
                     if segment.start != movement.range.start || at != offset {
                         let mut controls = BTreeMap::new();
+                        let mut reset = None;
                         for &(_, event) in &source.midi_events[..split] {
                             match event {
+                                MidiEvent::Control(121, _) => {
+                                    // Keep bank, mix, sound shaping and effects, as in MPE setup.
+                                    controls.retain(|cc, _| {
+                                        matches!(
+                                            *cc,
+                                            0 | 7 | 8 | 10 | 32 | 39 | 40 | 42 | 70..=79 | 91..=95
+                                        )
+                                    });
+                                    reset = Some(event);
+                                }
                                 MidiEvent::Control(controller, _) if controller < 120 => {
                                     controls.insert(controller, event);
                                 }
@@ -362,9 +374,13 @@ impl Performance {
                                 _ => {}
                             }
                         }
-                        target
-                            .midi_events
-                            .extend(controls.into_values().map(|event| (at, event)));
+                        debug_assert!(controls.len() <= 121);
+                        target.midi_events.extend(
+                            reset
+                                .into_iter()
+                                .chain(controls.into_values())
+                                .map(|event| (at, event)),
+                        );
                     }
                     for &(time, event) in &source.midi_events[split..] {
                         if time > segment.end || (!final_segment && time == segment.end) {
@@ -397,6 +413,7 @@ impl Performance {
         };
         let mut movements = Vec::new();
         let mut cue_ids = BTreeSet::new();
+        let mut target_budget = 1_000_000;
         for (timeline, movement) in score.timelines() {
             let offset = output.length;
             let first_track = output.tracks.len();
@@ -511,7 +528,7 @@ impl Performance {
                     .context_changes
                     .iter()
                     .map(|change| (change, part.offset));
-                let part_hairpins = crate::core::context::hairpins(part_context.clone(), duration)?;
+                let part_hairpins = resolved_hairpins(part_context.clone(), duration)?;
                 append_notes(
                     &mut track.notes,
                     &mut track.midi_events,
@@ -526,7 +543,14 @@ impl Performance {
                     transposition,
                     Attack::default(),
                 )?;
-                apply_hairpins(&mut track.notes, offset, &part_hairpins);
+                apply_hairpins(
+                    &mut track.notes,
+                    offset,
+                    &part_hairpins,
+                    None,
+                    &output.tempos,
+                    &mut target_budget,
+                )?;
                 for staff in &part.staves {
                     let context = part_context.clone().chain(
                         staff
@@ -534,8 +558,8 @@ impl Performance {
                             .iter()
                             .map(|change| (change, part.offset)),
                     );
-                    let hairpins = crate::core::context::hairpins(context, duration)?;
-                    for voice in &staff.voices {
+                    let hairpins = resolved_hairpins(context, duration)?;
+                    for (index, voice) in staff.voices.iter().enumerate() {
                         let first = track.notes.len();
 
                         append_notes(
@@ -552,7 +576,14 @@ impl Performance {
                             transposition,
                             Attack::default(),
                         )?;
-                        apply_hairpins(&mut track.notes[first..], offset, &hairpins);
+                        apply_hairpins(
+                            &mut track.notes[first..],
+                            offset,
+                            &hairpins,
+                            Some(index),
+                            &output.tempos,
+                            &mut target_budget,
+                        )?;
                     }
                 }
                 track.notes.sort_by_key(|note| note.start);
@@ -644,9 +675,10 @@ fn expression_slice(
     segment: &Range<Fraction>,
     at: Fraction,
 ) -> Result<Vec<(Fraction, f64)>> {
+    debug_assert!(segment.start < segment.end);
     let mut points = vec![(at, expression_at(expression, segment.start))];
     for &(position, gain) in expression {
-        if segment.contains(&position) {
+        if position > segment.start && position < segment.end {
             points.push(((at + (position - segment.start)).checked(span())?, gain));
         }
     }
@@ -654,6 +686,7 @@ fn expression_slice(
         (at + (segment.end - segment.start)).checked(span())?,
         expression_at(expression, segment.end),
     ));
+    debug_assert!(points.windows(2).all(|pair| pair[0].0 < pair[1].0));
     Ok(points)
 }
 
@@ -674,19 +707,33 @@ fn expression_at(points: &[(Fraction, f64)], at: Fraction) -> f64 {
 fn apply_hairpins(
     notes: &mut [PerformanceNote],
     offset: Fraction,
-    hairpins: &[(Range<Fraction>, bool)],
-) {
+    hairpins: &[Hairpin],
+    voice: Option<usize>,
+    tempos: &BTreeMap<Fraction, u32>,
+    budget: &mut usize,
+) -> Result<()> {
     for note in notes {
         let start = note.start - offset;
         let end = note.sounding_end - offset;
-        let next = hairpins.partition_point(|(range, _)| range.end <= start);
-        let base = f64::from(note.velocity);
-        let mut level = base;
-        for (range, crescendo) in hairpins[next..]
+        let next = hairpins.partition_point(|pin| pin.range.end <= start);
+        let mut active = hairpins[next..]
             .iter()
-            .take_while(|(range, _)| range.start < end)
-        {
-            let shift = if *crescendo { 24.0 } else { -24.0 };
+            .take_while(|pin| pin.range.start < end)
+            .filter(|pin| pin.voice.is_none() || pin.voice == voice)
+            .peekable();
+        let Some(first) = active.peek() else {
+            continue;
+        };
+        if let Some(target) = first.target.as_deref() {
+            let origin = (offset + first.range.start).checked(target.source)?;
+            apply_target(note, origin, target, tempos, budget)?;
+            continue;
+        }
+        let envelope = std::mem::take(&mut note.expression);
+        let mut level = f64::from(note.velocity);
+        for pin in active {
+            let range = &pin.range;
+            let shift = if pin.crescendo { 24.0 } else { -24.0 };
             let target = (level + shift).clamp(1.0, 127.0);
             let from = range.start.max(start);
             let to = range.end.min(end);
@@ -698,10 +745,87 @@ fn apply_hairpins(
                 note.velocity = at(from).round() as u8;
             }
             let velocity = f64::from(note.velocity);
-            note.expression.push((offset + from, at(from) / velocity));
-            note.expression.push((offset + to, at(to) / velocity));
+            let onset = (offset + from).checked(span())?;
+            let release = (offset + to).checked(span())?;
+            if note
+                .expression
+                .last()
+                .is_none_or(|&(time, _)| time != onset)
+            {
+                note.expression.push((onset, at(from) / velocity));
+            }
+            note.expression.push((release, at(to) / velocity));
             level = target;
         }
+        if !envelope.is_empty() {
+            apply_envelope(&mut note.expression, &envelope);
+        }
+        debug_assert!(note.expression.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    }
+    Ok(())
+}
+
+fn apply_target(
+    note: &mut PerformanceNote,
+    origin: Fraction,
+    target: &DynamicGesture,
+    tempos: &BTreeMap<Fraction, u32>,
+    budget: &mut usize,
+) -> Result<()> {
+    use std::ops::Bound::Excluded;
+
+    let span = target.source;
+    let end = (origin + target.duration).checked(span)?;
+    if note.start < origin || note.sounding_end > end || !note.expression.is_empty() {
+        return Err(ErrorSource::Music(
+            "A target hairpin must contain the entire tie and cannot overlap another expression."
+                .into(),
+        )
+        .with_span(span));
+    }
+    let from = u128::from(target.from.to_velocity());
+    let to = u128::from(target.to.to_velocity());
+    let level = |at: Fraction| -> Result<(u128, u128)> {
+        debug_assert!(origin <= at && at <= end);
+        let elapsed = (at - origin).checked(span)?;
+        let phase = u128::from(elapsed.numerator) * u128::from(target.duration.denominator);
+        let total = u128::from(elapsed.denominator) * u128::from(target.duration.numerator);
+        debug_assert!(phase <= total && total > 0);
+        Ok(((total - phase) * from + phase * to, total))
+    };
+    let (attack, total) = level(note.start)?;
+    note.velocity = ((attack + total / 2) / total) as u8;
+    debug_assert!((1..=127).contains(&note.velocity));
+    let times = tempos.range((Excluded(note.start), Excluded(note.sounding_end)));
+    let points = std::iter::once(note.start)
+        .chain(times.map(|(&at, _)| at))
+        .chain([note.sounding_end]);
+    for at in points {
+        *budget = budget.checked_sub(1).ok_or_else(|| {
+            ErrorSource::Music("Target hairpins exceed the expression point limit.".into())
+                .with_span(span)
+        })?;
+        let (value, total) = level(at)?;
+        let gain = value as f64 / (total * u128::from(note.velocity)) as f64;
+        note.expression.push((at, gain));
+    }
+    debug_assert!(note.expression.len() >= 2);
+    debug_assert!(note.expression.windows(2).all(|w| w[0].0 < w[1].0));
+    Ok(())
+}
+
+fn apply_envelope(curve: &mut Vec<(Fraction, f64)>, envelope: &[(Fraction, f64)]) {
+    debug_assert!(envelope.len() <= 3);
+    debug_assert!(curve.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    debug_assert!(envelope.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    for &(time, _) in envelope {
+        if let Err(index) = curve.binary_search_by_key(&time, |&(position, _)| position) {
+            let gain = expression_at(curve, time);
+            curve.insert(index, (time, gain));
+        }
+    }
+    for (time, gain) in curve {
+        *gain *= expression_at(envelope, *time);
     }
 }
 
@@ -895,8 +1019,7 @@ fn append_notes(
                     };
                     let expression = if !ornament && style.dynamic.is_fp_drop() {
                         let drop_at = (start + (sounding_end - start) * Fraction::new(1, 4))
-                            .checked(span())
-                            .unwrap_or(sounding_end);
+                            .checked(span())?;
                         vec![(start, 1.0), (drop_at, 0.45), (sounding_end, 0.45)]
                     } else {
                         Vec::new()
@@ -1021,7 +1144,12 @@ pub fn audition_score(value: &Value) -> Option<Score> {
         Value::Timeline(timeline) => timeline.clone(),
         Value::Part(part) => Timeline::default().with_part(part.clone()),
         Value::Staff(staff) => {
-            Timeline::default().with_part(Part::default().with_staff(staff.clone()))
+            let mut part = Part::default().with_staff(staff.clone());
+            crate::interpreter::prepare_part(&mut part, span()).ok()?;
+            Timeline::default().with_part(part)
+        }
+        Value::Scoped { .. } => {
+            Timeline::default().with_part(crate::interpreter::target_selection(value, span())?)
         }
         value => {
             let mut events = Vec::new();

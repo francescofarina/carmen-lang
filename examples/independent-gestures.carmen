@@ -1,0 +1,40 @@
+// One sound, two players. Only Echo opens the Light macro during its answers.
+let glass = spectra(
+    harmonics = [1, 0.54, 0.35, 0.23, 0.16],
+    attack = 12,
+    release = 80,
+    notation = ("performance", [
+        ("cutoff", "Colour", "auto", [(0, "veiled"), (2, "clear"), (4, "veiled")]),
+        ("macro.light", "Light", "auto", [(0, "shaded"), (3/4, "bloom")])
+    ]),
+    modules = [("body", "spectra"), ("tone", "filter", [("cutoff", 2200)]), ("main", "output")],
+    connections = [("send", "body.out", "tone.in", 1), ("hear", "tone.out", "main.in", 1)],
+    macros = [("light", "Light", 0.5, [("tone.cutoff", 0.16)])]
+);
+let theme = 1/4 [d4, f, a, g] p;
+let answer = [1/4 ~, 3/4 (a3, d4) mp];
+let bloom = answer |> automate("macro.light", [(0, 0.2), (3/4, 0.9), (1, 0.5)]);
+
+score "Independent Gestures" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        @tempo (80, 2/1);
+        part "Beam" {
+            @synth glass;
+            @automation ("cutoff", [(0, 900), (2, 5500), (4, 900)]);
+            @rehearsal "Call";
+            theme; theme |> transpose(5);
+            @rehearsal "Return";
+            theme; 1/1 d4 pp;
+        };
+        part "Echo" {
+            @synth glass;
+            @offset 1/4;
+            theme |> transpose(-12);
+            bloom;
+            3/4 f3 p;
+            bloom |> transpose(5);
+        };
+    };
+};

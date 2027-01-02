@@ -17,6 +17,76 @@ pub(super) enum Wave {
     Noise,
 }
 
+// Convolve two triangular pulses of radii 5/4 and 3/4 samples. Staggering
+// their spectral zeros suppresses the first images without square-wave overshoot.
+#[inline]
+fn edge<const INTEGRAL: bool>(distance: f64, step: f64) -> f64 {
+    if distance >= 2.0 * step {
+        return 0.0;
+    }
+    let x = distance / step;
+    debug_assert!((0.0..=2.0).contains(&x));
+    let power = |radius: f64| {
+        let d = if x < radius { radius - x } else { 0.0 };
+        let square = d * d;
+        let fourth = square * square;
+        if INTEGRAL {
+            fourth * d
+        } else {
+            fourth
+        }
+    };
+    let sum = power(2.0) - 2.0 * (power(1.25) + power(0.75)) + power(0.5);
+    let scale = 1.0 / (12.0 * (1.25 * 0.75) * (1.25 * 0.75));
+    let out = sum * if INTEGRAL { scale / 5.0 } else { scale };
+    debug_assert!((0.0..=1.0).contains(&out));
+    out
+}
+
+#[inline]
+fn smoothed(wave: Wave, t: f64, step: f64) -> f64 {
+    debug_assert!((0.0..=0.25).contains(&step));
+    let wrap = if t < 0.5 { t } else { 1.0 - t };
+    let center = (t - 0.5).abs();
+    // Second-order compensation for the wider kernel. A square already
+    // reaches full scale on the plateau; boosting it would reintroduce clipping.
+    let gain = 1.0 + (3.0 * PI * PI / 8.0) * step * step;
+    match wave {
+        Wave::Saw => {
+            let ramp = 2.0 * t - 1.0;
+            gain * (ramp - edge::<false>(wrap, step).copysign(ramp))
+        }
+        Wave::Square => {
+            let sign = if t < 0.5 { 1.0 } else { -1.0 };
+            sign * (1.0 - edge::<false>(wrap, step) - edge::<false>(center, step))
+        }
+        Wave::Triangle => {
+            let correction = edge::<true>(wrap, step) - edge::<true>(center, step);
+            gain * (1.0 - 4.0 * center + 4.0 * step * correction)
+        }
+        _ => unreachable!(),
+    }
+}
+
+// Only the fundamental survives above a quarter cycle per sample.
+// Match its previous quadratic-BLEP gain and crossfade over the last octave.
+fn upper_register(wave: Wave, t: f64, step: f64) -> f64 {
+    debug_assert!(step > 0.125 && step < 0.5);
+    let x = PI * step;
+    let gain = (x.sin() / x).powi(2);
+    let fundamental = match wave {
+        Wave::Saw => -(2.0 / PI) * gain * (TAU * t).sin(),
+        Wave::Square => ((4.0 / PI) * gain).min(1.0) * (TAU * t).sin(),
+        Wave::Triangle => -(8.0 / (PI * PI)) * gain * (TAU * t).cos(),
+        _ => unreachable!(),
+    };
+    if step >= 0.25 {
+        return fundamental;
+    }
+    let out = smoothed(wave, t, step);
+    out + (8.0 * step - 1.0) * (fundamental - out)
+}
+
 pub(super) fn oscillator(
     wave: Wave,
     phase: &mut f64,
@@ -29,25 +99,12 @@ pub(super) fn oscillator(
     let next = t + step;
     *phase = if next >= 1.0 { next - 1.0 } else { next };
 
-    // Quadratic polyBLEP at jumps; its cubic integral rounds the triangle's corners.
-    let edge = |distance: f64| {
-        if distance < step {
-            1.0 - distance / step
-        } else {
-            0.0
-        }
-    };
-    let sign = if t < 0.5 { 1.0 } else { -1.0 };
+    debug_assert!((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(phase));
     match wave {
         Wave::Sine => (TAU * t).sin(),
-        Wave::Saw => 2.0 * t - 1.0 + sign * edge(t.min(1.0 - t)).powi(2),
-        Wave::Square => sign * (1.0 - edge(t.min(1.0 - t)).powi(2) - edge((t - 0.5).abs()).powi(2)),
-        Wave::Triangle => {
-            let center = (t - 0.5).abs();
-            let correction = edge(t.min(1.0 - t)).powi(3) - edge(center).powi(3);
-            1.0 - 4.0 * center + (4.0 / 3.0) * step * correction
-        }
         Wave::Noise => noise(frame, seed),
+        _ if step > 0.125 => upper_register(wave, t, step),
+        _ => smoothed(wave, t, step),
     }
 }
 
@@ -156,6 +213,11 @@ pub(super) fn drive(input: f64, amount: f64, mix: f64) -> f64 {
 }
 
 #[cfg(test)]
+mod drive_quality;
+mod oversampled;
+pub(super) use oversampled::{Drive, LATENCY as DRIVE_LATENCY};
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -170,6 +232,26 @@ mod tests {
         let peak = oscillator(Wave::Triangle, &mut 0.5, 440.0, 0, 0);
         assert!((0.98..1.0).contains(&peak));
         assert_eq!(oscillator(Wave::Triangle, &mut 0.5, -1.0, 0, 0), 1.0);
+    }
+
+    #[test]
+    fn bright_waves_cross_registers_continuously_without_overshoot() {
+        for wave in [Wave::Saw, Wave::Square, Wave::Triangle] {
+            for i in 0..=256 {
+                let phase = f64::from(i) / 256.0;
+                let at = |hz| {
+                    let mut cursor = phase;
+                    oscillator(wave, &mut cursor, hz, 0, 0)
+                };
+                for hz in [RATE / 8.0, RATE / 4.0] {
+                    assert!((at(hz - 1e-6) - at(hz + 1e-6)).abs() < 1e-8);
+                }
+                for hz in (0..=20_000).step_by(100) {
+                    let out = at(f64::from(hz));
+                    assert!(out.abs() <= 1.0, "{wave:?} {phase} {hz} Hz: {out}");
+                }
+            }
+        }
     }
 
     #[test]

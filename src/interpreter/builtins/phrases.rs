@@ -201,14 +201,17 @@ impl BuiltinFunction for OmnBuiltin {
             (Self::ExtractDynamics, [phrase], []) => {
                 let events = flatten_events(phrase, *span)?;
                 let mut out = Vec::new();
+                let mut pending = None;
                 for event in events {
-                    if !matches!(event.content, EventContent::Rest) {
-                        out.push(match event.dynamic {
-                            Some(Dynamic::Velocity(v)) => Value::Number(f64::from(v)),
-                            Some(d) => Value::Dynamic(d),
-                            None => Value::Nil,
-                        });
+                    if matches!(event.content, EventContent::Rest) {
+                        pending = event.dynamic.or(pending);
+                        continue;
                     }
+                    out.push(match event.dynamic.or(pending.take()) {
+                        Some(Dynamic::Velocity(v)) => Value::Number(f64::from(v)),
+                        Some(d) => Value::Dynamic(d),
+                        None => Value::Nil,
+                    });
                 }
                 Ok(Value::List(out))
             }
@@ -289,35 +292,17 @@ impl BuiltinFunction for OmnBuiltin {
 }
 
 pub(super) fn flatten_events(value: &Value, span: Span) -> Result<Vec<MusicalEvent>> {
-    fn collect(
-        value: &Value,
-        out: &mut Vec<MusicalEvent>,
-        base: Fraction,
-        span: Span,
-    ) -> Result<()> {
+    fn collect(value: &Value, out: &mut Vec<MusicalEvent>, span: Span) -> Result<()> {
         match value {
-            Value::MusicalEvent(event) => match &event.content {
-                EventContent::Sequence(children) => {
-                    let mut local = base;
-                    for child in children {
-                        collect(
-                            &Value::MusicalEvent(child.clone()),
-                            out,
-                            (local + child.offset).checked(span)?,
-                            span,
-                        )?;
-                        local = base;
-                    }
-                }
-                _ => {
-                    let mut cloned = event.clone();
-                    cloned.offset = (base + event.offset).checked(span)?;
-                    out.push(cloned);
-                }
-            },
+            Value::MusicalEvent(event) => super::score_grid::flatten_phrase(
+                std::slice::from_ref(event),
+                Fraction::new(0, 1),
+                out,
+                span,
+            )?,
             Value::List(items) => {
                 for item in items {
-                    collect(item, out, base, span)?;
+                    collect(item, out, span)?;
                 }
             }
             _ => {
@@ -330,7 +315,7 @@ pub(super) fn flatten_events(value: &Value, span: Span) -> Result<Vec<MusicalEve
         Ok(())
     }
     let mut out = Vec::new();
-    collect(value, &mut out, Fraction::new(0, 1), span)?;
+    collect(value, &mut out, span)?;
     let mut offset = Fraction::new(0, 1);
     for event in &mut out {
         event.offset = offset;
@@ -350,7 +335,7 @@ fn events_to_phrase(mut events: Vec<MusicalEvent>, span: Span) -> Result<Value> 
     ))
 }
 
-fn parse_dynamic_value(val: &Value, span: Span) -> Result<Option<Dynamic>> {
+pub(super) fn parse_dynamic_value(val: &Value, span: Span) -> Result<Option<Dynamic>> {
     match val {
         Value::Nil => Ok(None),
         Value::Dynamic(d) => Ok(Some(*d)),

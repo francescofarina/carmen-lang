@@ -39,9 +39,28 @@ unsafe impl GlobalAlloc for Probe {
 #[global_allocator]
 static ALLOCATOR: Probe = Probe;
 
+#[path = "realtime/live_gestures.rs"]
+mod live_gestures;
+
 const LANTERNS: &str = include_str!("../examples/spectra-modular.carmen");
 const PRISM: &str = include_str!("../examples/spectra-prism.carmen");
 const ALTERNATE: &str = include_str!("../examples/spectra-alternate.carmen");
+
+fn driven_prism() -> String {
+    PRISM
+        .replace(
+            r#"("main", "output""#,
+            r#"("heat", "drive4x", [("mix", 0.75)]), ("main", "output""#,
+        )
+        .replace(
+            r#""room.out", "main.in""#,
+            r#""room.out", "heat.in", 1), ("final", "heat.out", "main.in""#,
+        )
+        .replace(
+            "@synth prism;",
+            r#"@synth prism; @automation ("heat.drive", [(0, 2), (1/2, 8), (1, 4)]);"#,
+        )
+}
 
 fn chord(example: &str, start: f64) -> LiveRender {
     let source = example.replace("(d3, a3, e4, f4)", "(d2, a2, d3, a3, e4, f4, c5, e5)");
@@ -49,6 +68,12 @@ fn chord(example: &str, start: f64) -> LiveRender {
         panic!("expected a score")
     };
     let perf = Performance::from_score(&score).unwrap();
+    let attacks = perf.tracks[0]
+        .notes
+        .iter()
+        .filter(|n| n.start.to_f64() == 0.0)
+        .count();
+    assert_eq!(attacks, 8);
     let patch: serde_json::Value =
         serde_json::from_str(&inspect_json(&source, &score, 0).unwrap()).unwrap();
     LiveRender::new(
@@ -64,7 +89,15 @@ fn chord(example: &str, start: f64) -> LiveRender {
 
 #[test]
 fn first_attack_held_modulation_and_rewind_do_not_allocate_or_free() {
-    for (example, start) in [(LANTERNS, 0.0), (LANTERNS, 0.1), (PRISM, 0.0), (PRISM, 0.1)] {
+    let driven = driven_prism();
+    for (example, start) in [
+        (LANTERNS, 0.0),
+        (LANTERNS, 0.1),
+        (PRISM, 0.0),
+        (PRISM, 0.1),
+        (driven.as_str(), 0.0),
+        (driven.as_str(), 0.1),
+    ] {
         let mut live = chord(example, start);
         let control = live.controls();
         let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
@@ -94,7 +127,8 @@ fn first_attack_held_modulation_and_rewind_do_not_allocate_or_free() {
 
 #[test]
 fn keyboard_seeded_midi_replay_is_bounded_heap_free_and_block_independent() {
-    for (seed, source) in [(19_u64, ALTERNATE), (97, PRISM)] {
+    let driven = driven_prism();
+    for (seed, source) in [(19_u64, ALTERNATE), (97, PRISM), (131, driven.as_str())] {
         let Value::Score(score) = carmen_lang::run_with_source_trace(source).unwrap() else {
             panic!("expected a score")
         };
@@ -154,37 +188,68 @@ fn keyboard_seeded_midi_replay_is_bounded_heap_free_and_block_independent() {
     }
 }
 
+// cargo test --locked --release --test realtime -- --ignored --nocapture --test-threads=1
 #[test]
 #[ignore = "release-mode timing, not a hardware or CI assertion"]
 fn measure_live_chord_blocks() {
-    measure("Lanterns", LANTERNS);
-    measure("Prism", PRISM);
+    let driven = driven_prism();
+    for block in [64, 128, 256] {
+        measure("Lanterns", LANTERNS, None, block);
+        measure("Prism", PRISM, None, block);
+        measure("Prism + drive4x", &driven, None, block);
+        measure("Prism crossfade", PRISM, Some(&driven), block);
+    }
 }
 
-fn measure(name: &str, example: &str) {
+fn measure(name: &str, example: &str, replacement: Option<&str>, block: usize) {
+    const BLOCKS: usize = 2000;
     let mut live = chord(example, 0.0);
-    let controls = live.controls();
-    let (mut left, mut right) = ([0.0; 128], [0.0; 128]);
-    let deadline = 128.0 / f64::from(SAMPLE_RATE) * 1000.0;
-    let mut times = Vec::with_capacity(2000);
+    let mut other = replacement.map(|source| chord(source, 0.0));
+    let mut controls = vec![live.controls()];
+    if let Some(other) = &other {
+        assert_eq!(live.frame_count(), other.frame_count());
+        controls.push(other.controls());
+    }
+    let (mut left, mut right) = (vec![0.0; block], vec![0.0; block]);
+    let (mut a, mut b) = (left.clone(), right.clone());
+    let deadline = block as f64 / f64::from(SAMPLE_RATE) * 1000.0;
+    let mut times = [0.0; BLOCKS];
     let mut start = 0;
-    for i in 0..2000 {
-        if start + 128 > live.frame_count() {
+    for (i, time) in times.iter_mut().enumerate() {
+        if start + block > live.frame_count() {
             start = 0;
         }
-        controls
-            .set("air.detune", f64::from(i % 100) - 50.0)
-            .unwrap();
-        controls
-            .set("tone.cutoff", 800.0 + f64::from(i % 500) * 8.0)
-            .unwrap();
+        for control in &controls {
+            control.set("air.detune", (i % 100) as f64 - 50.0).unwrap();
+            control
+                .set("tone.cutoff", 800.0 + (i % 500) as f64 * 8.0)
+                .unwrap();
+        }
         let now = Instant::now();
         let n = live.fill(start, &mut left, &mut right);
-        times.push(now.elapsed().as_secs_f64() * 1000.0);
-        assert_eq!(n, 128);
+        // Stress every block with both prepared graphs and a one-block fade.
+        if let Some(other) = &mut other {
+            assert_eq!(other.fill(start, &mut a, &mut b), block);
+            for j in 0..block {
+                let t = (j + 1) as f32 / block as f32;
+                let mix = if i % 2 == 0 { t } else { 1.0 - t };
+                left[j] += mix * (a[j] - left[j]);
+                right[j] += mix * (b[j] - right[j]);
+            }
+        }
+        *time = now.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(n, block);
         std::hint::black_box((&left, &right));
         start += n;
     }
     times.sort_by(f64::total_cmp);
-    println!("{name}: 8 voices, 128 frames, 2000 blocks: median {:.3} ms, p99 {:.3} ms, max {:.3} ms; {} over {:.3} ms", times[1000],times[1980],times[1999],times.iter().filter(|&&t|t>deadline).count(),deadline);
+    println!(
+        "{name}: {} × 8 voices, {block} frames, {BLOCKS} blocks: median {:.3} ms, \
+         p99 {:.3} ms, max {:.3} ms; {} over {deadline:.3} ms",
+        controls.len(),
+        times[BLOCKS / 2],
+        times[BLOCKS * 99 / 100 - 1],
+        times[BLOCKS - 1],
+        times.iter().filter(|&&t| t > deadline).count(),
+    );
 }

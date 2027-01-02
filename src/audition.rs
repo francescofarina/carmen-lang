@@ -1,14 +1,21 @@
 //! Bounded WAV previews for musical expressions in the CLI and editor clients.
 
 use crate::audio::{charge_preview, AudioRender, AudioRenderOptions, Clock, SAMPLE_RATE};
-use crate::core::Score;
+use crate::core::{MetadataValue, MidiEvent, Score};
 use crate::interpreter::Value;
 use crate::performance::{audition_score, Performance};
 use crate::spectra::Patch;
+use std::collections::BTreeMap;
 use std::io::Cursor;
 
 const RATE: u32 = 22_050;
 const PREVIEW_SECONDS: f64 = 12.0;
+pub const MAX_WINDOW_SOURCE_BYTES: usize = 256 * 1024;
+const MAX_TRACKS: usize = 256;
+const MAX_EVENTS: usize = 65_536;
+const MAX_WINDOW_NOTES: usize = 8192;
+const MAX_EXPRESSION_POINTS: usize = 16_384;
+const MAX_VOICE_FRAMES: usize = 8_000_000;
 
 pub(crate) struct Preview {
     pub wav: Vec<u8>,
@@ -73,6 +80,197 @@ pub fn render_source(source: &str) -> Result<SourceRender, String> {
     })
 }
 
+/// Render a stereo excerpt of the written score, using absolute seconds and the shared clock.
+/// `start`/`end` are window-local note gates; `at`, `writtenEnd`, `gateEnd` and expression
+/// points remain absolute. A gate crossing the left edge is not a new attack. Programs are
+/// one-based, or null when no MIDI program was selected. Pedal and effects belong to the audio.
+/// `notationClock` pairs written quarter positions with absolute seconds and the number
+/// of starts and written ends. It is absent for scores over the notation event budget.
+///
+/// # Errors
+/// Rejects invalid positions, windows over 12 seconds, unsupported resources and excessive work.
+pub fn render_source_window(
+    source: &str,
+    origin: f64,
+    seconds: f64,
+) -> Result<SourceRender, String> {
+    if source.len() > MAX_WINDOW_SOURCE_BYTES {
+        return Err("Preview source exceeds 256 KiB. Open this score in Studio.".into());
+    }
+    if !origin.is_finite()
+        || origin < 0.0
+        || !(1.0 / f64::from(SAMPLE_RATE)..=PREVIEW_SECONDS).contains(&seconds)
+    {
+        return Err("Choose a nonnegative start and a window of one frame to 12 seconds.".into());
+    }
+    let value = crate::run(source).map_err(|error| error.to_string())?;
+    let Some(score) = audition_score(&value) else {
+        let text = value.to_string();
+        if text.len() > MAX_WINDOW_SOURCE_BYTES {
+            return Err("The result is too large for a browser preview.".into());
+        }
+        return Ok(SourceRender::Value(text));
+    };
+    let parts: Vec<_> = score
+        .timelines()
+        .flat_map(|(t, _)| &t.parts)
+        .take(MAX_TRACKS + 1)
+        .collect();
+    if parts.len() > MAX_TRACKS {
+        return Err("The browser preview supports at most 256 parts.".into());
+    }
+    if parts.iter().any(|p| p.soundfont().is_some()) {
+        return Err(
+            "SoundFont banks are unavailable in the browser. Open the score and bank in Studio."
+                .into(),
+        );
+    }
+    let performance = Performance::from_score(&score).map_err(|e| e.to_string())?;
+    if parts.len() != performance.tracks.len() {
+        return Err("Cannot match the score's parts to its performance tracks.".into());
+    }
+    if performance.tracks.iter().all(|t| t.notes.is_empty()) {
+        return Err("The expression has no sounding notes".into());
+    }
+    let clock = Clock::new(&performance);
+    let total = clock.seconds(performance.length.to_f64());
+    let finish = (origin + seconds).min(total);
+    if !total.is_finite() || origin >= finish {
+        return Err("The preview start is outside the score.".into());
+    }
+    let mut tracks = Vec::with_capacity(parts.len());
+    let mut notes = Vec::new();
+    let mut remaining = MAX_EVENTS;
+    let mut points = MAX_EXPRESSION_POINTS;
+    for (id, (part, track)) in parts.iter().zip(&performance.tracks).enumerate() {
+        remaining = remaining
+            .checked_sub(track.notes.len())
+            .and_then(|n| n.checked_sub(track.programs.len()))
+            .and_then(|n| n.checked_sub(track.midi_events.len()))
+            .ok_or("Too many performance events for a browser preview.")?;
+        if track
+            .midi_events
+            .iter()
+            .any(|(_, event)| !matches!(event, MidiEvent::Control(64 | 121, _)))
+        {
+            return Err(
+                "Unsupported MIDI controller, bank or bend. Only sustain and reset are available."
+                    .into(),
+            );
+        }
+        let route = if Patch::for_part(part).is_some() {
+            "spectra"
+        } else if part.context_changes.iter().any(|change| {
+            matches!(
+                change.value,
+                MetadataValue::Harmonics(_) | MetadataValue::Synth(_)
+            )
+        }) {
+            "synth"
+        } else {
+            "builtin"
+        };
+        tracks.push(serde_json::json!({
+            "id": id, "name": track.name, "playerId": part.player_id(),
+            "instrument": part.instrument, "route": route,
+        }));
+        for note in &track.notes {
+            let at = clock.seconds(note.start.to_f64());
+            if at >= finish {
+                break;
+            }
+            let gate_end = clock.seconds(note.sounding_end.to_f64());
+            if gate_end <= origin || gate_end <= at {
+                continue;
+            }
+            if notes.len() >= MAX_WINDOW_NOTES {
+                return Err(
+                    "More than 8192 notes in this preview. Choose a shorter window.".into(),
+                );
+            }
+            points = points
+                .checked_sub(note.expression_points().len())
+                .ok_or("Too many expression points in this preview.")?;
+            let expression: Vec<_> = note
+                .expression_points()
+                .iter()
+                .map(|(t, gain)| (clock.seconds(t.to_f64()), gain))
+                .collect();
+            let program = track
+                .programs
+                .range(..=note.start)
+                .next_back()
+                .map(|(_, p)| p + 1);
+            let start = at.max(origin) - origin;
+            let end = gate_end.min(finish) - origin;
+            debug_assert!(start >= 0.0 && start < end);
+            debug_assert!(end <= finish - origin && id < tracks.len());
+            notes.push(serde_json::json!({
+                "start": start, "end": end, "at": at, "attack": at >= origin,
+                "writtenEnd": clock.seconds(note.end.to_f64()), "gateEnd": gate_end,
+                "midi": note.midi, "cents": note.pitch.cents(), "track": id,
+                "velocity": note.velocity, "program": program, "expression": expression,
+                "articulation": note.articulation.as_str(),
+            }));
+        }
+    }
+    let render = AudioRender::prepare(
+        &score,
+        &performance,
+        clock.score_time(origin)..clock.score_time(finish),
+        |_| true,
+        None,
+        &AudioRenderOptions::default(),
+        crate::audio::Mode::Preview(MAX_VOICE_FRAMES),
+    )
+    .map_err(|e| e.to_string())?;
+    let frames = render.frame_count();
+    if !(1..=12 * SAMPLE_RATE as usize + 1).contains(&frames) {
+        return Err("The preview exceeds the sample window.".into());
+    }
+    let mut wav = Vec::with_capacity(56 + frames * 8);
+    render.write_wav(&mut wav).map_err(|e| e.to_string())?;
+    debug_assert_eq!(wav.len(), 56 + frames * 8);
+    let truncated = finish < total;
+    let notation_clock = notation_clock(&performance, &clock);
+    let notes_json = serde_json::json!({
+        "origin": origin, "duration": finish - origin, "totalDuration": total,
+        "truncated": truncated, "sampleRate": SAMPLE_RATE, "channels": 2,
+        "tracks": tracks, "notes": notes, "notationClock": notation_clock,
+    })
+    .to_string();
+    Ok(SourceRender::Audio {
+        wav,
+        truncated,
+        notes_json,
+    })
+}
+
+fn notation_clock(
+    performance: &Performance,
+    clock: &Clock,
+) -> Option<Vec<(f64, f64, usize, usize)>> {
+    let count: usize = performance.tracks.iter().map(|t| t.notes.len()).sum();
+    if count > MAX_WINDOW_NOTES {
+        return None;
+    }
+    let mut changes = BTreeMap::new();
+    for note in performance.tracks.iter().flat_map(|track| &track.notes) {
+        changes.entry(note.start).or_insert((0, 0)).0 += 1;
+        changes.entry(note.end).or_insert((0, 0)).1 += 1;
+    }
+    debug_assert!(changes.len() <= count * 2 && count <= MAX_WINDOW_NOTES);
+    Some(
+        changes
+            .into_iter()
+            .map(|(time, (on, off))| {
+                let at = time.to_f64();
+                (at * 4.0, clock.seconds(at), on, off)
+            })
+            .collect(),
+    )
+}
+
 pub(crate) fn render(value: &Value) -> Result<Preview, String> {
     render_bars(value, None)
 }
@@ -129,7 +327,7 @@ fn render_window(
     let truncated = duration > PREVIEW_SECONDS;
     let sample_count = (duration.min(PREVIEW_SECONDS) * f64::from(rate)).ceil() as usize;
     let mut samples = vec![0.0_f64; sample_count];
-    let mut remaining = 8_000_000;
+    let mut remaining = MAX_VOICE_FRAMES;
     let frame = |time: crate::common::fraction::Fraction| {
         ((clock.seconds(time.to_f64()) - origin).clamp(0.0, PREVIEW_SECONDS) * f64::from(rate))
             .round() as usize

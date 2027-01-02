@@ -70,6 +70,7 @@ const DAMPING: Param = param("damping", "Damping", "", 0.0, 1.0, 0.35);
 const PITCH: Param = param("pitch", "Pitch", "st", -48.0, 48.0, 0.0);
 const DETUNE: Param = param("detune", "Detune", "ct", -100.0, 100.0, 0.0);
 const OSC: &[Param] = &[PITCH, DETUNE, LEVEL];
+const DRIVE: &[Param] = &[param("drive", "Drive", "×", 1.0, 20.0, 3.0), MIX];
 const SPECS: &[Spec] = &[
     spec("spectra", "Spectra", &[], "audio", &[LEVEL]),
     spec("sine", "Sine", &["fm"], "audio", OSC),
@@ -162,12 +163,13 @@ const SPECS: &[Spec] = &[
             param("resonance", "Resonance", "", 0.0, 1.0, 0.2),
         ],
     ),
+    spec("drive", "Distortion", &["in"], "audio", DRIVE),
     spec(
-        "drive",
-        "Distortion",
+        "drive4x",
+        "Distortion 4× (final insert)",
         &["in"],
         "audio",
-        &[param("drive", "Drive", "×", 1.0, 20.0, 3.0), MIX],
+        DRIVE,
     ),
     spec(
         "delay",
@@ -395,6 +397,13 @@ impl Graph {
                 .ok_or("Connect to a module.port")?;
             let to = resolve(dest)?;
             let target = modules[to].spec;
+            if modules[from].spec.kind == "drive4x" && (target.kind != "output" || port != "in") {
+                return Err(format!(
+                    "drive4x is a final insert. Connect {}.out directly to the output's .in port; \
+                     put mixers and effects before it or use drive instead.",
+                    modules[from].id
+                ));
+            }
             let ty = if target.audio.contains(&port) {
                 "audio"
             } else if target.params.iter().any(|p| p.id == port) {

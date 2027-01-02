@@ -4,6 +4,10 @@ Start with a complete score or pick a repertoire work or study to try. Run a
 score in Studio to audition it, or use the CLI to export it. For multi-file
 projects, open the linked entry file with its folder intact.
 
+To read a synth gesture in Studio, switch from Piano Roll to **Notation**
+and choose **Instant (Built-in)**. Click a contour above the staff to
+[open its lane or print the score](../docs/studio_guide.md#print-a-timbre-gesture).
+
 | Score | Try |
 | --- | --- |
 | [Seven Steps, mallet trio](mallet-trio.carmen) | Change the vibraphone grouping in `shifted` to `[1/4, 3/8, 1/4]`. The marimba keeps seven eighth notes to the bar. |
@@ -13,6 +17,10 @@ projects, open the linked entry file with its folder intact.
 | [Instrument Study](instrument-study.carmen) | Follow the leap to E as the sound changes every 2.5 seconds from piano to plucked strings, cello and flute. |
 | [Harmonic Envelope](harmonic-envelope.carmen) | Compare `filtered=0` (dry) with `filtered=1` (420 Hz low-pass filter). Listen for the octave above the opening A in each WAV. |
 | [Reflected Light](spectra.carmen) | Change the cutoff at `5/4` from `5400` to `800` in `glass`. Listen for both players darkening together. |
+| [Independent Gestures](independent-gestures.carmen) | Follow Beam’s **Colour** sweep and Echo’s two **Light** contours. [Edit one answer](../docs/studio_guide.md#edit-one-answer) without changing the other. |
+| [Tide Lines](tide-lines.carmen) | Read the filter sweep above the staff and the crescendo below it. Set `stronger` to `1` to [raise the arrival from mf to f](../docs/language_manual.md#named-arrival-dynamics) without changing the sweep. |
+| [After Rain](after-rain/after-rain.carmen) | Switch `electric` from `0` to `1`. Compare the three D4 attacks, the cello swell and the flute’s slurred reply before the trio joins in bar 7. |
+| [Ember](spectra-drive4x.carmen) | Find **Drive** at 8 × and **Mix** at 100% over A6. Compare [two kinds of distortion](../docs/language_manual.md#distortion-on-high-notes) by changing `drive4x` to `drive`. |
 | [Lanterns](spectra-modular.carmen) | Follow the Light macro through the opening chord. It moves both the mixer and the filter. [Try a live gesture in Studio](../docs/studio_guide.md#play-a-modular-instrument). |
 | [Lanterns · Timbre notation](spectra-lanterns.carmen) | Read Light and Echo together. Change `notation` from `"performance"` to `"technical"` to see where both gestures stand at bar 2. [Print the contours](../docs/studio_guide.md#print-a-timbre-gesture). |
 | [Prism](spectra-prism.carmen) | Listen in stereo as the plucked string gives way to grains. Set `wood`’s `mix` to `0` to hear the same phrase without convolution. |
@@ -39,5 +47,18 @@ From the repository root, render both takes without editing the score.
 carmen --set filtered=0 --export wav examples/harmonic-envelope.carmen dry.wav
 carmen --set filtered=1 --export wav examples/harmonic-envelope.carmen filtered.wav
 ```
+
+### Play the same trio on three new sounds
+
+```sh
+carmen --export wav examples/after-rain/after-rain.carmen Trio.wav
+carmen --set electric=1 --export wav examples/after-rain/after-rain.carmen Electric.wav
+```
+
+To use the sounds in your own piece, copy [palette.carmen](after-rain/palette.carmen)
+beside your score and write `include "palette.carmen";` at the top. Put
+`@synth porcelain;`, `@synth rosin;` or `@synth nightjar;` at the start of
+a part. Try `1/4 [d4, f, a, g] p;` and repeat it at `mf`. A stronger attack
+opens the filter as well as raising the level.
 
 Run `cargo test --locked --test mod integration::studies` to check the ensembles, repertoire and sound studies.

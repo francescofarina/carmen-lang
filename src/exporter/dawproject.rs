@@ -1,6 +1,6 @@
 //! Native Bitwig Studio / DAWproject (`.dawproject`) exporter.
 
-use super::Exporter;
+use super::{DeliveryReport, Exporter};
 use crate::common::fraction::Fraction;
 use crate::core::{MetadataKey, MetadataValue, MidiEvent, Score};
 use crate::errors::Result;
@@ -11,7 +11,7 @@ use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
-const TRACKED_CONTROLLERS: [u8; 3] = [1, 11, 64];
+pub(super) const TRACKED_CONTROLLERS: [u8; 3] = [1, 11, 64];
 
 /// Exports a Carmen score as a compressed `.dawproject` archive.
 pub struct DawprojectExporter;
@@ -20,8 +20,16 @@ impl DawprojectExporter {
     /// Encode a score as `.dawproject` ZIP bytes containing `metadata.xml` and `project.xml`.
     pub fn export_bytes(score: &Score) -> Result<Vec<u8>> {
         let (performance, movements) = Performance::delivery_with_movements(score)?;
+        Self::encode(score, &performance, &movements)
+    }
+
+    fn encode(
+        score: &Score,
+        performance: &Performance,
+        movements: &[PerformanceMovement],
+    ) -> Result<Vec<u8>> {
         let metadata_xml = build_metadata_xml(score);
-        let project_xml = build_project_xml(&performance, &movements);
+        let project_xml = build_project_xml(performance, movements)?;
 
         let mut buffer = Cursor::new(Vec::new());
         {
@@ -45,10 +53,16 @@ impl DawprojectExporter {
 
 impl Exporter for DawprojectExporter {
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()> {
-        let bytes = Self::export_bytes(score)?;
+        self.export_with_report(score, writer).map(drop)
+    }
+
+    fn export_with_report(&self, score: &Score, writer: &mut dyn Write) -> Result<DeliveryReport> {
+        let (performance, movements) = Performance::delivery_with_movements(score)?;
+        let bytes = Self::encode(score, &performance, &movements)?;
         writer
             .write_all(&bytes)
-            .map_err(|e| invalid(format!("Failed to write DAWproject: {e}")))
+            .map_err(|e| invalid(format!("Failed to write DAWproject: {e}")))?;
+        Ok(DeliveryReport::from_performance(&performance).with_score_controls(score))
     }
 
     fn file_extension(&self) -> &'static str {
@@ -119,7 +133,10 @@ fn build_metadata_xml(score: &Score) -> String {
     out
 }
 
-fn build_project_xml(performance: &Performance, movements: &[PerformanceMovement]) -> String {
+fn build_project_xml(
+    performance: &Performance,
+    movements: &[PerformanceMovement],
+) -> Result<String> {
     let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     out.push_str("<Project version=\"1.0\">\n");
     writeln!(
@@ -232,7 +249,7 @@ fn build_project_xml(performance: &Performance, movements: &[PerformanceMovement
                     out,
                     "              <Note time=\"{}\" duration=\"{}\" channel=\"{channel}\" key=\"{}\" vel=\"{}\">",
                     format_float(start, 6),
-                    format_float(duration, 6),
+                    duration,
                     note.midi,
                     format_float(vel, 4)
                 )
@@ -260,17 +277,29 @@ fn build_project_xml(performance: &Performance, movements: &[PerformanceMovement
                 if has_gain {
                     writeln!(out, "{indent}<Points unit=\"linear\" timeUnit=\"beats\">").unwrap();
                     writeln!(out, "{indent}  <Target expression=\"gain\"/>").unwrap();
+                    let mut previous = None;
                     for &(time, ratio) in expression_points {
-                        let rel_time = if time > note.start {
-                            beats(time - note.start)
-                        } else {
-                            0.0
-                        };
+                        if !(note.start..=raw_end).contains(&time)
+                            || !ratio.is_finite()
+                            || ratio < 0.0
+                        {
+                            return Err(invalid(format!(
+                                "Invalid DAWproject gain at {time} whole notes in {}",
+                                track.name
+                            )));
+                        }
+                        let rel_time = beats(time - note.start);
+                        if !rel_time.is_finite() || previous.is_some_and(|at| at >= rel_time) {
+                            return Err(invalid(format!(
+                                "DAWproject cannot order gain points at {time} whole notes in {}",
+                                track.name
+                            )));
+                        }
+                        debug_assert!((0.0..=duration).contains(&rel_time));
+                        previous = Some(rel_time);
                         writeln!(
                             out,
-                            "{indent}  <RealPoint time=\"{}\" value=\"{}\" interpolation=\"linear\"/>",
-                            format_float(rel_time, 6),
-                            format_float(ratio.clamp(0.0, 2.0), 4)
+                            "{indent}  <RealPoint time=\"{rel_time}\" value=\"{ratio}\" interpolation=\"linear\"/>"
                         )
                         .unwrap();
                     }
@@ -388,7 +417,7 @@ fn build_project_xml(performance: &Performance, movements: &[PerformanceMovement
 
     out.push_str("  </Arrangement>\n");
     out.push_str("</Project>\n");
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

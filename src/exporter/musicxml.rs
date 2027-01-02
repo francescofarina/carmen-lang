@@ -1,4 +1,8 @@
-use super::{lilypond::flatten_events, Exporter};
+use super::{
+    dynamics::{self, Mark},
+    lilypond::flatten_events,
+    Exporter,
+};
 use crate::common::{
     fraction::{Fraction, TupletInfo},
     utils::gcd,
@@ -14,7 +18,7 @@ use crate::errors::{Position, Result, Span};
 use crate::performance::{invalid, timeline_tempos};
 use crate::spectra::notation;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write;
 
@@ -60,17 +64,77 @@ fn ticks(grid: u32, value: Fraction) -> u64 {
     u64::from(grid / value.denominator) * u64::from(value.numerator)
 }
 
+struct Wedge {
+    kind: &'static str,
+    voice: Option<usize>,
+    placement: &'static str,
+    mark: Mark,
+}
+
+impl Wedge {
+    fn write(&self, out: &mut String, staff: usize, offset: u64) {
+        write!(out, "<direction placement=\"{}\">", self.placement).unwrap();
+        let wedge = |out: &mut String, kind: &str| {
+            write!(out, "<direction-type><wedge type=\"{kind}\"").unwrap();
+            if (2..=16).contains(&staff) {
+                write!(out, " number=\"{staff}\"").unwrap();
+            }
+            out.push_str("/></direction-type>");
+        };
+        if matches!(self.mark, Mark::Turn(_)) {
+            wedge(out, "stop");
+        }
+        if self.kind == "stop" {
+            wedge(out, self.kind);
+        }
+        let level = match self.mark {
+            Mark::Relative => None,
+            Mark::Start(d) | Mark::Turn(d) | Mark::End(d) | Mark::BeforeReset(d) => Some(d),
+        };
+        let reset = matches!(self.mark, Mark::BeforeReset(_));
+        if let Some(dynamic) = level {
+            let name = format!("{dynamic:?}").to_ascii_lowercase();
+            let shift = if reset { " relative-x=\"-30\"" } else { "" };
+            write!(
+                out,
+                "<direction-type><dynamics{shift}><{name}/></dynamics></direction-type>"
+            )
+            .unwrap();
+        }
+        if self.kind != "stop" {
+            wedge(out, self.kind);
+        }
+        let sound = level.filter(|_| !reset);
+        let timing = if sound.is_some() {
+            " sound=\"yes\""
+        } else {
+            ""
+        };
+        write!(out, "<offset{timing}>{offset}</offset>").unwrap();
+        if let Some(voice) = self.voice {
+            write!(out, "<voice>{voice}</voice>").unwrap();
+        }
+        write!(out, "<staff>{staff}</staff>").unwrap();
+        if let Some(dynamic) = sound {
+            let velocity = f64::from(dynamic.to_velocity()) * 100.0 / 90.0;
+            write!(out, "<sound dynamics=\"{velocity}\"/>").unwrap();
+        }
+        out.push_str("</direction>\n");
+    }
+}
+
 struct Staff {
     voices: Vec<Vec<MusicalEvent>>,
     clefs: BTreeMap<Fraction, Clef>,
     keys: BTreeMap<Fraction, (i16, &'static str)>,
-    wedges: BTreeMap<Fraction, Vec<&'static str>>,
+    wedges: BTreeMap<Fraction, Vec<Wedge>>,
     ottavas: BTreeMap<Fraction, Vec<(&'static str, &'static str, u8)>>,
 }
 
 impl Staff {
     fn new<'a>(
-        events: impl Iterator<Item = &'a [MusicalEvent]>,
+        events: impl ExactSizeIterator<Item = &'a [MusicalEvent]>,
+        voice_base: usize,
         context: impl Clone + Iterator<Item = (&'a ContextChange, Fraction)>,
         offset: Fraction,
         length: Fraction,
@@ -81,17 +145,7 @@ impl Staff {
             mut clefs,
             keys: written_keys,
         } = StaffNotation::from_context(context.clone())?;
-        let mut wedges = BTreeMap::<_, Vec<_>>::new();
-        for (range, crescendo) in crate::core::context::hairpins(context.clone(), length)? {
-            include_denominator(grid, range.start)?;
-            include_denominator(grid, range.end)?;
-            wedges.entry(range.start).or_default().push(if crescendo {
-                "crescendo"
-            } else {
-                "diminuendo"
-            });
-            wedges.entry(range.end).or_default().push("stop");
-        }
+        let pins = crate::core::context::resolved_hairpins(context.clone(), length)?;
         let mut ottavas = BTreeMap::<_, Vec<_>>::new();
         for (range, octaves) in crate::core::context::ottavas(context, length)? {
             include_denominator(grid, range.start)?;
@@ -164,6 +218,32 @@ impl Staff {
         if voices.is_empty() {
             voices.push(Vec::new());
         }
+        let mut edges = Vec::with_capacity(pins.len() * 2);
+        for pin in &pins {
+            let voice = dynamics::voice(pin).unwrap_or(0);
+            let events = voices.get_mut(voice).ok_or_else(|| {
+                invalid(format!(
+                    "MusicXML hairpin in {name} at {} targets a missing voice",
+                    pin.range.start
+                ))
+            })?;
+            dynamics::append_edges(&mut edges, pin, events, ZERO)?;
+        }
+        let mut wedges = BTreeMap::<_, Vec<_>>::new();
+        for edge in edges {
+            include_denominator(grid, edge.at)?;
+            let placement = if voices.len() > 1 && edge.voice.is_some_and(|v| v % 2 == 0) {
+                "above"
+            } else {
+                "below"
+            };
+            wedges.entry(edge.at).or_default().push(Wedge {
+                kind: edge.kind,
+                voice: edge.voice.map(|index| voice_base + index + 1),
+                placement,
+                mark: edge.mark,
+            });
+        }
         Ok(Self {
             voices,
             clefs,
@@ -190,6 +270,7 @@ fn staves(
     if !part.events.is_empty() || part.staves.is_empty() {
         staves.push(Staff::new(
             std::iter::once(part.events.as_slice()),
+            0,
             parent.clone(),
             part.offset,
             length,
@@ -197,6 +278,7 @@ fn staves(
             grid,
         )?);
     }
+    let mut voice_base = staves.len();
     for staff in &part.staves {
         let context = parent.clone().chain(
             staff
@@ -206,12 +288,14 @@ fn staves(
         );
         staves.push(Staff::new(
             staff.voices.iter().map(|voice| voice.events.as_slice()),
+            voice_base,
             context,
             part.offset,
             length,
             name,
             grid,
         )?);
+        voice_base += staff.voices.len().max(1);
     }
     Ok(staves)
 }
@@ -926,7 +1010,7 @@ fn write_voice(
             &beams[index],
             active_fifths,
             &mut bar_accidentals,
-            &staves[note_staff - 1].wedges,
+            &staves[staff - 1].wedges,
             last_dynamic,
         )?;
     }
@@ -1040,7 +1124,7 @@ fn write_piece(
     beams: &[(u8, &'static str)],
     active_fifths: i16,
     bar_accidentals: &mut BTreeMap<(usize, char, i32), i16>,
-    wedges: &BTreeMap<Fraction, Vec<&'static str>>,
+    wedges: &BTreeMap<Fraction, Vec<Wedge>>,
     last_dynamic: &mut Option<(Fraction, Dynamic)>,
 ) -> Result<()> {
     let marking = piece.event.filter(|event| event.offset == piece.at);
@@ -1055,9 +1139,10 @@ fn write_piece(
                 | Dynamic::Rfz
         );
         let wedge_between = last_dynamic.is_some_and(|(prev_at, _)| {
-            wedges.range(prev_at..=piece.at).any(|(&at, kinds)| {
-                (at > prev_at && at <= piece.at)
-                    || (at == prev_at && kinds.iter().any(|k| *k != "stop"))
+            wedges.range(prev_at..=piece.at).any(|(&at, edges)| {
+                edges.iter().any(|edge| {
+                    edge.voice.is_none_or(|v| v == voice) && (at > prev_at || edge.kind != "stop")
+                })
             })
         });
         let prev_dyn = last_dynamic.map_or(Dynamic::Mp, |(_, d)| d);
@@ -1082,7 +1167,17 @@ fn write_piece(
                 format!("<dynamics>{text}</dynamics>")
             };
             let velocity = f64::from(velocity) * 100.0 / 90.0;
-            writeln!(out, "<direction><direction-type>{direction}</direction-type><voice>{voice}</voice><staff>{staff}</staff><sound dynamics=\"{velocity}\"/></direction>").unwrap();
+            let placement = wedges
+                .get(&piece.at)
+                .and_then(|edges| {
+                    edges.iter().find(|edge| {
+                        edge.voice == Some(voice) && matches!(edge.mark, Mark::BeforeReset(_))
+                    })
+                })
+                .map_or(String::new(), |edge| {
+                    format!(" placement=\"{}\"", edge.placement)
+                });
+            writeln!(out, "<direction{placement}><direction-type>{direction}</direction-type><voice>{voice}</voice><staff>{staff}</staff><sound dynamics=\"{velocity}\"/></direction>").unwrap();
         }
     }
     if let Some(event) = marking {
@@ -1381,6 +1476,241 @@ fn voice_marks(
     marks
 }
 
+fn timbre_summary(lane: &notation::Row<'_>, technical: bool) -> Option<(Fraction, String)> {
+    fn number(point: &notation::Point) -> &str {
+        point
+            .label
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('%')
+    }
+
+    let points: Vec<_> = lane.points.iter().filter(|p| p.actual).collect();
+    if !technical && points.iter().any(|p| p.marked) {
+        return None;
+    }
+    let first = points.first()?;
+    let held = lane.points[0].held.as_deref();
+    let at = if held.is_some() { lane.start } else { first.at };
+    let mut text = lane.label.to_owned();
+    if lane.first && lane.role != "AUTO" {
+        write!(text, " [{}]", lane.role).unwrap();
+    }
+    if let [only] = points.as_slice() {
+        if let Some(value) = held {
+            write!(text, " ({value})").unwrap();
+        } else if !only.label.is_empty() {
+            write!(text, " {}", only.label).unwrap();
+        }
+    } else if technical {
+        let last = points.last()?;
+        let middle = &points[1..points.len() - 1];
+        let distance = |p: &notation::Point| {
+            let span = last.at.to_f64() - first.at.to_f64();
+            if span <= 0.0 {
+                return 0.0;
+            }
+            let x = (p.at.to_f64() - first.at.to_f64()) / span;
+            (p.level - (first.level + x * (last.level - first.level))).abs()
+        };
+        if let Some(value) = held {
+            write!(text, " ({value})→").unwrap();
+        } else {
+            write!(text, " {}→", number(first)).unwrap();
+        }
+        if let Some(bend) = middle
+            .iter()
+            .max_by(|a, b| distance(a).total_cmp(&distance(b)))
+        {
+            if distance(bend) > 0.01 {
+                write!(text, "{}→", number(bend)).unwrap();
+            }
+        }
+        text.push_str(&last.label);
+    } else {
+        text.push(' ');
+        for pair in points.windows(2) {
+            let arrow = match pair[0].level.total_cmp(&pair[1].level) {
+                std::cmp::Ordering::Less => '↑',
+                std::cmp::Ordering::Greater => '↓',
+                std::cmp::Ordering::Equal => '–',
+            };
+            if !text.ends_with(arrow) {
+                text.push(arrow);
+            }
+        }
+    }
+    if lane.restore {
+        text.push_str(" · restore");
+    }
+    Some((at, text))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CuePriority {
+    NamedOccurrence,
+    Word,
+    Restart,
+    Occurrence,
+    Boundary,
+    Bend,
+}
+
+struct TimedCue {
+    at: Fraction,
+    text: String,
+    priority: CuePriority,
+}
+
+const MAX_TIMBRE_WORDS: usize = 4;
+
+fn select_timbre_words(cues: &mut Vec<TimedCue>) {
+    use CuePriority::*;
+    if cues.len() <= MAX_TIMBRE_WORDS {
+        return;
+    }
+    let mut selected = Vec::with_capacity(MAX_TIMBRE_WORDS);
+    let mut abridged = false;
+    for priority in [NamedOccurrence, Word, Restart, Occurrence, Boundary, Bend] {
+        let indices: Vec<_> = cues
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cue)| (cue.priority == priority).then_some(i))
+            .collect();
+        let count = indices.len().min(MAX_TIMBRE_WORDS - selected.len());
+        if count < indices.len() && priority != Bend {
+            abridged = true;
+        }
+        for i in 0..count {
+            selected.push(indices[i * (indices.len() - 1) / (count - 1).max(1)]);
+        }
+    }
+    debug_assert_eq!(selected.len(), MAX_TIMBRE_WORDS);
+    let mut i = 0;
+    cues.retain(|_| {
+        i += 1;
+        selected.contains(&(i - 1))
+    });
+    debug_assert_eq!(cues.len(), MAX_TIMBRE_WORDS);
+    if abridged {
+        cues[MAX_TIMBRE_WORDS - 1].text.push_str(" …");
+    }
+}
+
+fn timbre_words(
+    rows: &[notation::Row<'_>],
+    technical: bool,
+    restarts: &BTreeSet<Fraction>,
+    words: &mut BTreeMap<Fraction, Vec<String>>,
+) {
+    for group in rows.chunk_by(|a, b| a.index == b.index) {
+        let count = group
+            .iter()
+            .map(|r| {
+                r.points
+                    .iter()
+                    .filter(|p| p.actual || p.at == r.start || (r.restore && p.at == r.end))
+                    .count()
+            })
+            .sum::<usize>();
+        let dense = count > MAX_TIMBRE_WORDS;
+        let mut cues = Vec::new();
+        for (index, lane) in group.iter().enumerate() {
+            let marked = |p: &notation::Point| p.actual && p.marked;
+            let first_word = lane.points.iter().position(marked);
+            if dense {
+                if let Some((at, text)) = timbre_summary(lane, technical) {
+                    let priority = if first_word.is_some() {
+                        CuePriority::NamedOccurrence
+                    } else {
+                        CuePriority::Occurrence
+                    };
+                    cues.push(TimedCue { at, text, priority });
+                    for point in &lane.points {
+                        if point.actual
+                            && point.at != at
+                            && !point.label.is_empty()
+                            && restarts.contains(&point.at)
+                        {
+                            cues.push(TimedCue {
+                                at: point.at,
+                                text: format!("{} {}", lane.label, point.label),
+                                priority: CuePriority::Restart,
+                            });
+                        }
+                    }
+                    continue;
+                }
+            }
+            let shared_release = group
+                .get(index + 1)
+                .is_some_and(|next| next.start == lane.end);
+            for (i, point) in lane.points.iter().enumerate() {
+                let opening = point.at == lane.start;
+                let restore = lane.restore && point.at == lane.end;
+                if !opening && !point.actual && !restore {
+                    continue;
+                }
+                if shared_release
+                    && point.at == lane.end
+                    && lane.points.len() == 2
+                    && lane.points[0].held.is_some()
+                {
+                    continue;
+                }
+                if dense && !opening && !restore && !technical && !marked(point) {
+                    continue;
+                }
+                let priority = if first_word == Some(i) {
+                    CuePriority::NamedOccurrence
+                } else if marked(point) {
+                    CuePriority::Word
+                } else if i == 0 && first_word.is_none() {
+                    CuePriority::Occurrence
+                } else if opening || point.at == lane.end {
+                    CuePriority::Boundary
+                } else {
+                    CuePriority::Bend
+                };
+                let mut text = lane.label.to_owned();
+                if opening && (!dense || lane.first) {
+                    write!(text, " [{}]", lane.role).unwrap();
+                }
+                if let Some(value) = &point.held {
+                    write!(text, " ({value})").unwrap();
+                } else if !point.label.is_empty() {
+                    write!(text, " {}", point.label).unwrap();
+                }
+                if restore {
+                    text.push_str(" · restore");
+                }
+                if let Some(next) = lane
+                    .points
+                    .get(i + 1)
+                    .filter(|_| technical || point.marked || point.label.is_empty())
+                {
+                    if next.level > point.level {
+                        text.push_str(" ↑");
+                    }
+                    if next.level < point.level {
+                        text.push_str(" ↓");
+                    }
+                }
+                cues.push(TimedCue {
+                    at: point.at,
+                    text,
+                    priority,
+                });
+            }
+        }
+        select_timbre_words(&mut cues);
+        for cue in cues {
+            words.entry(cue.at).or_default().push(cue.text);
+        }
+    }
+}
+
 // Standard, staff-local words for readers without a contour engraver. Instant
 // replaces these directions with the same bar's graphical reading. Neither
 // representation moves the note cursor or splits a held note.
@@ -1389,12 +1719,19 @@ fn write_timbre(
     bar: &Measure,
     grid: u32,
     staves: usize,
-    last: bool,
-    restart: bool,
-    reading: notation::Bar,
+    restarts: &BTreeSet<Fraction>,
+    notation: &notation::Notation<'_>,
 ) -> String {
+    use std::ops::Bound::Excluded;
+    let reading = notation.bar(bar.start, bar.end);
+    let restart = restarts.contains(&bar.start);
     let mut out = String::new();
     let mut words = BTreeMap::<Fraction, Vec<String>>::new();
+    let offset = |at: Fraction| {
+        let denominator = u64::from(at.denominator);
+        let position = (u64::from(grid) * u64::from(at.numerator) + denominator / 2) / denominator;
+        position - ticks(grid, bar.start)
+    };
     if bar.start == ZERO && !reading.registration.is_empty() {
         words
             .entry(ZERO)
@@ -1402,55 +1739,59 @@ fn write_timbre(
             .push(reading.registration.join(" · "));
     }
     if restart && !reading.courtesy.is_empty() {
-        words
-            .entry(bar.start)
-            .or_default()
-            .push(reading.courtesy.clone());
+        let text = notation.words_courtesy(bar.start);
+        if !text.is_empty() {
+            words.entry(bar.start).or_default().push(text);
+        }
     }
     let mut lanes = Vec::new();
     let length = (bar.end - bar.start).to_f64();
+    let x = |at: Fraction| ((at.to_f64() - bar.start.to_f64()) / length).clamp(0.0, 1.0);
+    let mut cues = Vec::new();
+    for &at in restarts.range((Excluded(bar.start), Excluded(bar.end))) {
+        let text = notation.courtesy(at);
+        if !text.is_empty() {
+            cues.push(json!({"at":at.to_string(),"x":x(at),"text":text}));
+            let text = notation.words_courtesy(at);
+            if !text.is_empty() {
+                words.entry(at).or_default().push(text);
+            }
+        }
+    }
+    timbre_words(&reading.lanes, reading.technical, restarts, &mut words);
     for (row, lane) in reading.lanes.into_iter().enumerate() {
         let mut points = Vec::new();
-        if bar.start == ZERO && !lane.key.is_empty() {
-            writeln!(out, "<direction id=\"{id}-key-{row}\" placement=\"below\"><direction-type><words font-size=\"9\">{} {}</words></direction-type><staff>{staves}</staff></direction>", escape(&lane.label), escape(&lane.key)).unwrap();
+        if lane.first && !lane.key.is_empty() {
+            writeln!(out, "<direction id=\"{id}-key-{row}\" placement=\"below\"><direction-type><words font-size=\"9\">{} {}</words></direction-type><offset>{}</offset><staff>{staves}</staff></direction>", escape(lane.label), escape(lane.key), offset(lane.start)).unwrap();
         }
-        for (i, point) in lane.points.iter().enumerate() {
-            let x = (point.at.to_f64() - bar.start.to_f64()) / length;
-            points.push(json!({"x":x.clamp(0.0,1.0), "at":point.at.to_string(),
-                "actual":point.actual,"level":point.level,"label":point.label}));
-            let opening = point.at == ZERO;
-            if (!opening && !point.actual) || (point.at == bar.end && !last) {
-                continue;
+        for point in &lane.points {
+            let mut data = json!({"x":x(point.at), "at":point.at.to_string(),
+                "actual":point.actual,"level":point.level,"label":point.label,
+                "offset":point.offset.to_string()});
+            if point.actual && point.offset != point.word_offset {
+                data["wordOffset"] = json!(point.word_offset.to_string());
             }
-            let mut text = lane.label.clone();
-            if opening {
-                write!(text, " [{}]", lane.role).unwrap();
-            }
-            if !point.label.is_empty() {
-                write!(text, " {}", point.label).unwrap();
-            }
-            if let Some(next) = lane.points.get(i + 1) {
-                if next.level > point.level {
-                    text.push_str(" ↑");
-                }
-                if next.level < point.level {
-                    text.push_str(" ↓");
-                }
-            }
-            words.entry(point.at).or_default().push(text);
+            points.push(data);
         }
-        lanes.push(
-            json!({"parameter":lane.parameter,"label":lane.label,"role":lane.role,
-            "key":lane.key,"points":points}),
-        );
+        let mut data = json!({"parameter":lane.parameter,"label":lane.label,"role":lane.role,
+            "key":lane.key,"points":points,"scope":lane.scope,"row":lane.index,
+            "start":lane.start.to_string(),"end":lane.end.to_string()});
+        if let Some(gesture) = lane.gesture {
+            data["gesture"] = json!(gesture);
+            data["origin"] = json!(lane.origin.to_string());
+            data["duration"] = json!((lane.end - lane.start).to_string());
+        }
+        lanes.push(data);
     }
-    let data = json!({"technical":reading.technical,"registration":reading.registration,
+    let mut data = json!({"technical":reading.technical,"registration":reading.registration,
         "restart":restart,"courtesy":reading.courtesy,"lanes":lanes});
+    if !cues.is_empty() {
+        data["cues"] = cues.into();
+    }
     writeln!(out, "<direction id=\"{id}\"><direction-type><other-direction print-object=\"no\">carmen:timbre {}</other-direction></direction-type><staff>1</staff></direction>", escape(&data.to_string())).unwrap();
     for (index, (at, labels)) in words.iter().enumerate() {
-        let denominator = u64::from(at.denominator);
-        let position = (u64::from(grid) * u64::from(at.numerator) + denominator / 2) / denominator;
-        let offset = position - ticks(grid, bar.start);
+        let offset = offset(*at);
+        debug_assert!(offset <= ticks(grid, bar.end - bar.start));
         for (line, label) in labels.iter().enumerate() {
             writeln!(out, "<direction id=\"{id}-{index}-{line}\" placement=\"above\"><direction-type><words font-size=\"9\" font-style=\"italic\">{}</words></direction-type><offset>{offset}</offset><staff>1</staff></direction>", escape(label)).unwrap();
         }
@@ -1630,8 +1971,26 @@ impl MusicXmlExporter {
         let notation: Vec<_> = timeline
             .parts
             .iter()
-            .map(|part| notation::for_part(part, ZERO))
+            .map(|part| notation::for_part(part, ZERO, length))
             .collect();
+        let mut restarts = BTreeSet::new();
+        if notation.iter().any(Option::is_some) {
+            restarts.insert(ZERO);
+            restarts.extend(
+                tempo
+                    .keys()
+                    .chain(rehearsal.keys())
+                    .chain(explicit_barlines.keys()),
+            );
+            restarts.extend(
+                openings
+                    .iter()
+                    .chain(closings.keys())
+                    .chain(starts.keys())
+                    .chain(ends.keys()),
+            );
+            restarts.extend(ramps.iter().map(|r| r.range.start));
+        }
         for at in notation
             .iter()
             .flatten()
@@ -1727,8 +2086,8 @@ impl MusicXmlExporter {
                             .filter(|_| bar.end == length),
                     );
                     for (&at, events) in wedges {
-                        for kind in events {
-                            writeln!(out, "<direction placement=\"below\"><direction-type><wedge type=\"{kind}\"/></direction-type><offset>{}</offset><staff>{}</staff></direction>", ticks(grid, at - bar.start), staff + 1).unwrap();
+                        for edge in events {
+                            edge.write(&mut out, staff + 1, ticks(grid, at - bar.start));
                         }
                     }
                     let ottavas = data.ottavas.range(bar.start..bar.end).chain(
@@ -1787,20 +2146,13 @@ impl MusicXmlExporter {
                         (index == 0 && staff == 0).then_some(&tempo),
                     );
                     if let Some(notation) = notation[index].as_ref().filter(|_| staff == 0) {
-                        let restart = bar.start == ZERO
-                            || opens
-                            || tempo.contains_key(&bar.start)
-                            || rehearsal.contains_key(&bar.start)
-                            || starts.contains_key(&bar.start)
-                            || explicit_barlines.contains_key(&bar.start);
                         let cues = write_timbre(
                             &format!("carmen-timbre-{index}-{bar_index}"),
                             bar,
                             grid,
                             staves.len(),
-                            bar.end == length,
-                            restart,
-                            notation.bar(bar.start, bar.end),
+                            &restarts,
+                            notation,
                         );
                         marks.entry(bar.start).or_default().push_str(&cues);
                     }

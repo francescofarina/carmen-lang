@@ -186,7 +186,9 @@ settings such as tempo and clef follow the [context hierarchy](#score-context-hi
 
 #### Musical Events
 
-Musical events are defined as `duration pitch/chord/list [dynamic] [attribute]... ;`. For example:
+Musical events are defined as `duration pitch/chord/list [dynamic] [attribute]... ;`.
+Octaves can carry, but durations do not carry across statements. To give four
+notes the same length, write `1/4 [d4, f, a, g];`. For example:
 
 ```carmen
 1/4 c4; // Quarter note C4, default dynamic (mp)
@@ -277,7 +279,11 @@ let violins = part "Violins" {
 };
 ```
 
-Parts can set the printed instrument name and delay their entry by an offset in whole notes. MIDI channels from 1 to 16 are recorded in the score model. LilyPond assigns its own MIDI channels when it renders the score.
+Use `@offset 1/4;` to bring a player in one quarter note late. The exact
+duration shifts the entire part, including its staves, MIDI events and
+[local automation](#shape-one-player-or-phrase). A written rest instead
+occupies time **inside** the part. MIDI channels run from 1 to 16. LilyPond
+assigns its own MIDI channels when it renders the score.
 
 In whole-score MIDI, a part with the same unique name in several movements
 becomes one track. Set `@player "Wind 1";` inside the part to give it a stable
@@ -326,9 +332,15 @@ let violins = part "Violins" {
 Parts can also include context settings and changes. A tempo or key change takes effect at the current position in the part's direct note sequence. Inside a staff, the position advances after each musical statement. With only simultaneous staves, declare shared starting settings at the part level and later changes inside a staff.
 
 Place `@rehearsal "Development";` at the start of a named section, at the
-current position in a part or staff. Labels are unique within a movement.
+current position in a part or staff. A label names one position per movement.
 MusicXML and LilyPond carry the mark, and Studio links to the section in its
 form outline.
+
+Repeat `@rehearsal "Return";` in two players to check that they arrive
+together. Matching positions produce one mark. If a player is early or
+late, evaluation reports both locations and the exact difference, including
+any `@offset`. No rests are added. For independent entrances, use different
+labels or put the mark in just one part. Free meter uses whole-note offsets.
 
 Use an override in the containing timeline to revise one generated pitch
 without changing the shared rule. Name the occurrence directly with `anchor`
@@ -408,7 +420,8 @@ violins + answer;
 #### Timeline
 A timeline groups parts that start together, with any `@offset` applied to
 each part. It also holds tempo and meter changes shared across those parts.
-Use a timeline inside a score or a named movement.
+Put simultaneous parts in one timeline. Use at most one direct timeline per
+score or named movement; use separate movements for successive timelines.
 
 ```carmen
 let violin_1 = [1/4 c5, 1/4 d5];
@@ -630,8 +643,9 @@ score "Example" {
 | --- | --- |
 | Note durations, `@offset`, `duration(3, 16)` | Fractions of a whole note |
 | Explicit timeline tempo and meter changes | Whole notes from the start of the timeline |
-| `@midi_event` | Whole notes from the start of the part |
-| [Spectra automation](#programmable-synthesis), `--midi-clip` and score-wide CSV offsets | Whole notes from the start of the evaluated score |
+| `@midi_event`, `@automation` | Whole notes from the start of the part, after `@offset` |
+| [`automate`](#shape-one-player-or-phrase) | Whole notes from each occurrence of the phrase, including rests |
+| Spectra patch `lanes`, `--midi-clip` and score-wide CSV offsets | Whole notes from the start of the evaluated score |
 | Studio **Range…** | Quarter-note positions starting at 1 |
 | Studio **Go to Bars…** and score grid functions | Inclusive bar numbers starting at 1 in the selected movement |
 | Spectrum start, window and step | Seconds from the start of the WAV for the start, seconds of elapsed time for window and step |
@@ -672,6 +686,11 @@ let x = c4 |> major_third(); // Calls major_third with c4 as the argument, resul
 The pipe supplies the first argument. For example, `theme |> transpose(7)`
 is `transpose(theme, 7)`. When a function expects a pair of pitches,
 `(e4, c4) |> pi(ordered=true)` supplies both pitches and sets its named option.
+
+After a dynamic or articulation, the pipe receives the whole timed group:
+`1/4 [d4, f, a, g] p |> transpose(5)`. Without a marking, the pipe can
+belong to the pitch expression. For a timed phrase, use parentheses:
+`(1/4 [d4, f, a, g]) |> hairpin("crescendo")`.
 
 ### Named score controls
 
@@ -843,6 +862,10 @@ let answer = theme |> with_rhythm([1/8, 3/8, 1/8, 3/8]);
 let theme = 1/4 [db4, (eb4, g), ~, f4] mp staccato;
 let answer = theme |> with_dynamics(["p", "mf", "f"]);
 ```
+
+`extract_dynamics(theme)` returns written markings, not a velocity for every
+attack. A `nil` slot means no new marking. Passing that list back to
+`with_dynamics` keeps the gaps and lets the previous level carry.
 
 - `with_articulations(phrase, groups)` replaces the local staccato, accent, tenuto and fermata markings. Give one group for every note or chord. Rests take no group. Use a name, a list of names for combined markings, or `[]` to clear a slot. The phrase keeps its pitches, exact durations, dynamics and slurs. Studio and MIDI play staccato at half the written duration and accents with 12 added velocity units, capped at 127. Tenuto uses the full written duration.
 
@@ -1532,8 +1555,79 @@ bar three times. The grace precedes the C on each pass and the attacks
 grow louder. `@hairpin (start, end, kind)` takes whole-note offsets and
 `"crescendo"` or `"diminuendo"`. Put it in a part to shape every staff
 or in a staff to shape that staff alone. Both offsets are measured from
-the declaration. The ramp changes attack velocity inside the span and shapes held notes in the built-in synthesizer.
+the declaration. A hairpin raises or lowers the level by up to 24 velocity
+units over the span. It shapes attacks and the gain of held notes in audio.
 Mark the next dynamic explicitly to set the level beyond it.
+
+To swell only the upper line, apply `hairpin` **inside** the tuple. In the
+second bar the hairpin wraps the tuple, so both voices diminish.
+
+```carmen export
+let upper = 1/4 [d5, f, a, g] p;
+let lower = 1/2 [d3, a] mp;
+score { timeline {
+    part "Keys" { staff 1 {
+        (upper |> hairpin("crescendo"), lower);
+        (upper, lower) |> hairpin("diminuendo");
+    }; };
+}; };
+```
+
+Overlapping hairpins on one staff are an error, even on different voices.
+Use separate staves for simultaneous independent swells. In a multi-staff
+part, put the scoped phrase inside its staff. An `ottava` must cover the
+whole tuple, not just one voice.
+
+On `fp` or `sfp`, the attack drops to 45% gain over the first quarter of
+the sounding note. A simultaneous hairpin multiplies that contour rather
+than replacing it. The next unmarked note returns to `p`.
+
+#### Named arrival dynamics
+
+Use `crescendo` or `diminuendo` when the phrase has a specific destination.
+Here the first four attacks are 48, 56, 64 and 72. The next D arrives at
+`mf` (80). The held chord then fades to `pp` (32).
+
+```carmen export
+let line = 1/4 [d4, f, a, g];
+score { timeline { part "Reed" {
+    line |> crescendo("p", "mf");
+    1/1 d5;
+    (1/1 (d4, f, a)) |> diminuendo("mf", "pp");
+    1/1 d4;
+}; }; };
+```
+
+The level changes linearly in written time, including rests and ties.
+The ending level carries to the next unmarked attack in the same voice.
+An explicit following dynamic wins. MusicXML and LilyPond show the wedge
+and both markings, even when no note follows the arrival.
+On MusicXML reimport, Carmen distinguishes a named `crescendo` or `diminuendo`
+from a relative `hairpin` when each wedge endpoint shares a `<direction>` with
+its dynamic; editors that split those directions can lose that distinction.
+Use WAV to retain the continuous change on a held note.
+
+Choose two sustained markings from `"pppp"` to `"ffff"` in the indicated
+direction. Keep the entire tie inside the phrase. A matching opening mark
+is fine; remove inner dynamics, `fp`, `sfp` and velocity-changing
+articulations, or use the relative `hairpin` instead. Address one voice
+inside a tuple. For a passage trial, select the whole gesture, including
+its first attack.
+
+In [Tide Lines](../examples/tide-lines.carmen), listen for Glass reaching
+`mf` on the first beat of bar 2 (D5). Set `stronger=1` to arrive at `f`
+instead. The filter sweep and all 16 cello attacks stay the same.
+At **Ebb** (bar 3, 5 seconds in), the tied chord starts at that crest.
+On beat 3 the tempo drops from 96 to 72 without a new attack. The fade
+is halfway through in written time, so its second half takes longer.
+Both takes arrive at `pp` on the D4 in bar 4.
+
+```sh
+carmen --export wav examples/tide-lines.carmen quiet.wav
+carmen --set stronger=1 --export wav examples/tide-lines.carmen strong.wav
+```
+
+#### Written repeats
 
 Put `@repeat (start, end, plays)` in a timeline or movement. Its offsets
 must land on written barlines. The last argument is the total number of
@@ -1608,6 +1702,10 @@ In Studio, choose **File → Import MIDI…** and pick **Original Timing** or a 
 #### Edit MIDI expression
 
 Edit `@midi_event` declarations at the start of a part. Each has a part-relative offset in whole notes, then a message. Use `"cc"` with a controller and value from 0 to 127, `"bend"` with a signed MIDI bend from −8192 to +8191, or `"program"` with a General MIDI program from 1 to 128. For example, `@midi_event (1/8, "cc", 11, 96);` sets expression at an eighth-note offset. Sustain works through CC 64 and written note durations still follow the key releases. [Pedal and Bend](../tests/fixtures/workspace/expressive-midi.carmen)
+
+Attack velocity sets how a note starts. CC 11 controls expression on a
+MIDI channel, not a Spectra parameter. To shape one voice independently,
+use a hairpin and [check what survives export](#export-warnings).
 
 Carmen applies channel messages before simultaneous note events on export. For standard MIDI, keep channel-wide pitch automation and independently tuned notes in separate parts. The importer reports pressure, system-exclusive messages and channel data it cannot associate unambiguously with a written part.
 
@@ -1738,6 +1836,53 @@ Export reports unsupported meters and conflicting channel assignments.
 
 MusicXML preserves written spelling, chords, rests, clefs, standard key signatures, meter and tempo changes, parallel voices, tuplets, grace notes, hairpins, repeat signs, and ties created when a note crosses a barline. The exporter reports unsupported custom key signatures and rhythms outside its exact timing grid. MusicXML exports one movement per file. With `--movement N`, movements are numbered from 1 in score order, including a standalone timeline if it comes before the named movements. MusicXML and MIDI movement exports start at local time zero and retain inherited score settings. Cue sheets retain their position in the complete score. LilyPond can engrave the complete score in one file.
 
+#### Export warnings
+
+`Export warning:` means the file was written, but some expression did not
+travel with it. The CLI reports omissions for the selected music on standard
+error, separate from the file or piped output.
+
+- MIDI, MPE and MIDI clips keep attack velocities but omit continuous
+  held-note gain. Carmen does not turn those curves into CC 11.
+- DAWproject carries per-note gain and automation for CC 1, 11 and 64.
+  Other controllers trigger a warning.
+- MIDI, MPE and DAWproject omit local Spectra automation. MusicXML and
+  LilyPond can [show the gestures](#timbre-notation) and warn about local
+  gestures left out of the notation. Printed cues do not recreate the
+  sound. Send a WAV for listening and keep the `.carmen` source for editing.
+
+Try exporting each player in [Tide Lines](../examples/tide-lines.carmen).
+Only Glass warns about the held-note gain and the local cutoff sweep.
+
+```sh
+carmen --export midi --part 1 examples/tide-lines.carmen Glass.mid
+carmen --export midi --part 2 examples/tide-lines.carmen Cello.mid
+```
+
+### WAV export: tails and headroom
+
+By default, a WAV ends at the performed score length and keeps the original
+mix gain. Put WAV options before the input file, alongside `--movement` or
+`--part` when needed.
+
+```sh
+carmen --export wav --meter examples/spectra-modular.carmen Check.wav
+carmen --export wav --ring-out-ms 1000 --safe-peak examples/spectra-modular.carmen Mix.wav
+carmen --export wav --part 1 --gain-db -6 examples/countercurrent.carmen Flute.wav
+```
+
+- `--ring-out-ms N` adds 1–1500 whole milliseconds for echoes and releases,
+  rounded to the nearest frame. It does not extend the written notes.
+- `--meter` reports the mix sample peak and number of over-range channel
+  samples before gain, the applied gain and the file sample peak on stderr.
+  It leaves the WAV unchanged, including when piping binary output.
+- `--safe-peak` measures the entire export, including its tail, then turns
+  down both channels together if needed to keep sample peaks at or below
+  −1 dBFS. It never boosts quiet music. This is not a true-peak measurement.
+- Instead, `--gain-db D` applies a fixed −96 to 0 dB before the final mix
+  clamp. Use the same gain and tail duration on every stem to preserve
+  balance and alignment. Both gain options also print the meter.
+
 ### Programmable synthesis
 
 Shape a part’s sound without changing its notes. The original `@harmonics`
@@ -1834,6 +1979,78 @@ uses the receiver’s instrument; neither MIDI nor notation carries the patch.
 CLI `--audition` previews Spectra in mono for up to 12 seconds; use
 `--export wav` for the full stereo score.
 
+#### Shape one player or phrase
+
+Share the instrument and write each player’s gestures beside the notes.
+Here Beam’s filter closes over two bars. Echo opens its own filter for one
+answer, then plays the same chord at the patch’s original 800 Hz cutoff.
+
+```carmen export
+let glass = spectra(harmonics = [1, 0.6, 0.3], cutoff = 800, notation = "technical");
+let call = 1/4 [d4, f, a, g] mp;
+let answer = [1/4 ~, 3/4 (d4, f, a) mp];
+score "Opening the filter" {
+    @tempo 96;
+    @time_signature 4/4;
+    timeline {
+        part "Beam" {
+            @synth glass;
+            @automation ("cutoff", [(0, 4800), (2, 500)]);
+            call; call;
+        };
+        part "Echo" {
+            @synth glass;
+            @offset 1/4;
+            answer |> automate("cutoff", [(0, 120), (1, 1800)]);
+            3/4 (d4, f, a) mp;
+        };
+    };
+};
+```
+
+Choose where the clock starts. All positions are in whole notes.
+
+- **Score:** a `lanes` entry in the patch follows score time for every player using it.
+- **Part:** put `@automation` at the start of the part, before notes or
+  staves. Zero is the part’s start **after** `@offset`. All its staves
+  follow the curve.
+- **Phrase:** `automate(phrase, parameter, points)` starts again each time
+  the phrase occurs. Echo’s curve begins on beat 2, during its rest. The
+  chord enters on beat 3, a quarter of the way through the sweep.
+  Transposing preserves the curve. `with_rhythm` scales point times in
+  proportion to the new phrase length, not to individual attacks.
+
+Values interpolate linearly and hold at either end **within** the gesture.
+At a phrase boundary the next gesture takes over or the patch setting
+returns. Use `automate` in a single-staff part, on a whole tuple rather
+than one simultaneous voice. For independent controls on different voices
+or staves, split them into parts using the same patch.
+
+Use `"gain"` or `"morph"` (0–1), `"cutoff"` (20–22050 Hz), or a connected
+[modular](#spectra-modular) control such as `"tone.cutoff"` in its own
+units or `"macro.light"` (0–1) by ID. Morph needs a target spectrum.
+Normally it follows each note’s age, so there is no fixed value to restore
+in gaps. Use a part lane or adjacent morph phrases covering the entire part.
+
+For a given control, choose one patch lane, one part lane or non-overlapping
+phrases. Use 1–1024 strictly increasing, nonnegative positions within each
+nonempty span. A part allows 256 local gestures and 8192 points in total;
+the score allows 1,000,000 local points. In this example, [timbre
+notation](#timbre-notation) shows both sweeps above their respective
+staves. Neither gesture adds MIDI controllers.
+
+**Try it:** In [Independent Gestures](../examples/independent-gestures.carmen),
+change `(3/4, 0.9)` to `(3/4, 0.25)` in `bloom`. Compare Echo’s two
+answers, including the transposed return. Beam keeps its own sweep. Undo
+that edit, then change `harmonics` in `glass` to `[1, 0.1]` to hear both
+players change. To change just the first answer instead of editing the
+shared `bloom` definition, [edit one occurrence in Studio](studio_guide.md#edit-one-answer).
+
+```sh
+carmen --export wav --part 1 examples/independent-gestures.carmen Beam.wav
+carmen --export wav --part 2 examples/independent-gestures.carmen Echo.wav
+```
+
 #### Spectra Modular
 
 Use `modules`, `connections` and optional `macros` in `spectra(...)` to
@@ -1894,16 +2111,18 @@ to `level` scales the level instead; depth 1 follows the full envelope.
 | `alternate` | `depth` (Contrast) 0–1, default 1. Sends `-depth`, then `+depth`, on successive attacks. |
 | `mix`, `gain` | Mixer `balance` 0–1 (A to B); gain `level` 0–2×. |
 | `filter` | Low-pass `cutoff` 20–20000 Hz, `resonance` 0–1. |
-| `drive`, `delay` | Distortion `drive` 1–20×; delay `time` 1–500 ms, `feedback` 0–0.9. |
+| `drive`, `drive4x` | Distortion `drive` 1–20×. `drive4x` must feed the output directly. |
+| `delay` | `time` 1–500 ms, `feedback` 0–0.9. |
 | `chorus`, `reverb` | Chorus `rate` 0.05–5 Hz, `depth` 0–10 ms; reverb `room` and `damping` 0–1. |
 | `convolution` | `color` 0–1 blends two built-in impulse responses, wood to metal. |
 | `output` | `level` 0–1, `pan` −1…1 (left to right; 0 preserves the player’s stereo position). |
 
 Distortion, delay, chorus, reverb and convolution also take `mix` from
 0 (dry) to 1 (wet). The Panel envelope and gain shape the whole rack.
-Delay, chorus, reverb and convolution can ring out after note-off. Each
-modular track supports up to 32 simultaneous voices. If rendering or
-seeking exceeds the work limit, simplify the effects or shorten held notes.
+Delay, chorus, reverb and convolution can ring out after note-off. A score
+track allows up to 32 simultaneous notes and 64 slots including ringing
+effects. If rendering or seeking exceeds the work limit, simplify the
+effects or shorten held notes.
 
 In [Lanterns](../examples/spectra-modular.carmen), follow the sine into
 the saw’s FM input and the envelope into the filter. In
@@ -1917,6 +2136,24 @@ settings and module IDs, even noise and grains repeat on each render.
 carmen --export wav examples/spectra-modular.carmen Lanterns.wav
 carmen --export wav examples/spectra-prism.carmen Prism.wav
 ```
+
+##### Distortion on high notes
+
+In [Ember](../examples/spectra-drive4x.carmen), listen to the high A6 one
+second in, where the distortion is fully wet. In a copy, change only the
+module kind `"drive4x"` to `"drive"` and compare. Leave the `drive`
+parameter and the `heat.drive` and `heat.mix` lanes unchanged.
+
+```sh
+carmen --export wav examples/spectra-drive4x.carmen Ember.wav
+```
+
+`drive4x` oversamples the distortion to reduce aliasing. Put mixers and
+effects before it: `heat.out` must connect directly to `main.in` on the
+`output` module. Use `drive` if you need another effect after distortion.
+Score playback and WAV export compensate for the four-frame delay. In
+**Play Keyboard**, both dry and wet signals arrive four audio frames later
+(about 0.09 ms at 44.1 kHz), in addition to device latency.
 
 ##### Alternate between two sounds
 
@@ -1944,12 +2181,18 @@ carmen --export wav examples/spectra-alternate.carmen Two-Hands.wav
 
 #### Timbre notation
 
-To put a Spectra gesture above its part, set `notation = "performance"`
-inside `spectra(...)`. Use `"technical"` for figures and a key to the
-controls, or `"off"` (the default) for the notes alone. These are three
-readings of the same `lanes`, with identical sound and MIDI. A macro gets
-one line, however many parameters it moves. A second, independent gesture
-gets its own line on the same time axis.
+To see a synth gesture above the staff, add `notation = "technical"` inside
+`spectra(...)` and run the score. This works on existing patches too.
+[Ember](../examples/spectra-drive4x.carmen) shows **Drive** at 8 × and
+**Mix** at 100% on the high A6. In [Tide Lines](../examples/tide-lines.carmen),
+read the 450–3600 Hz filter sweep above the staff and the crescendo below it.
+
+Choose `"performance"` for contours with expressive words, `"technical"`
+for written values and control mappings, or `"off"` (the default) for
+notes alone. The setting changes neither audio nor MIDI. Only written
+patch `lanes`, part `@automation` and phrase `automate` produce contours,
+not static settings or per-note modulation. An explicit SoundFont
+assignment suppresses the part’s Spectra cues.
 
 ```carmen export
 let glass = spectra(
@@ -1962,7 +2205,8 @@ let glass = spectra(
 score { timeline { part "Glass" { @synth glass; 1/1 d4; }; }; };
 ```
 
-- A mode alone follows every lane in patch order. For a selection in
+- A mode alone follows all three kinds of automation. Each parameter gets
+  one row, even if a macro moves several controls. For a selection in
   top-to-bottom order, use `(mode, ["macro.light", "echo.mix"])`.
   An empty list follows all lanes. Optionally put a registration
   `(code, name, description)` before the list. It identifies the sound;
@@ -1972,11 +2216,21 @@ score { timeline { part "Glass" { @synth glass; 1/1 d4; }; }; };
   `"manual"` are printed cues, not MIDI assignments. Give short, single-line
   labels and words without quotes, backslashes or `//`. Append `"hidden"`
   as a fifth field to hide one row without deleting its words.
-- Diamonds mark written points. Each `(time, word)` labels the point at
-  that exact whole-note position from score start, even on a held chord.
-  Missing lanes or points leave their cues dormant. Moving a point won’t
-  transfer its word to the next one. Dense recordings print a selection
-  of bends, not every sample; the score retains all points.
+- Diamonds mark written points. A `(time, word)` uses whole notes from
+  **score start** for a patch lane, **player entrance** after `@offset`
+  for a part lane, or **each phrase start** for a phrase, including rests.
+  A missing point leaves its word dormant. Without custom words, local
+  contours can show directions such as *rising* and *falling*.
+- In [Independent Gestures](../examples/independent-gestures.carmen), Beam’s
+  **Colour** spans four bars. Each **Light** answer has its own segment.
+  The word *bloom* at local `3/4` lands on bar 3 beat 1 and bar 4 beat 4.
+  Move or reuse the phrase and its words follow. Halve its length with
+  `with_rhythm` and *bloom* moves to `3/8` within it; keep `3/4` in the
+  cue, the position **before** retiming.
+- A line continues over a barline without adding an attack. A gap between
+  phrases leaves the row blank: the sound returns to its patch setting
+  without a drawn ramp. Dense takes show selected bends; playback keeps
+  all the points.
 - Parentheses give the state between points at a restart. In
   [Lanterns](../examples/spectra-lanterns.carmen), the tempo changes at
   bar 2 with **Light 60% falling** and **Echo 58% rising**. Light moves
@@ -1985,14 +2239,17 @@ score { timeline { part "Glass" { @synth glass; 1/1 d4; }; }; };
   units (for example Hz, ms or percent).
 
 LilyPond and [Studio’s Instant view](studio_guide.md#print-a-timbre-gesture)
-draw the contours. Other MusicXML readers get timed text directions.
+draw the contours. Other MusicXML readers get timed text directions,
+not a playable synth patch or an editable automation lane.
 If a recording exceeds the reader’s divisions grid, the text offset rounds
 to the nearest tick; the graphical data keeps the written position.
-Override the mode for a single export without editing the source:
+Override the mode for a single export without editing the source.
+An explicit lane selection and hidden rows still apply.
 
 ```sh
 carmen --export ly examples/spectra-lanterns.carmen Lanterns.ly
-carmen --export ly --timbre technical examples/spectra-lanterns.carmen Setup.ly
+carmen --export ly --timbre technical examples/independent-gestures.carmen Setup.ly
+carmen --export xml --timbre performance examples/spectra-drive4x.carmen Ember.musicxml
 carmen --export xml --part 1 --timbre off examples/spectra-lanterns.carmen Notes.musicxml
 ```
 
@@ -2050,6 +2307,13 @@ parts and voices, the declared staff number when present, and exact bar bounds
 in movement-local whole notes. A respelling such as B-sharp 4 to C5 is a
 `spelling` change even when the two notes produce the same MIDI. Changes to
 key or clef appear on the first voice of each affected staff.
+
+The CLI’s `--compare-bars` distinguishes `hairpin`, `CC11`, `patch automation`,
+`part automation` and `phrase automation`. A `playback` suffix means the
+control or inherited dynamic differs in that bar even though the edit is
+elsewhere. For instance, moving a filter point can change the ramp in the
+preceding bar. These labels compare score instructions, not audio samples.
+Player-wide controls appear once on the first voice.
 
 `rhythm-analysis` emits one row per written attack in each voice. Chords count
 as single attacks and rests and releases add no rows. Omit `--movement` to
@@ -2374,7 +2638,7 @@ score "Algorithmic Preview" {
 
 ## Extended Articulations, Drop-Frame Cues, MPE, Bitwig, OSC, LSP, and MCP
 
-Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, `x_notehead`, `muted`, `staff_up`, `staff_down`, `tie`, and `with_text`), scoped spanners (`pedal()`, `ottava()`, `hairpin()`), phrase helpers (`total_duration()`, `rest_for()`), free meter (`@time_signature "free"`) and explicit barlines (`@barline`), sforzando/accent dynamics (`sfz`, `sffz`, `sfffz`, `fp`, `sfp`, `rfz`), ottava brackets (`@ottava (start, end, "8va"|"8vb"|"15ma"|"15mb")`), smooth tempo ramps (`@tempo_ramp (start, end, target_bpm, label?)`), SoundFont CC 11 expression hairpins, drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), Bitwig Studio / DAWproject export (`--export dawproject` / `bitwig`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), audio-to-Carmen drafting (`--import-audio`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints, plus multi-staff and pedal warnings), and an 8-tool MCP server (`--mcp`).
+Carmen supports orchestral articulations (`marcato`, `staccatissimo`, `portato`, `trill`, `mordent`, `turn`, `tremolo`, `harmonic`, `glissando`, `snap_pizz`, `col_legno`, `sul_pont`, `sul_tasto`, `con_sord`, `senza_sord`, `pedal_down`, `pedal_up`, `x_notehead`, `muted`, `staff_up`, `staff_down`, `tie`, and `with_text`), scoped spanners (`pedal()`, `ottava()`, `hairpin()`), phrase helpers (`total_duration()`, `rest_for()`), free meter (`@time_signature "free"`) and explicit barlines (`@barline`), sforzando/accent dynamics (`sfz`, `sffz`, `sfffz`, `fp`, `sfp`, `rfz`), ottava brackets (`@ottava (start, end, "8va"|"8vb"|"15ma"|"15mb")`), smooth tempo ramps (`@tempo_ramp (start, end, target_bpm, label?)`), [named arrival dynamics](#named-arrival-dynamics), drop-frame SMPTE cues (`"23.976"`, `"29.97"`, `"29.97df"`, `"50"`, `"60"`), microtonal MPE MIDI export (`--export midi-mpe`), Bitwig Studio / DAWproject export (`--export dawproject` / `bitwig`), real-time UDP OSC 1.0 streaming (`--osc host:port [--osc-prefix /path]`), audio-to-Carmen drafting (`--import-audio`), categorized CLI lookup (`--functions [query] [--category name]`), an IDE-grade LSP (definitions, references, document symbols, formatting, code actions, Forte/beat inlay hints, plus multi-staff and pedal warnings), and an 8-tool MCP server (`--mcp`).
 
 ```carmen export
 score "Piano Ergonomics" {

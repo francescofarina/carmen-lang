@@ -9,6 +9,50 @@ const KEYS: usize = 128;
 const CHANNELS: usize = 16;
 // Leave headroom for the plan's effect tail in the output fade calculation.
 const HELD: i64 = i64::MAX / 2;
+const RETIRE_FRAMES: usize = 64;
+
+// Fade the last post-pan contribution, not a second copy of the DSP graph.
+// Overlapping steals add in place and remain cancellable by channel.
+struct Retirements {
+    samples: [[(f32, f32); CHANNELS]; RETIRE_FRAMES],
+    until: i64,
+}
+
+impl Retirements {
+    const EMPTY: Self = Self {
+        samples: [[(0.0, 0.0); CHANNELS]; RETIRE_FRAMES],
+        until: 0,
+    };
+
+    fn add(&mut self, frame: i64, channel: usize, (l, r): (f32, f32)) {
+        debug_assert!(frame >= 0 && channel < CHANNELS);
+        debug_assert!(l.is_finite() && r.is_finite());
+        let start = frame as usize % RETIRE_FRAMES;
+        for i in 0..RETIRE_FRAMES {
+            let x = (RETIRE_FRAMES - i) as f32 / RETIRE_FRAMES as f32;
+            let gain = x * x * (3.0 - 2.0 * x);
+            let sample = &mut self.samples[(start + i) % RETIRE_FRAMES][channel];
+            sample.0 += l * gain;
+            sample.1 += r * gain;
+        }
+        self.until = frame + RETIRE_FRAMES as i64;
+    }
+
+    fn tick(&mut self, frame: i64) -> (f32, f32) {
+        if frame >= self.until {
+            return (0.0, 0.0);
+        }
+        debug_assert!((1..=RETIRE_FRAMES as i64).contains(&(self.until - frame)));
+        let row = &mut self.samples[frame as usize % RETIRE_FRAMES];
+        let mut stereo = (0.0, 0.0);
+        for sample in row {
+            stereo.0 += sample.0;
+            stereo.1 += sample.1;
+            *sample = (0.0, 0.0);
+        }
+        stereo
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Gate {
@@ -21,6 +65,7 @@ enum Gate {
 struct Slot {
     voice: Voice,
     tone: Tone,
+    last: (f32, f32),
     key: usize,
     order: u64,
     gate: Gate,
@@ -49,12 +94,14 @@ impl Slot {
 
 /// A single-owner, polyphonic Spectra audition. Prepare and drop off the
 /// audio thread. `midi`, `reset` and `fill` never allocate or free memory.
+/// A final `drive4x` insert delays dry and wet audio by four frames.
 pub struct KeyboardRender {
     plan: Plan,
     params: Vec<f64>,
     ramps: Vec<Ramp>,
     keys: Vec<Tone>,
     slots: Vec<Slot>,
+    retirements: Retirements,
     pedal: [bool; CHANNELS],
     // A stolen key-down still owes a FIFO note-off. Do not let it release
     // a newer instance of the same key on that channel.
@@ -83,6 +130,7 @@ impl KeyboardRender {
             .map(|_| Slot {
                 voice: Voice::new(&plan.storage),
                 tone: keys[0].clone(),
+                last: (0.0, 0.0),
                 key: 0,
                 order: 0,
                 gate: Gate::Idle,
@@ -94,6 +142,7 @@ impl KeyboardRender {
             plan,
             keys,
             slots,
+            retirements: Retirements::EMPTY,
             pedal: [false; CHANNELS],
             stolen: [[0; KEYS]; CHANNELS],
             attacks: Alternator::new(),
@@ -113,6 +162,7 @@ impl KeyboardRender {
         }
         self.pedal.fill(false);
         self.stolen.fill([0; KEYS]);
+        self.retirements = Retirements::EMPTY;
         self.attacks = Alternator::new();
         self.order = 0;
         self.frame = 0;
@@ -130,6 +180,9 @@ impl KeyboardRender {
         match status & 0xf0 {
             0x90 if data2 > 0 => {
                 let slot = self.slots.iter_mut().min_by_key(|s| s.priority()).unwrap();
+                if slot.gate != Gate::Idle && slot.tone.start < self.frame {
+                    self.retirements.add(self.frame, slot.key / KEYS, slot.last);
+                }
                 if slot.gate == Gate::Down {
                     let lost = &mut self.stolen[slot.key / KEYS][slot.key % KEYS];
                     *lost = lost.saturating_add(1);
@@ -173,6 +226,11 @@ impl KeyboardRender {
                 }
                 120 | 123 => {
                     self.stolen[channel].fill(0);
+                    if data1 == 120 {
+                        for row in &mut self.retirements.samples {
+                            row[channel] = (0.0, 0.0);
+                        }
+                    }
                     for slot in &mut self.slots {
                         if slot.key / KEYS == channel {
                             if data1 == 120 {
@@ -193,6 +251,8 @@ impl KeyboardRender {
     pub fn fill(&mut self, left: &mut [f32], right: &mut [f32]) -> usize {
         let n = left.len().min(right.len());
         debug_assert!(n <= left.len() && n <= right.len());
+        // MIDI cannot look ahead. Drain the final insert after the last input.
+        let drain = self.plan.tail_frames + self.plan.latency();
         let mut moving = self.plan.poll(&mut self.ramps, false);
         for (left, right) in left.iter_mut().zip(right) {
             if moving > 0 {
@@ -201,12 +261,12 @@ impl KeyboardRender {
                 }
                 moving -= 1;
             }
-            let (mut l, mut r) = (0.0, 0.0);
+            let (mut l, mut r) = self.retirements.tick(self.frame);
             for slot in &mut self.slots {
                 let released = match slot.gate {
                     Gate::Idle => continue,
                     Gate::Release(at) => {
-                        if self.frame >= slot.tone.end + self.plan.tail_frames {
+                        if self.frame >= slot.tone.end + drain {
                             slot.gate = Gate::Idle;
                             continue;
                         }
@@ -223,8 +283,9 @@ impl KeyboardRender {
                     &mut self.params,
                 );
                 let (a, b) = slot.voice.gains((1.0, 1.0));
-                l += sample * a;
-                r += sample * b;
+                slot.last = (sample * a, sample * b);
+                l += slot.last.0;
+                r += slot.last.1;
             }
             *left = l.clamp(-1.0, 1.0);
             *right = r.clamp(-1.0, 1.0);

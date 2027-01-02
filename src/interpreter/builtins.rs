@@ -165,11 +165,20 @@ fn transpose_value(object: &Value, semitones: i32, span: Span) -> Result<Value> 
             Ok(Value::MusicalEvent(event.transposed(semitones, Some(span))))
         }
         Value::Rest => Ok(Value::Rest),
-        Value::List(events) => {
+        Value::Scoped { changes, value } => Ok(Value::Scoped {
+            changes: changes.clone(),
+            value: Box::new(transpose_value(value, semitones, span)?),
+        }),
+        Value::List(events) | Value::Tuple(events) => {
             let events = events
                 .iter()
-                .map(|event| transpose_value(event, semitones, span));
-            Ok(Value::List(events.collect::<Result<_>>()?))
+                .map(|event| transpose_value(event, semitones, span))
+                .collect::<Result<_>>()?;
+            Ok(if matches!(object, Value::Tuple(_)) {
+                Value::Tuple(events)
+            } else {
+                Value::List(events)
+            })
         }
         _ => Err(ErrorSource::Type("Cannot transpose this type".into()).with_span(span)),
     }
@@ -319,14 +328,6 @@ impl BuiltinFunction for WithPitches {
 
 type PitchSlot<'a> = (&'a mut EventContent, &'a mut Option<Box<NoteSource>>);
 
-fn timed_values<'a>(phrase: &'a mut Value, name: &str, span: Span) -> Result<&'a mut [Value]> {
-    match phrase {
-        event @ Value::MusicalEvent(_) => Ok(std::slice::from_mut(event)),
-        Value::List(events) => Ok(events),
-        _ => Err(ErrorSource::Type(format!("{name} needs a timed phrase")).with_span(span)),
-    }
-}
-
 fn phrase_pitch_slots<'a>(
     phrase: &'a mut Value,
     name: &str,
@@ -340,6 +341,7 @@ fn phrase_pitch_slots<'a>(
     ) -> Result<()> {
         match value {
             Value::MusicalEvent(event) => pitch_slots(event, slots),
+            Value::Scoped { value, .. } => collect(value, slots, name, span)?,
             Value::List(items) => {
                 for item in items {
                     collect(item, slots, name, span)?;
@@ -397,19 +399,7 @@ impl BuiltinFunction for WithDynamics {
         };
         let dynamics = markings
             .iter()
-            .map(|marking| match marking {
-                Value::Dynamic(dynamic) => Ok(*dynamic),
-                Value::String(name) => name
-                    .parse::<Dynamic>()
-                    .map_err(|error| error.with_span(*span)),
-                Value::Number(level) if level.fract() == 0.0 && (1.0..=127.0).contains(level) => {
-                    Ok(Dynamic::Velocity(*level as u8))
-                }
-                _ => Err(ErrorSource::Type(
-                    "with_dynamics needs named dynamics or integer velocities from 1 to 127".into(),
-                )
-                .with_span(*span)),
-            })
+            .map(|marking| phrases::parse_dynamic_value(marking, *span))
             .collect::<Result<Vec<_>>>()?;
         let mut dynamics = dynamics.into_iter();
         let mut output = phrase.clone();
@@ -417,17 +407,11 @@ impl BuiltinFunction for WithDynamics {
             ErrorSource::Argument("with_dynamics needs one marking per note or chord".into())
                 .with_span(*span)
         };
-        for value in timed_values(&mut output, self.name(), *span)? {
-            let Value::MusicalEvent(event) = value else {
-                return Err(ErrorSource::Type(
-                    "with_dynamics needs a list of timed musical events".into(),
-                )
-                .with_span(*span));
-            };
-            if !replace_dynamics(event, &mut dynamics, *span) {
-                return Err(count_error());
-            }
-        }
+        visit_timed_events(&mut output, self.name(), *span, &mut |event| {
+            replace_dynamics(event, &mut dynamics, *span)
+                .then_some(())
+                .ok_or_else(count_error)
+        })?;
         if dynamics.next().is_some() {
             return Err(count_error());
         }
@@ -435,9 +419,25 @@ impl BuiltinFunction for WithDynamics {
     }
 }
 
+fn visit_timed_events(
+    value: &mut Value,
+    name: &str,
+    span: Span,
+    visit: &mut impl FnMut(&mut MusicalEvent) -> Result<()>,
+) -> Result<()> {
+    match value {
+        Value::MusicalEvent(event) => visit(event),
+        Value::Scoped { value, .. } => visit_timed_events(value, name, span, visit),
+        Value::List(items) => items
+            .iter_mut()
+            .try_for_each(|value| visit_timed_events(value, name, span, visit)),
+        _ => Err(ErrorSource::Type(format!("{name} needs a timed phrase")).with_span(span)),
+    }
+}
+
 fn replace_dynamics(
     event: &mut MusicalEvent,
-    dynamics: &mut impl Iterator<Item = Dynamic>,
+    dynamics: &mut impl Iterator<Item = Option<Dynamic>>,
     span: Span,
 ) -> bool {
     event.dynamic = match &mut event.content {
@@ -459,7 +459,7 @@ fn replace_dynamics(
                 source.transformation = Some(span);
                 source.occurrence = None;
             }
-            Some(dynamic)
+            dynamic
         }
     };
     true
@@ -549,18 +549,9 @@ fn replace_articulations(
         Ok(())
     }
 
-    match value {
-        Value::MusicalEvent(event) => replace(event, groups, span),
-        Value::List(items) => {
-            for item in items {
-                replace_articulations(item, groups, span)?;
-            }
-            Ok(())
-        }
-        _ => {
-            Err(ErrorSource::Type("with_articulations needs a timed phrase".into()).with_span(span))
-        }
-    }
+    visit_timed_events(value, "with_articulations", span, &mut |event| {
+        replace(event, groups, span)
+    })
 }
 
 /// Applies one exact duration per note, chord, or rest in a phrase.
@@ -579,17 +570,8 @@ impl BuiltinFunction for WithRhythm {
         };
         let mut durations = values.iter();
         let mut output = phrase.clone();
-        let mut offset = crate::common::fraction::Fraction::new(0, 1);
-        for value in timed_values(&mut output, self.name(), *span)? {
-            let Value::MusicalEvent(event) = value else {
-                return Err(ErrorSource::Type(
-                    "with_rhythm needs a list of timed musical events".into(),
-                )
-                .with_span(*span));
-            };
-            event.offset = offset;
-            offset = (offset + retime(event, &mut durations, *span)?).checked(*span)?;
-        }
+        let mut cursor = Fraction::new(0, 1);
+        retime_phrase(&mut output, &mut durations, &mut cursor, *span)?;
         if durations.next().is_some() {
             return Err(ErrorSource::Argument(
                 "with_rhythm needs one duration per note, chord, or rest".into(),
@@ -598,6 +580,57 @@ impl BuiltinFunction for WithRhythm {
         }
         Ok(output)
     }
+}
+
+fn retime_phrase(
+    phrase: &mut Value,
+    durations: &mut std::slice::Iter<'_, Value>,
+    cursor: &mut Fraction,
+    span: Span,
+) -> Result<()> {
+    match phrase {
+        Value::MusicalEvent(event) => {
+            event.offset = *cursor;
+            *cursor = (*cursor + retime(event, durations, span)?).checked(span)?;
+        }
+        Value::List(items) => {
+            for item in items {
+                retime_phrase(item, durations, cursor, span)?;
+            }
+        }
+        Value::Scoped { value, changes } => {
+            let start = *cursor;
+            let old = super::value_duration(value, span)?;
+            retime_phrase(value, durations, cursor, span)?;
+            for change in changes {
+                match &mut change.value {
+                    MetadataValue::Automation(gesture) => {
+                        gesture.retime((*cursor - start).checked(span)?, span)?;
+                    }
+                    MetadataValue::TargetHairpin(target) if target.duration == old => {
+                        target.duration = (*cursor - start).checked(span)?;
+                    }
+                    MetadataValue::Hairpin(from, to, _) | MetadataValue::Ottava(from, to, _)
+                        if from.numerator == 0
+                            && *to == old
+                            && change.time_offset.numerator == 0 =>
+                    {
+                        *to = (*cursor - start).checked(span)?;
+                    }
+                    _ => {
+                        return Err(ErrorSource::Music(
+                            "Only whole-phrase gestures can follow a rhythm change.".into(),
+                        )
+                        .with_span(span))
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(ErrorSource::Type("with_rhythm needs a timed phrase".into()).with_span(span))
+        }
+    }
+    Ok(())
 }
 
 fn retime(
@@ -1180,6 +1213,21 @@ impl BuiltinRegistry {
             "Scope a dynamic hairpin (\"crescendo\" or \"diminuendo\") to the duration of a phrase.",
         );
         registry.register(
+            Box::new(DynamicDirection::Crescendo),
+            "phrase, from, to",
+            "Grow between two named dynamics over the written phrase. The ending level carries in this voice.",
+        );
+        registry.register(
+            Box::new(DynamicDirection::Diminuendo),
+            "phrase, from, to",
+            "Fade between two named dynamics over the written phrase. The ending level carries in this voice.",
+        );
+        registry.register(
+            Box::new(Automate),
+            "phrase, parameter, points",
+            "Move a Spectra control during one phrase using exact whole-note positions from the phrase start.",
+        );
+        registry.register(
             Box::new(Spectra),
             "harmonics=..., attack=0, decay=0, sustain=1, release=0, target=[], cutoff=0, routes=[], lanes=[], notation=\"off\", modules=..., connections=[], macros=[], layout=[]",
             "Build a Spectra or Spectra Modular instrument. Set notation to \"performance\" or \"technical\" to print its automation lanes.",
@@ -1679,6 +1727,153 @@ impl BuiltinFunction for Hairpin {
                 time_offset: Fraction::new(0, 1),
             }],
             value: Box::new(target.clone()),
+        })
+    }
+}
+
+enum DynamicDirection {
+    Crescendo,
+    Diminuendo,
+}
+
+impl BuiltinFunction for DynamicDirection {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Crescendo => "crescendo",
+            Self::Diminuendo => "diminuendo",
+        }
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let invalid = |message: &str| ErrorSource::Music(message.into()).with_span(*span);
+        let ([phrase, Value::String(from), Value::String(to)], []) = (args, kwargs) else {
+            return Err(invalid(
+                "Use crescendo(phrase, \"p\", \"mf\") or diminuendo(phrase, \"mf\", \"pp\").",
+            ));
+        };
+        let level = |name: &str| {
+            name.parse::<Dynamic>()
+                .ok()
+                .filter(|level| matches!(level,
+                    Dynamic::Pppp | Dynamic::Ppp | Dynamic::Pp | Dynamic::P | Dynamic::Mp
+                    | Dynamic::Mf | Dynamic::F | Dynamic::Ff | Dynamic::Fff | Dynamic::Ffff
+                ))
+                .ok_or_else(|| invalid("Choose sustained dynamics from pppp to ffff, not attacks such as fp or sfz."))
+        };
+        let (from, to) = (level(from)?, level(to)?);
+        match self {
+            Self::Crescendo if from.to_velocity() >= to.to_velocity() => {
+                return Err(invalid("A crescendo must end louder than it starts."));
+            }
+            Self::Diminuendo if from.to_velocity() <= to.to_velocity() => {
+                return Err(invalid("A diminuendo must end softer than it starts."));
+            }
+            _ => {}
+        }
+        let duration = super::value_duration(phrase, *span)?;
+        let gesture = DynamicGesture {
+            from,
+            to,
+            duration,
+            voice: None,
+            source: *span,
+            occurrence: None,
+        };
+        if duration.numerator == 0 || !validate_target(phrase, &gesture)? {
+            return Err(invalid(
+                "A target hairpin needs at least one sounding note or chord.",
+            ));
+        }
+        Ok(Value::Scoped {
+            changes: vec![ContextChange {
+                key: MetadataKey::Hairpin,
+                value: MetadataValue::TargetHairpin(Box::new(gesture)),
+                time_offset: Fraction::new(0, 1),
+            }],
+            value: Box::new(phrase.clone()),
+        })
+    }
+}
+
+fn validate_target(phrase: &Value, target: &DynamicGesture) -> Result<bool> {
+    fn event(note: &MusicalEvent, target: &DynamicGesture, cursor: &mut Fraction) -> Result<bool> {
+        let end = (*cursor + note.total_duration()).checked(target.source)?;
+        target.validate_event(note, cursor.numerator == 0, end == target.duration)?;
+        if let EventContent::Sequence(children) = &note.content {
+            let mut sounding = false;
+            for child in children {
+                sounding |= event(child, target, cursor)?;
+            }
+            return Ok(sounding);
+        }
+        *cursor = end;
+        Ok(!matches!(note.content, EventContent::Rest))
+    }
+    fn visit(value: &Value, target: &DynamicGesture, cursor: &mut Fraction) -> Result<bool> {
+        let invalid = |message: &str| ErrorSource::Music(message.into()).with_span(target.source);
+        match value {
+            Value::MusicalEvent(note) => event(note, target, cursor),
+            Value::List(items) => {
+                let mut sounding = false;
+                for item in items {
+                    sounding |= visit(item, target, cursor)?;
+                }
+                Ok(sounding)
+            }
+            Value::Scoped { changes, value } => {
+                if changes.iter().any(|c| c.key == MetadataKey::Hairpin) {
+                    return Err(invalid("Hairpins cannot overlap inside a target gesture."));
+                }
+                visit(value, target, cursor)
+            }
+            Value::Tuple(_) => Err(invalid(
+                "Apply a target hairpin to one voice inside the tuple, or use separate staves.",
+            )),
+            _ => Err(invalid(
+                "A target hairpin needs a timed phrase in one voice.",
+            )),
+        }
+    }
+    let mut cursor = Fraction::new(0, 1);
+    let sounding = visit(phrase, target, &mut cursor)?;
+    debug_assert_eq!(cursor, target.duration);
+    Ok(sounding)
+}
+
+struct Automate;
+
+impl BuiltinFunction for Automate {
+    fn name(&self) -> &'static str {
+        "automate"
+    }
+
+    fn call(&self, args: &[Value], kwargs: &[(String, Value)], span: &Span) -> Result<Value> {
+        let ([phrase, Value::String(parameter), Value::List(points)], []) = (args, kwargs) else {
+            return Err(ErrorSource::Argument(
+                "Use automate(phrase, \"cutoff\", [(0, 500), (1, 3000)])".into(),
+            )
+            .with_span(*span));
+        };
+        if !matches!(
+            phrase,
+            Value::MusicalEvent(_) | Value::List(_) | Value::Tuple(_) | Value::Scoped { .. }
+        ) {
+            return Err(ErrorSource::Type("automate needs a timed phrase".into()).with_span(*span));
+        }
+        let duration = super::value_duration(phrase, *span)?;
+        let gesture = crate::spectra::Automation::new(
+            parameter,
+            points,
+            crate::spectra::AutomationScope::Phrase { duration },
+            *span,
+        )?;
+        Ok(Value::Scoped {
+            changes: vec![ContextChange {
+                key: MetadataKey::Automation,
+                value: MetadataValue::Automation(Box::new(gesture)),
+                time_offset: Fraction::new(0, 1),
+            }],
+            value: Box::new(phrase.clone()),
         })
     }
 }

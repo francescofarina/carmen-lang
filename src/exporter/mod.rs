@@ -16,10 +16,14 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dawproject;
+mod delivery;
+mod dynamics;
 pub mod lilypond;
 pub mod midi;
 pub mod musicxml;
 pub mod text;
+
+pub use delivery::DeliveryReport;
 
 use crate::core::Score;
 use crate::errors::{AddSpan, ErrorSource, Position, Result, Span};
@@ -47,6 +51,12 @@ pub trait Exporter {
     /// Returns an error if the score cannot be converted to the target format
     /// or if writing to the output fails.
     fn export(&self, score: &Score, writer: &mut dyn Write) -> Result<()>;
+
+    /// Write the same data and return delivery facts without re-rendering the score.
+    fn export_with_report(&self, score: &Score, writer: &mut dyn Write) -> Result<DeliveryReport> {
+        self.export(score, writer)?;
+        Ok(DeliveryReport::default().with_score_controls(score))
+    }
 
     /// Get the file extension for this export format.
     ///
@@ -121,7 +131,7 @@ impl ExportManager {
     /// * `score` - The musical score to export
     /// * `config` - Export configuration specifying format and output destination
     pub fn export_score(&self, score: &Score, config: &ExportConfig) -> Result<()> {
-        self.export_score_in_project(score, config, None)
+        self.export_score_in_project(score, config, None).map(drop)
     }
 
     pub(crate) fn export_score_in_project(
@@ -129,16 +139,16 @@ impl ExportManager {
         score: &Score,
         config: &ExportConfig,
         project: Option<&std::path::Path>,
-    ) -> Result<()> {
+    ) -> Result<DeliveryReport> {
         let exporter = self.get_exporter(&config.format, project);
 
         match &config.output {
             ExportOutput::Stdout => {
                 let mut stdout = std::io::stdout();
-                exporter.export(score, &mut stdout)
+                exporter.export_with_report(score, &mut stdout)
             }
             ExportOutput::File(path) => {
-                write_export_file(path, |file| exporter.export(score, file))
+                write_export_file(path, |file| exporter.export_with_report(score, file))
             }
         }
     }
@@ -190,10 +200,10 @@ impl Default for ExportManager {
     }
 }
 
-pub(crate) fn write_export_file(
+pub(crate) fn write_export_file<T>(
     path: &str,
-    write: impl FnOnce(&mut dyn Write) -> Result<()>,
-) -> Result<()> {
+    write: impl FnOnce(&mut dyn Write) -> Result<T>,
+) -> Result<T> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let io_error = |e| {
         ErrorSource::Runtime(format!("Failed to save output file '{path}': {e}"))
@@ -247,7 +257,7 @@ pub(crate) fn write_export_file(
             Err(e) => return Err(io_error(e)),
         }
     };
-    let result = write(&mut file).and_then(|()| {
+    let result = write(&mut file).and_then(|output| {
         if let Some(permissions) = permissions {
             #[cfg(unix)]
             let permissions = {
@@ -256,10 +266,14 @@ pub(crate) fn write_export_file(
             };
             file.set_permissions(permissions).map_err(io_error)?;
         }
-        file.sync_all().map_err(io_error)
+        file.sync_all().map_err(io_error)?;
+        Ok(output)
     });
     drop(file);
-    let result = result.and_then(|()| std::fs::rename(&temporary, destination).map_err(io_error));
+    let result = result.and_then(|output| {
+        std::fs::rename(&temporary, destination).map_err(io_error)?;
+        Ok(output)
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }

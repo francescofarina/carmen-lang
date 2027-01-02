@@ -1,15 +1,16 @@
 //! Project-relative SoundFonts for playback and WAV export.
 
 use crate::ast::{Expression, Literal, SpannedExpression};
-use crate::audio::SAMPLE_RATE;
+use crate::audio::{charge_history, MAX_CONTROLLER_HISTORY, SAMPLE_RATE, SAMPLE_RELEASE};
 use crate::common::fraction::Fraction;
 use crate::core::{ContextChange, MetadataKey, MetadataValue, MidiEvent, Part, Score};
 use crate::errors::{AddSpan, ErrorSource, Result, Span};
-use crate::performance::invalid;
+use crate::performance::{invalid, PerformanceTrack};
 use rustysynth::{SoundFont, Synthesizer, SynthesizerSettings};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read};
+use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -18,6 +19,10 @@ const MAX_FONT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_CACHED_BANKS: usize = 6;
 const CHUNK_FRAMES: usize = 1024;
 const BLOCK: usize = 8;
+// rustysynth-ext 1.5: 0.4 Hz chorus. Four cycles align with eight-frame blocks.
+const CHORUS_EPOCH: i64 = 10 * SAMPLE_RATE as i64;
+const MAX_EXPRESSION_SYNTHS: usize = 8;
+const INITIAL_EXPRESSION: u16 = 100 << 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SoundFontChoice {
@@ -288,9 +293,143 @@ pub(crate) fn project_bank(
 pub(crate) struct SampleNote {
     pub start: i64,
     pub end: i64,
+    pub retire_at: i64,
     pub key: u8,
     pub cents: i16,
     pub velocity: u8,
+    pub expression: Option<SampleExpression>,
+}
+
+pub(crate) fn expression_release(
+    font: &SoundFont,
+    choice: Option<&SoundFontChoice>,
+    base_program: u8,
+    track: &PerformanceTrack,
+) -> Result<i64> {
+    let mut programs = [false; 128];
+    let bank = if let Some(choice) = choice {
+        if !(1..=128).contains(&choice.program) {
+            return Err(invalid("SoundFont program must be between 1 and 128"));
+        }
+        programs[usize::from(choice.program - 1)] = true;
+        choice.bank
+    } else {
+        for program in std::iter::once(&base_program).chain(track.programs.values()) {
+            let preset = programs
+                .get_mut(usize::from(*program))
+                .ok_or_else(|| invalid("Invalid MIDI program for sampled expression"))?;
+            *preset = true;
+        }
+        if track.notes.iter().any(|n| n.pizzicato) {
+            programs[45] = true;
+        }
+        0
+    };
+    let selects_banks = track
+        .midi_events
+        .iter()
+        .any(|(_, event)| matches!(event, MidiEvent::Control(0, _)));
+    let mut available = [false; 128];
+    for preset in font.get_presets() {
+        if preset.get_bank_number() == i32::from(bank) {
+            if let Some(slot) = available.get_mut(preset.get_patch_number() as usize) {
+                *slot = true;
+            }
+        }
+    }
+    let fallback = programs
+        .iter()
+        .zip(available)
+        .any(|(&used, ok)| used && !ok);
+    let mut releases = HashMap::new();
+    let mut seconds = 0.01_f64;
+    for preset in font.get_presets() {
+        if !selects_banks
+            && !fallback
+            && (preset.get_bank_number() != i32::from(bank)
+                || programs.get(preset.get_patch_number() as usize) != Some(&true))
+        {
+            continue;
+        }
+        for region in preset.get_regions() {
+            let factor = f64::from(region.get_release_volume_envelope());
+            let id = region.get_instrument_id();
+            let release = releases.entry(id).or_insert_with(|| {
+                font.get_instruments()[id]
+                    .get_regions()
+                    .iter()
+                    .map(|layer| f64::from(layer.get_release_volume_envelope()))
+                    .fold(0.0, f64::max)
+            });
+            seconds = seconds.max(factor * *release);
+        }
+    }
+    // rustysynth's release is at least 10 ms and may wait for its 2 ms minimum key gate.
+    let guard = i64::from(SAMPLE_RATE / 500) + 2 * BLOCK as i64;
+    let frames = (seconds * f64::from(SAMPLE_RATE)).ceil() as i64;
+    frames
+        .checked_add(guard)
+        .ok_or_else(|| invalid("The SoundFont release exceeds the audio clock"))
+}
+
+#[derive(PartialEq)]
+pub(crate) struct SampleExpression {
+    divisor: u16,
+    levels: Vec<(i64, u16)>,
+}
+
+impl SampleExpression {
+    pub(crate) const MAX_STEPS: usize = 1_048_576;
+
+    pub(crate) fn prepare(
+        points: &[(i64, f64)],
+        window: RangeInclusive<i64>,
+        first: i64,
+        authored_expression: bool,
+        history: &mut usize,
+        budget: &mut usize,
+    ) -> Result<Self> {
+        debug_assert!(!points.is_empty() && !window.is_empty());
+        debug_assert!(points.windows(2).all(|w| w[0].0 <= w[1].0));
+        let headroom = if authored_expression { 100 } else { 127 };
+        let mut divisor = 1u16;
+        for &(_, gain) in points {
+            if !(0.0..=128.0).contains(&gain) {
+                return Err(invalid("SoundFont expression must lie between 0 and 128×"));
+            }
+            let percent = (gain * 100.0).round() as u16;
+            divisor = divisor.max(percent.div_ceil(headroom).next_power_of_two());
+        }
+        let (mut at, last) = window.into_inner();
+        let mut levels = Vec::new();
+        loop {
+            *budget = budget.checked_sub(1).ok_or_else(|| {
+                invalid("Too many SoundFont expression steps. Render a shorter section.")
+            })?;
+            if at < first {
+                charge_history(history, 1)?;
+            }
+            let next = points.partition_point(|&(t, _)| t <= at);
+            let gain = match (next.checked_sub(1).map(|i| points[i]), points.get(next)) {
+                (Some((s, from)), Some(&(e, to))) if e > s => {
+                    from + (to - from) * ((at - s) as f64 / (e - s) as f64)
+                }
+                (Some((_, value)), _) => value,
+                _ => 1.0,
+            };
+            let value = (gain * 100.0).round() as u16;
+            debug_assert!(value <= divisor * headroom);
+            if levels.last().is_none_or(|&(_, previous)| previous != value) {
+                levels.push((at, value));
+            }
+            if at == last {
+                break;
+            }
+            at = (at + 512).min(last);
+        }
+        debug_assert!(!levels.is_empty() && levels.len() <= Self::MAX_STEPS);
+        Ok(Self { divisor, levels })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -307,14 +446,89 @@ pub(crate) struct SampleControl {
 }
 
 struct Channel {
-    cents: i16,
+    synth: usize,
+    number: i32,
+    divisor: u16,
+    level: u16,
+}
+
+enum Lease {
+    Shared { cents: i16 },
+    Gesture { note: usize, retired: i64 },
+}
+
+struct Reservation {
+    lease: Lease,
     ends: [i64; 128],
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pool {
+    Shared,
+    Gesture(u16),
+}
+
+impl Pool {
+    fn divisor(self) -> u16 {
+        match self {
+            Self::Shared => 1,
+            Self::Gesture(divisor) => divisor,
+        }
+    }
+}
+
+struct SynthPlan {
+    pool: Pool,
+    used: usize,
+}
+
+impl SynthPlan {
+    fn allocate(plans: &mut Vec<Self>, pool: Pool, percussion: bool) -> Result<(usize, i32)> {
+        let capacity = if percussion { 1 } else { 15 };
+        let index = plans
+            .iter()
+            .position(|p| p.pool == pool && p.used < capacity)
+            .unwrap_or(plans.len());
+        if index == plans.len() {
+            if pool != Pool::Shared
+                && plans.iter().filter(|p| p.pool != Pool::Shared).count() >= MAX_EXPRESSION_SYNTHS
+            {
+                return Err(invalid(
+                    "Too many independent SoundFont expression channels or release tails. Split this part or simplify its gestures.",
+                ));
+            }
+            plans.push(Self { pool, used: 0 });
+        }
+        let slot = plans[index].used;
+        debug_assert!(slot < capacity);
+        plans[index].used += 1;
+        let number = if percussion {
+            9
+        } else {
+            (slot + usize::from(slot >= 9)) as i32
+        };
+        debug_assert!((0..16).contains(&number) && (number == 9) == percussion);
+        Ok((index, number))
+    }
+}
+
 enum EventPayload {
-    NoteOff { slot: usize, key: u8 },
+    NoteOff {
+        slot: usize,
+        key: u8,
+    },
     Control(SampleControlKind),
-    NoteOn { slot: usize, key: u8, velocity: u8 },
+    Expression {
+        slot: usize,
+        level: u16,
+    },
+    NoteOn {
+        slot: usize,
+        key: u8,
+        cents: i16,
+        velocity: u8,
+        retire_at: i64,
+    },
 }
 
 struct Event {
@@ -323,15 +537,46 @@ struct Event {
     payload: EventPayload,
 }
 
+fn uses_chorus(font: &SoundFont, choice: &SoundFontChoice, controls: &[SampleControl]) -> bool {
+    let mut programs = [false; 128];
+    programs[usize::from(choice.program - 1)] = true;
+    for control in controls {
+        match control.kind {
+            SampleControlKind::Control(93, 1..) => return true,
+            SampleControlKind::Program(p @ 0..=127) => programs[usize::from(p)] = true,
+            _ => {}
+        }
+    }
+    font.get_presets().iter().any(|preset| {
+        preset.get_bank_number() == i32::from(choice.bank)
+            && programs.get(preset.get_patch_number() as usize) == Some(&true)
+            && preset.get_regions().iter().any(|region| {
+                region.get_chorus_effects_send() > 0.0
+                    || font.get_instruments()[region.get_instrument_id()]
+                        .get_regions()
+                        .iter()
+                        .any(|r| r.get_chorus_effects_send() > 0.0)
+            })
+    })
+}
+
 pub(crate) struct SampleTrack {
     choice: SoundFontChoice,
     channels: Vec<Channel>,
+    expression: u16,
+    pitch: PitchSource,
     events: Vec<Event>,
     origin: i64,
     position: i64,
     next: usize,
     pan: f32,
     synths: Vec<Synthesizer>,
+    chorus: Option<(Arc<SoundFont>, SynthesizerSettings)>,
+}
+
+enum PitchSource {
+    Note,
+    Controller,
 }
 
 impl SampleTrack {
@@ -376,33 +621,93 @@ impl SampleTrack {
                 )));
             }
         }
+        let chorus = enable_effects && uses_chorus(font, &choice, &controls);
+        let origin = notes.first().map_or(0, |n| n.start.min(0));
         let mut events = Vec::with_capacity(notes.len() * 2 + controls.len());
         let mut channels = Vec::<Channel>::new();
-        for note in notes {
+        let mut reservations = Vec::<Reservation>::new();
+        let mut plans = Vec::new();
+        for (index, note) in notes.iter().enumerate() {
             let key = usize::from(note.key);
+            let pool = note
+                .expression
+                .as_ref()
+                .map_or(Pool::Shared, |expr| Pool::Gesture(expr.divisor));
             let slot = channels
                 .iter()
-                .position(|channel| channel.cents == note.cents && channel.ends[key] <= note.start)
-                .unwrap_or_else(|| {
-                    channels.push(Channel {
-                        cents: note.cents,
-                        ends: [i64::MIN; 128],
-                    });
-                    channels.len() - 1
+                .zip(&reservations)
+                .position(|(channel, reservation)| {
+                    if reservation.ends[key] > note.start {
+                        return false;
+                    }
+                    match (pool, &reservation.lease) {
+                        (Pool::Shared, Lease::Shared { cents }) => note.cents == *cents,
+                        (
+                            Pool::Gesture(divisor),
+                            Lease::Gesture {
+                                note: owner,
+                                retired,
+                            },
+                        ) => {
+                            let prior = &notes[*owner];
+                            channel.divisor == divisor
+                                && (*retired <= note.start
+                                    || (prior.start == note.start
+                                        && prior.end == note.end
+                                        && prior.cents == note.cents
+                                        && prior.expression == note.expression))
+                        }
+                        _ => false,
+                    }
+                })
+                .unwrap_or(channels.len());
+            if slot == channels.len() {
+                let (synth, number) = SynthPlan::allocate(&mut plans, pool, choice.bank >= 128)?;
+                channels.push(Channel {
+                    synth,
+                    number,
+                    divisor: pool.divisor(),
+                    level: 100,
                 });
-            channels[slot].ends[key] = note.end;
+                reservations.push(Reservation {
+                    lease: Lease::Shared { cents: note.cents },
+                    ends: [i64::MIN; 128],
+                });
+            }
+            debug_assert_eq!(reservations.len(), channels.len());
+            let reservation = &mut reservations[slot];
+            if let Some(curve) = &note.expression {
+                let shared = matches!(reservation.lease, Lease::Gesture { retired, .. }
+                    if retired > note.start);
+                if !shared {
+                    reservation.lease = Lease::Gesture {
+                        note: index,
+                        retired: note.retire_at,
+                    };
+                    for &(at, level) in &curve.levels {
+                        events.push(Event {
+                            at,
+                            priority: 1,
+                            payload: EventPayload::Expression { slot, level },
+                        });
+                    }
+                }
+            }
+            reservation.ends[key] = note.end;
             events.push(Event {
                 at: note.start,
-                priority: 2,
+                priority: 3,
                 payload: EventPayload::NoteOn {
                     slot,
                     key: note.key,
+                    cents: note.cents,
                     velocity: note.velocity,
+                    retire_at: note.retire_at,
                 },
             });
             events.push(Event {
                 at: note.end,
-                priority: 0,
+                priority: 2,
                 payload: EventPayload::NoteOff {
                     slot,
                     key: note.key,
@@ -412,67 +717,164 @@ impl SampleTrack {
         for control in controls {
             events.push(Event {
                 at: control.at,
-                priority: 1,
+                priority: 0,
                 payload: EventPayload::Control(control.kind),
             });
         }
         events.sort_by_key(|event| (event.at, event.priority));
-        let origin = events.first().map_or(0, |event| event.at.min(0));
         let mut settings = SynthesizerSettings::new(SAMPLE_RATE as i32);
         settings.block_size = BLOCK;
         settings.enable_reverb_and_chorus = enable_effects;
-        let count = channels
-            .len()
-            .div_ceil(if choice.bank < 128 { 15 } else { 1 });
-        let synths = (0..count)
-            .map(|_| Synthesizer::new(font, &settings).map_err(|error| invalid(error.to_string())))
+        let synths = plans
+            .iter()
+            .map(|plan| {
+                let mut synth = Synthesizer::new(font, &settings)
+                    .map_err(|error| invalid(error.to_string()))?;
+                // The sampler squares expression. Match that law while leaving
+                // enough CC11/43 headroom for crescendos above the MIDI ceiling.
+                let scale = f32::from(plan.pool.divisor());
+                synth.set_master_volume(synth.get_master_volume() * scale * scale);
+                Ok(synth)
+            })
             .collect::<Result<Vec<_>>>()?;
         let mut track = Self {
             choice,
             channels,
+            expression: INITIAL_EXPRESSION,
+            pitch: PitchSource::Note,
             events,
             origin,
             position: origin,
             next: 0,
             pan: pan.clamp(-1.0, 1.0),
             synths,
+            chorus: chorus.then(|| (Arc::clone(font), settings)),
         };
         track.reset();
         Ok(track)
     }
 
-    fn address(&self, slot: usize) -> (usize, i32) {
-        if self.choice.bank >= 128 {
-            (slot, 9)
+    fn epoch(&self) -> i64 {
+        if self.chorus.is_some() {
+            CHORUS_EPOCH
         } else {
-            let channel = slot % 15;
-            (slot / 15, (channel + usize::from(channel >= 9)) as i32)
+            BLOCK as i64
         }
     }
 
+    pub(crate) fn with_history(
+        mut self,
+        offset: i64,
+        lead: usize,
+        budget: &mut usize,
+    ) -> Result<Self> {
+        debug_assert!(offset >= 0 && self.origin >= -offset);
+        let epoch = self.epoch();
+        let first = (offset + self.origin) / epoch * epoch;
+        self.origin = first - offset;
+        self.position = self.origin;
+        debug_assert!(self.origin <= 0 && self.origin >= -offset);
+        let work = usize::try_from(-self.origin)
+            .ok()
+            .and_then(|length| length.checked_add(lead))
+            .and_then(|length| length.checked_mul(self.synths.len()))
+            .ok_or_else(|| invalid("Too much SoundFont history to reconstruct"))?;
+        charge_history(budget, work)?;
+        Ok(self)
+    }
+
+    fn address(&self, slot: usize) -> (usize, i32) {
+        let lane = &self.channels[slot];
+        debug_assert!(lane.synth < self.synths.len() && (0..16).contains(&lane.number));
+        (lane.synth, lane.number)
+    }
+
+    fn send_expression(&mut self, slot: usize) {
+        let lane = &self.channels[slot];
+        let denominator = u32::from(lane.divisor) * 100;
+        let numerator = u32::from(self.expression) * u32::from(lane.level);
+        let scaled = ((numerator + denominator / 2) / denominator) as i32;
+        debug_assert!((0..=16383).contains(&scaled));
+        let synth = &mut self.synths[lane.synth];
+        synth.process_midi_message(lane.number, 0xB0, 11, scaled >> 7);
+        synth.process_midi_message(lane.number, 0xB0, 43, scaled & 127);
+    }
+
     fn reset(&mut self) {
+        if self.position != self.origin {
+            // rustysynth's reset mutes the chorus but retains its LFO phase.
+            if let Some((font, settings)) = &self.chorus {
+                for synth in &mut self.synths {
+                    let master = synth.get_master_volume();
+                    *synth =
+                        Synthesizer::new(font, settings).expect("validated SoundFont settings");
+                    synth.set_master_volume(master);
+                }
+            }
+        }
         self.position = self.origin;
         self.next = 0;
+        self.expression = INITIAL_EXPRESSION;
+        self.pitch = PitchSource::Note;
         for synth in &mut self.synths {
             synth.reset();
         }
-        for (slot, state) in self.channels.iter().enumerate() {
+        for slot in 0..self.channels.len() {
+            self.channels[slot].level = 100;
+            self.send_expression(slot);
             let (index, channel) = self.address(slot);
             let synth = &mut self.synths[index];
             synth.process_midi_message(channel, 0xB0, 0, i32::from(self.choice.bank % 128));
             synth.process_midi_message(channel, 0xC0, i32::from(self.choice.program) - 1, 0);
-            synth.process_midi_message(channel, 0xB0, 11, 100);
-            let bend =
-                (8192 + (f64::from(state.cents) * 8192.0 / 200.0).round() as i32).clamp(0, 16383);
-            synth.process_midi_message(channel, 0xE0, bend & 127, bend >> 7);
         }
+    }
+
+    pub(crate) fn seek(&mut self, start: usize, budget: &mut usize) -> Result<()> {
+        let start = start as i64;
+        if start == self.position {
+            return Ok(());
+        }
+        let mut from = if start < self.position {
+            self.origin
+        } else {
+            self.position
+        };
+        let available = (*budget / self.synths.len().max(1)) as i64;
+        if start.saturating_sub(from) > available {
+            // A distant cursor may skip silent bars, never the attack of a held key.
+            let count = self.events.partition_point(|event| event.at < start);
+            if count > MAX_CONTROLLER_HISTORY {
+                return Err(invalid(
+                    "Too many events to seek. Prepare a shorter passage.",
+                ));
+            }
+            let attack = self.events[..count]
+                .iter()
+                .find(|event| {
+                    matches!(event.payload, EventPayload::NoteOn { retire_at, .. }
+                        if retire_at > start - SAMPLE_RELEASE)
+                })
+                .map_or(start, |event| event.at);
+            from = attack - (attack - self.origin).rem_euclid(self.epoch());
+        }
+        if start.saturating_sub(from) > available {
+            return Err(invalid(
+                "Too much SoundFont history to seek. Start earlier.",
+            ));
+        }
+        debug_assert!(from >= self.origin && from <= start);
+        charge_history(budget, (start - from) as usize * self.synths.len())?;
+        if from != self.position {
+            self.reset();
+            self.position = from;
+        }
+        Ok(())
     }
 
     pub(crate) fn mix(&mut self, start: usize, left: &mut [f32], right: &mut [f32], frames: usize) {
         let start = start as i64;
-        if start < self.position {
-            self.reset();
-        }
+        debug_assert!(self.position <= start);
+        debug_assert_eq!(left.len(), right.len());
         let (l_gain, r_gain) = if self.pan.abs() > 1e-4 {
             let p = (self.pan + 1.0) * 0.5;
             (
@@ -489,7 +891,7 @@ impl SampleTrack {
             while let Some(event) = self
                 .events
                 .get(self.next)
-                .filter(|event| event.at == self.position)
+                .filter(|event| event.at <= self.position)
             {
                 match event.payload {
                     EventPayload::NoteOff { slot, key } => {
@@ -499,16 +901,47 @@ impl SampleTrack {
                     EventPayload::NoteOn {
                         slot,
                         key,
+                        cents,
                         velocity,
+                        ..
                     } => {
-                        let (index, channel) = self.address(slot);
-                        self.synths[index].note_on(channel, i32::from(key), i32::from(velocity));
+                        if event.at == self.position {
+                            let (index, channel) = self.address(slot);
+                            let synth = &mut self.synths[index];
+                            if matches!(self.pitch, PitchSource::Note) {
+                                let offset = (f64::from(cents) * 8192.0 / 200.0).round() as i32;
+                                let bend = (8192 + offset).clamp(0, 16383);
+                                synth.process_midi_message(channel, 0xE0, bend & 127, bend >> 7);
+                            }
+                            synth.note_on(channel, i32::from(key), i32::from(velocity));
+                        }
+                    }
+                    EventPayload::Expression { slot, level } => {
+                        self.channels[slot].level = level;
+                        self.send_expression(slot);
                     }
                     EventPayload::Control(kind) => {
+                        match kind {
+                            SampleControlKind::Control(11, value) => {
+                                self.expression = (u16::from(value) << 7) | (self.expression & 127);
+                            }
+                            SampleControlKind::Control(43, value) => {
+                                self.expression = (self.expression & !127) | u16::from(value);
+                            }
+                            SampleControlKind::Control(121, _) => {
+                                self.expression = 127 << 7;
+                                self.pitch = PitchSource::Controller;
+                            }
+                            SampleControlKind::Bend(_) => self.pitch = PitchSource::Controller,
+                            _ => {}
+                        }
                         for slot in 0..self.channels.len() {
                             let (index, channel) = self.address(slot);
                             let synth = &mut self.synths[index];
                             match kind {
+                                SampleControlKind::Control(11 | 43, _) => {
+                                    self.send_expression(slot)
+                                }
                                 SampleControlKind::Control(cc, val) => {
                                     synth.process_midi_message(
                                         channel,
@@ -516,6 +949,9 @@ impl SampleTrack {
                                         i32::from(cc),
                                         i32::from(val),
                                     );
+                                    if cc == 121 {
+                                        self.send_expression(slot);
+                                    }
                                 }
                                 SampleControlKind::Bend(val) => {
                                     let raw = (i32::from(val) + 8192).clamp(0, 16383);
@@ -540,6 +976,7 @@ impl SampleTrack {
                 next
             };
             let count = ((block_end - self.position) as usize).min(CHUNK_FRAMES);
+            debug_assert!(count > 0 && count <= CHUNK_FRAMES);
             for synth in &mut self.synths {
                 synth.render(&mut scratch_l[..count], &mut scratch_r[..count]);
                 if self.position >= start {
@@ -560,6 +997,104 @@ impl SampleTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expression_leases_share_only_identical_gestures_and_reuse_retired_channels() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/workspace/audition-test.sf2");
+        let font = read_bank(&path).unwrap();
+        let build = |notes| {
+            SampleTrack::new_with_options(
+                &font,
+                SoundFontChoice {
+                    file: path.clone(),
+                    bank: 0,
+                    program: 1,
+                },
+                notes,
+                vec![],
+                false,
+                0.0,
+                false,
+            )
+        };
+        let note = |start: i64, key, cents, value| SampleNote {
+            start,
+            end: start + 128,
+            retire_at: start + 2048,
+            key,
+            cents,
+            velocity: 80,
+            expression: Some(SampleExpression {
+                divisor: 1,
+                levels: vec![(start, value)],
+            }),
+        };
+        let track = build(vec![
+            note(0, 69, 0, 100),
+            note(0, 71, 0, 100),
+            note(0, 72, 0, 85),
+            note(2047, 74, 0, 90),
+            note(2048, 71, 35, 80),
+        ])
+        .unwrap();
+        let slots: Vec<_> = track
+            .events
+            .iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::NoteOn { slot, .. } => Some(slot),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(slots, [0, 0, 1, 2, 0]);
+        assert_eq!(track.synths.len(), 1);
+        let capacity = MAX_EXPRESSION_SYNTHS * 15;
+        let crowded = |count| (0..count).map(|_| note(0, 69, 0, 100)).collect::<Vec<_>>();
+        let mut at_limit = crowded(capacity);
+        for _ in 0..16 {
+            let mut plain = note(0, 60, 0, 100);
+            plain.expression = None;
+            at_limit.push(plain);
+        }
+        let full = build(at_limit).unwrap();
+        assert_eq!(full.synths.len(), MAX_EXPRESSION_SYNTHS + 2);
+        assert!(full.channels.iter().all(|lane| lane.number != 9));
+        let failure = build(crowded(capacity + 1)).err().unwrap();
+        assert!(failure
+            .to_string()
+            .contains("independent SoundFont expression"));
+    }
+
+    #[test]
+    fn expression_history_and_representation_are_explicitly_bounded() {
+        for gain in [f64::NAN, -0.1, 129.0] {
+            let (mut history, mut budget) = (10, 10);
+            assert!(SampleExpression::prepare(
+                &[(0, gain)],
+                0..=1,
+                0,
+                true,
+                &mut history,
+                &mut budget
+            )
+            .is_err());
+        }
+        let (mut history, mut budget) = (1, 2);
+        let result = SampleExpression::prepare(
+            &[(0, 1.0), (1024, 1.5)],
+            0..=1024,
+            1,
+            true,
+            &mut history,
+            &mut budget,
+        );
+        assert!(result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("expression steps"));
+        assert_eq!((history, budget), (0, 0));
+    }
 
     #[test]
     fn sample_track_strict_vs_fallback_and_pan() {
@@ -584,6 +1119,8 @@ mod tests {
         let note = || SampleNote {
             start: 0,
             end: 8820,
+            retire_at: 8820,
+            expression: None,
             key: 69,
             cents: 0,
             velocity: 100,

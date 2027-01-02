@@ -1,9 +1,11 @@
 //! A reusable additive voice. Carmen tuples, the Studio panel and modulation
 //! cables all resolve to one validated patch before any audio is prepared.
 
+pub(crate) mod automation;
 mod editor;
 pub(crate) mod graph;
 pub(crate) mod notation;
+pub use automation::{Automation, AutomationScope};
 pub use editor::{edit_json, inspect_json};
 pub use graph::module_catalog_json;
 
@@ -79,6 +81,7 @@ pub(crate) struct Lane {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placement {
     pub written_offset: Fraction,
+    pub authored_duration: Fraction,
     pub track: usize,
     pub player: usize,
     pub players: usize,
@@ -90,7 +93,7 @@ pub struct Patch {
     pub(crate) harmonics: Vec<f64>,
     pub(crate) settings: SynthSettings,
     pub(crate) routes: Vec<Route>,
-    pub(crate) lanes: Vec<Lane>,
+    pub(crate) lanes: automation::Lanes,
     pub(crate) graph: Option<Box<graph::Graph>>,
     pub(crate) placement: Option<Placement>,
     notation: Option<Box<notation::Settings>>,
@@ -248,6 +251,20 @@ fn lane_time(time: &Value) -> Result<Fraction, String> {
     }
 }
 
+fn lane_points(
+    points: &[Value],
+) -> impl ExactSizeIterator<Item = Result<(Fraction, f64), String>> + '_ {
+    points.iter().map(|point| {
+        let Value::Tuple(pair) = point else {
+            return Err(LANE.into());
+        };
+        let [time, Value::Number(level)] = pair.as_slice() else {
+            return Err(LANE.into());
+        };
+        Ok((lane_time(time)?, *level))
+    })
+}
+
 pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
     let Value::Tuple(values) = value else {
         return Err(SETTINGS.into());
@@ -295,18 +312,7 @@ pub(crate) fn synth(value: &Value) -> Result<MetadataValue, String> {
         let [Value::String(parameter), Value::List(points)] = fields.as_slice() else {
             return Err(LANE.into());
         };
-        patch.automate(
-            parameter,
-            points.iter().map(|point| {
-                let Value::Tuple(pair) = point else {
-                    return Err(LANE.into());
-                };
-                let [time, Value::Number(level)] = pair.as_slice() else {
-                    return Err(LANE.into());
-                };
-                Ok((lane_time(time)?, *level))
-            }),
-        )?;
+        patch.automate(parameter, lane_points(points))?;
     }
     Ok(MetadataValue::Spectra(Box::new(patch.finish()?)))
 }
@@ -320,7 +326,7 @@ impl Patch {
             harmonics,
             settings,
             routes: vec![],
-            lanes: vec![],
+            lanes: automation::Lanes::default(),
             graph: None,
             placement: None,
             notation: None,
@@ -429,7 +435,7 @@ impl Patch {
             }
             values.push((time, value));
         }
-        self.lanes.push(Lane {
+        self.lanes.score.push(Lane {
             parameter: parameter.to_owned(),
             points: values,
         });
@@ -437,6 +443,9 @@ impl Patch {
     }
 
     fn finish(self) -> Result<Self, String> {
+        if let Some(settings) = &self.notation {
+            settings.validate(&self)?;
+        }
         if self.settings.target.is_empty() && self.modulates(Parameter::Morph) {
             return Err("Draw a target spectrum before modulating or automating morph".into());
         }
@@ -525,6 +534,7 @@ impl Patch {
         })).collect();
         let lanes: Vec<_> = self
             .lanes
+            .score
             .iter()
             .map(|lane| {
                 let points: Vec<_> = lane
@@ -564,7 +574,7 @@ impl Patch {
                 r.rate_hz
             )
         }));
-        let lanes = list(self.lanes.iter().map(|lane| {
+        let lanes = list(self.lanes.score.iter().map(|lane| {
             let points = list(lane.points.iter().map(|(t, v)| {
                 // Long or high-resolution offsets would lex as floating-point division.
                 let time = if t.denominator == 1 {
@@ -594,7 +604,7 @@ impl Patch {
         if !self.routes.is_empty() {
             fields.push(format!("routes = {routes}"));
         }
-        if !self.lanes.is_empty() {
+        if !self.lanes.score.is_empty() {
             fields.push(format!("lanes = {lanes}"));
         }
         if let Some(settings) = &self.notation {

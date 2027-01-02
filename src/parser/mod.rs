@@ -897,10 +897,10 @@ impl Parser {
                     if dynamic.is_some() {
                         return Err(self.error("Multiple dynamics not allowed"));
                     }
-                    dynamic = Some(Box::new(self.expression()?));
+                    dynamic = Some(Box::new(self.primary()?));
                 }
                 TokenType::Attribute(_) => {
-                    attributes.push(self.expression()?);
+                    attributes.push(self.primary()?);
                 }
                 TokenType::Pitch(text) => {
                     let text = text.clone();
@@ -954,13 +954,7 @@ impl Parser {
             }
         }
 
-        let end = if !attributes.is_empty() {
-            attributes.last().unwrap().span.end
-        } else if let Some(ref dyn_expr) = dynamic {
-            dyn_expr.span.end
-        } else {
-            pitches.span.end
-        };
+        let end = self.previous_token().span.end;
 
         Ok(Spanned {
             node: Expression::MusicalEvent {
@@ -1352,11 +1346,12 @@ impl Parser {
     }
 
     fn pipe(&mut self) -> Result<SpannedExpression> {
+        let start = self.current_token().span.start;
         let mut expr = self.logical_or()?;
 
         while self.match_token(&TokenType::Pipe) {
             let right = self.logical_or()?;
-            let span = Span::new(expr.span.start, right.span.end);
+            let span = Span::new(start, right.span.end);
             expr = Spanned {
                 node: Expression::Pipe {
                     left: Box::new(expr),

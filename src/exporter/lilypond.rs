@@ -35,9 +35,12 @@
 mod context;
 mod spectra;
 
-use super::Exporter;
+use super::{
+    dynamics::{self, Edge, Mark},
+    Exporter,
+};
 use crate::common::fraction::Fraction;
-use crate::core::context::{rehearsal_marks, timeline_settings, RehearsalMarks};
+use crate::core::context::{rehearsal_marks, timeline_settings, Hairpin, RehearsalMarks};
 use crate::core::{
     Attribute, Chord, ContextChange, Duration, EventContent, MetadataKey, MetadataValue,
     MusicalEvent, Part, Pitch, Score, Staff, Timeline, Voice,
@@ -163,6 +166,74 @@ fn measure_boundary(meters: &NotationMeter, time: Fraction) -> Result<Fraction> 
 
 fn skip_duration(duration: Fraction) -> String {
     format!("s1*{}/{}", duration.numerator, duration.denominator)
+}
+
+fn with_voice_hairpins(
+    music: String,
+    above: bool,
+    edges: &[Edge],
+    end: Fraction,
+) -> Result<String> {
+    if edges.is_empty() {
+        return Ok(music);
+    }
+    let span = Span::single(Position::start());
+    let mut cursor = Fraction::new(0, 1);
+    let direction = if above { "Up" } else { "Down" };
+    let mut line = format!(r"<< {{ {music} }} \new Voice {{ \dynamic{direction}");
+    if edges.iter().any(|edge| edge.mark != Mark::Relative) {
+        line.push_str(r" \override Hairpin.minimum-length = #6 \override Hairpin.springs-and-rods = #ly:spanner::set-spacing-rods");
+    }
+    for (index, edge) in edges.iter().enumerate() {
+        debug_assert!(cursor <= edge.at);
+        if cursor < edge.at {
+            write!(
+                line,
+                " {}",
+                skip_duration((edge.at - cursor).checked(span)?)
+            )
+            .unwrap();
+            cursor = edge.at;
+        }
+        match edge.mark {
+            Mark::End(level) if edge.at < end => {
+                write!(line, r" s1*0\{}", format!("{level:?}").to_ascii_lowercase()).unwrap();
+            }
+            Mark::End(_) | Mark::BeforeReset(_) => line.push_str(r" s1*0\!"),
+            Mark::Relative if edge.kind == "stop" => line.push_str(r" s1*0\!"),
+            Mark::Start(_) | Mark::Turn(_) | Mark::Relative => {
+                let next = &edges[index + 1];
+                debug_assert!(edge.at < next.at && next.at <= end);
+                write!(
+                    line,
+                    " {}",
+                    skip_duration((next.at - edge.at).checked(span)?)
+                )
+                .unwrap();
+                if let Mark::Start(level) | Mark::Turn(level) = edge.mark {
+                    write!(line, r" \{} ", format!("{level:?}").to_ascii_lowercase()).unwrap();
+                    let arrival = match next.mark {
+                        Mark::End(level) if next.at == end => Some(level),
+                        Mark::BeforeReset(level) => Some(level),
+                        _ => None,
+                    };
+                    if let Some(level) = arrival {
+                        let name = format!("{level:?}").to_ascii_lowercase();
+                        let reserve = 2 * name.len() + 1;
+                        write!(line, r#"-\tweak minimum-length #{} -\tweak shorten-pair #(cons 0 {reserve}) -\tweak stencil #(carmen-arrival "{name}") "#, reserve + 7).unwrap();
+                    }
+                }
+                line.push_str(if edge.kind == "crescendo" {
+                    r"\<"
+                } else {
+                    r"\>"
+                });
+                cursor = next.at;
+            }
+        }
+    }
+    line.push_str(" } >>");
+    Ok(line)
 }
 
 fn is_single_lilypond_duration(f: Fraction) -> bool {
@@ -325,6 +396,21 @@ impl LilyPondExporter {
         Ok(())
     }
 
+    /// Private engraving input and a side table keyed by numbered diamond stencils.
+    /// Only for a local preview; use `export_with_heading_font` for all deliveries.
+    ///
+    /// # Errors
+    /// Returns an error for invalid scores or an oversized preview map.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn preview_json(&self, score: &Score, fallback: Option<&str>) -> Result<String> {
+        score
+            .total_duration()
+            .checked(Span::single(Position::start()))?;
+        let mut preview = spectra::Preview::default();
+        let source = self.format_with_preview(score, fallback, Some(&mut preview))?;
+        Ok(serde_json::json!({"source": source, "points": preview.points}).to_string())
+    }
+
     /// Format a complete musical score as a LilyPond file.
     ///
     /// This is the main formatting method that converts a Carmen score into a complete
@@ -338,14 +424,29 @@ impl LilyPondExporter {
     ///
     /// A formatted LilyPond file as a string, or an error if formatting fails
     fn format_score(&self, score: &Score, fallback: Option<&str>) -> Result<String> {
+        self.format_with_preview(score, fallback, None)
+    }
+
+    fn format_with_preview(
+        &self,
+        score: &Score,
+        fallback: Option<&str>,
+        mut preview: Option<&mut spectra::Preview>,
+    ) -> Result<String> {
         let mut output = String::new();
 
         // LilyPond version declaration
         output.push_str("\\version \"2.24.3\"\n\n");
 
         let mut alterations = BTreeSet::new();
+        let mut targets = false;
         for (timeline, _) in score.timelines() {
             for part in &timeline.parts {
+                targets |= part
+                    .context_changes
+                    .iter()
+                    .chain(part.staves.iter().flat_map(|s| &s.context_changes))
+                    .any(|change| matches!(change.value, MetadataValue::TargetHairpin(_)));
                 let voices = part.staves.iter().flat_map(|staff| &staff.voices);
                 let events = part
                     .events
@@ -355,6 +456,9 @@ impl LilyPondExporter {
                     collect_cent_alterations(event, &mut alterations);
                 }
             }
+        }
+        if targets {
+            output.push_str(include_str!("lilypond/arrival.ly"));
         }
         if !alterations.is_empty() {
             output.push_str("#(define carmen-cent-alterations '(");
@@ -430,6 +534,7 @@ impl LilyPondExporter {
                 heading_font,
                 true,
                 &[],
+                None,
             )?);
         }
         let mut written_offset = Fraction::new(0, 1);
@@ -439,13 +544,17 @@ impl LilyPondExporter {
             if let Some(movement) = movement {
                 context.extend(movement.context_changes.iter().cloned());
             }
+            let length = timeline.total_duration();
             let notation: Vec<_> = timeline
                 .parts
                 .iter()
-                .map(|part| for_part(part, written_offset))
+                .map(|part| for_part(part, written_offset, length))
                 .collect();
             if !included_spectra && notation.iter().any(Option::is_some) {
                 output.push_str(include_str!("lilypond/spectra.ly"));
+                if preview.is_some() {
+                    output.push_str(include_str!("lilypond/preview.ly"));
+                }
                 included_spectra = true;
             }
             output.push_str(&self.format_score_block(
@@ -455,13 +564,15 @@ impl LilyPondExporter {
                 heading_font,
                 alterations.is_empty(),
                 &notation,
+                preview.as_deref_mut(),
             )?);
-            written_offset += timeline.total_duration();
+            written_offset += length;
         }
 
         Ok(output)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn format_score_block(
         &self,
         timeline: Option<&Timeline>,
@@ -470,10 +581,11 @@ impl LilyPondExporter {
         heading_font: Option<&str>,
         midi: bool,
         notation: &[Option<Notation<'_>>],
+        preview: Option<&mut spectra::Preview>,
     ) -> Result<String> {
         let mut output = String::from("\\score {\n");
         if let Some(timeline) = timeline {
-            output.push_str(&self.format_timeline(timeline, context, 1, notation)?);
+            output.push_str(&self.format_timeline(timeline, context, 1, notation, preview)?);
         }
         if let Some(name) = name {
             writeln!(
@@ -520,6 +632,7 @@ impl LilyPondExporter {
         parent_context: &[ContextChange],
         indent_level: usize,
         notation: &[Option<Notation<'_>>],
+        mut preview: Option<&mut spectra::Preview>,
     ) -> Result<String> {
         let indent = "  ".repeat(indent_level);
         let mut output = String::new();
@@ -593,7 +706,12 @@ impl LilyPondExporter {
         };
         let mut conductor = Some((tempo, &marks, ramps));
         for (part_index, (part, notation)) in timeline.parts.iter().zip(notation).enumerate() {
-            let engravers = spectra::engravers(notation.as_ref(), &meters, &restarts)?;
+            let engravers = spectra::engravers(
+                notation.as_ref(),
+                &meters,
+                &restarts,
+                preview.as_deref_mut(),
+            )?;
             output.push_str(&self.format_part(
                 part,
                 part_index + 1,
@@ -941,16 +1059,28 @@ impl LilyPondExporter {
                 output.push_str(&format!("{indent}  {command}\n"));
             }
         }
-        for (range, crescendo) in crate::core::context::hairpins(
-            context.iter().map(|change| (change, Fraction::new(0, 1))),
+        let mut voice_pins = Vec::with_capacity(staff.voices.len());
+        voice_pins.resize_with(staff.voices.len(), Vec::new);
+        for pin in crate::core::context::resolved_hairpins(
+            context.iter().map(|change| (change, zero)),
             bounds.end,
         )? {
+            if let Some(index) = dynamics::voice(&pin) {
+                let pins = voice_pins.get_mut(index).ok_or_else(|| {
+                    crate::performance::invalid(format!(
+                        "LilyPond hairpin at {} targets a missing voice",
+                        pin.range.start
+                    ))
+                })?;
+                pins.push(pin);
+                continue;
+            }
             commands
-                .entry(range.start)
+                .entry(pin.range.start)
                 .or_default()
-                .push(if crescendo { r"s1*0\<" } else { r"s1*0\>" }.into());
+                .push(if pin.crescendo { r"s1*0\<" } else { r"s1*0\>" }.into());
             commands
-                .entry(range.end)
+                .entry(pin.range.end)
                 .or_default()
                 .push(r"s1*0\!".into());
         }
@@ -1027,8 +1157,14 @@ impl LilyPondExporter {
         if staff.voices.len() > 1 {
             output.push_str(&format!("{inner_indent}<<\n"));
             for (i, voice) in staff.voices.iter().enumerate() {
-                let music =
-                    self.format_musical_sequence(&voice.events, meters, offset, cross_staff)?;
+                let music = self.format_musical_sequence(
+                    &voice.events,
+                    meters,
+                    offset,
+                    cross_staff,
+                    &voice_pins[i],
+                    i % 2 == 0,
+                )?;
                 output.push_str(&format!("{inner_indent}  {{ {music} }}\n"));
                 // Add voice separator except after the last voice
                 if i < staff.voices.len() - 1 {
@@ -1037,8 +1173,14 @@ impl LilyPondExporter {
             }
             output.push_str(&format!("{inner_indent}>>\n"));
         } else if let Some(voice) = staff.voices.first() {
-            let music_string =
-                self.format_musical_sequence(&voice.events, meters, offset, cross_staff)?;
+            let music_string = self.format_musical_sequence(
+                &voice.events,
+                meters,
+                offset,
+                cross_staff,
+                &voice_pins[0],
+                false,
+            )?;
             output.push_str(&format!("{}{}\n", inner_indent, music_string.trim()));
         }
 
@@ -1169,14 +1311,14 @@ impl LilyPondExporter {
     /// whether the event should be tied to the next event
     fn tie_events(
         &self,
-        events: &[MusicalEvent],
+        events: Vec<MusicalEvent>,
         meters: &NotationMeter,
         offset: Fraction,
     ) -> Result<Vec<(MusicalEvent, bool)>> {
         let span = Span::single(Position::start());
         let mut processed_events = Vec::new();
         let mut splits = 0;
-        for mut event in flatten_events(events) {
+        for mut event in events {
             event.offset = (event.offset + offset).checked(span)?;
             event.duration.fraction.checked(span)?;
             let is_rest = matches!(event.content, EventContent::Rest);
@@ -1376,7 +1518,14 @@ impl LilyPondExporter {
         meters: &NotationMeter,
         offset: Fraction,
         cross_staff: Option<(usize, usize, usize)>,
+        pins: &[Hairpin],
+        above: bool,
     ) -> Result<String> {
+        let mut events = flatten_events(events);
+        let mut edges = Vec::with_capacity(pins.len() * 2);
+        for pin in pins {
+            dynamics::append_edges(&mut edges, pin, &mut events, offset)?;
+        }
         let tied_events = self.tie_events(events, meters, offset)?;
         let segments = self.segment_events(&tied_events);
         let mut music_parts = Vec::new();
@@ -1466,7 +1615,7 @@ impl LilyPondExporter {
                 music_parts.push(format!("\\change Staff = \"p{part_index}_s{home_staff}\""));
             }
         }
-        Ok(music_parts.join(" "))
+        with_voice_hairpins(music_parts.join(" "), above, &edges, cursor)
     }
 
     /// Format a single musical event into LilyPond notation.
