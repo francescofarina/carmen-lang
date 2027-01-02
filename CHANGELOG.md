@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0](https://github.com/francescofarina/carmen-lang/compare/v0.19.3...v0.20.0) - 2027-01-02
+
+### Added
+
+- *(expression)* [**breaking**] scope gestures to players and phrases across playback and export ([#116](https://github.com/francescofarina/carmen-lang/pull/116))
+
+### Other
+
+- align countercurrent-comparison with octave inheritance ([#114](https://github.com/francescofarina/carmen-lang/pull/114))
+
 ### Added
 
 - Shape one player or phrase with `@automation` and `automate` while sharing a Spectra patch. Try [Independent Gestures](examples/independent-gestures.carmen) and compare the written changes with the bars affected in playback.
